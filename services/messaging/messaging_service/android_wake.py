@@ -81,20 +81,27 @@ def validate(item):
     return hashlib.sha256(text.encode()).hexdigest(), until
 
 
-def _binding(c,p,device,*,update=False):
+def _binding(c,p,device,*,update=False,verification=False):
     if not isinstance(device,str) or not REF.fullmatch(device): raise APIError('invalid_android_wake')
     query=('''SELECT *,valid_until>clock_timestamp() AS live FROM android_wake_bindings
         WHERE principal=%s AND key_id=%s AND device_id=%s FOR UPDATE''' if update else
         '''SELECT *,valid_until>clock_timestamp() AS live
         FROM public.lock_android_wake_binding(%s,%s,%s)''')
     row=c.execute(query,(p['id'],p['key_id'],device)).fetchone()
-    if (not row or row['state']!='active' or not row['routine_verified'] or not row['installed_verified']
-            or not row['live']): raise APIError('android_wake_unavailable',409)
+    if not row or not row['live']:
+        raise APIError('android_wake_unavailable',409)
+    if verification:
+        allowed = row['state']=='paused' and not (row['routine_verified'] or row['installed_verified'])
+    else:
+        allowed = row['state']=='active' and row['routine_verified'] and row['installed_verified']
+    if not allowed:
+        raise APIError('android_wake_unavailable',409)
     return row
 
 
 def _view(row):
-    return {'wake_id':str(row['wake_id']),'identity_hash':row['identity_hash'],'identity':row['identity'],
+    identity = {k: v for k, v in row['identity'].items() if k != 'verification_endpoint_version'}
+    return {'wake_id':str(row['wake_id']),'identity_hash':row['identity_hash'],'identity':identity,
             'transport_state':row['state'],'hold_reason':row['hold_reason'],'native_status':'not_observed'}
 
 
@@ -121,7 +128,7 @@ def call(store,token,action,body):
         return _stage(c,p,binding,body)
 
 
-def _stage(c,p,binding,body):
+def _stage(c,p,binding,body,*,verification_version=None):
     if (set(body)!={'device_id','journal_id','after','next_after','events'}
             or not isinstance(body['journal_id'],str) or not REF.fullmatch(body['journal_id'])
             or type(body['after']) is not int or type(body['next_after']) is not int
@@ -169,11 +176,17 @@ def _stage(c,p,binding,body):
     if endpoint_queue_full(c,owner,adding=len(new)): raise APIError('rate_limited',429)
     for item,digest,until,sequence,original in new:
         if budget_slot(c,owner,datetime.now(timezone.utc)): raise APIError('rate_limited',429)
+        identity = item
+        if verification_version is not None:
+            identity = {**item, 'verification_endpoint_version': verification_version}
+            if not c.execute('SELECT octet_length(%s::jsonb::text)<=4096 AS fits',
+                             (Jsonb(identity),)).fetchone()['fits']:
+                raise APIError('invalid_android_wake')
         row=c.execute('''INSERT INTO android_wake_intents(principal,key_id,wake_id,device_id,endpoint,
             binding_generation,identity_hash,origin_hash,identity,journal_id,source_seq,expires_at)
             VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
             (p['id'],p['key_id'],item['wake_id'],binding['device_id'],binding['endpoint'],binding['generation'],
-             digest,original,Jsonb(item),body['journal_id'],sequence,until)).fetchone()
+             digest,original,Jsonb(identity),body['journal_id'],sequence,until)).fetchone()
         result.append(_view(row))
     c.execute('''UPDATE android_wake_bindings SET journal_id=%s,after_seq=%s
         WHERE principal=%s AND key_id=%s AND device_id=%s''',
@@ -225,7 +238,8 @@ def dispatch(store,*,transport,resolver,served=None):
         if row is None: return {}
         now=datetime.now(timezone.utc)
         p=_worker_identity(c,row)
-        try: binding=_binding(c,p or {'id':row['principal'],'key_id':row['key_id']},row['device_id'])
+        try: binding=_binding(c,p or {'id':row['principal'],'key_id':row['key_id']},row['device_id'],
+                              verification='verification_endpoint_version' in row['identity'])
         except APIError: binding=None
         if (not p or not {'read','delivery-write'}<=set(p['permissions']) or binding is None
                 or row['endpoint']!=binding['endpoint'] or row['binding_generation']!=binding['generation']
@@ -251,7 +265,8 @@ def dispatch(store,*,transport,resolver,served=None):
         live=c.execute("SELECT * FROM android_wake_intents WHERE principal=%s AND key_id=%s AND wake_id=%s "
                        "AND state='sending' FOR UPDATE",(row['principal'],row['key_id'],row['wake_id'])).fetchone()
         if live is None: return {}
-        try: binding=_binding(c,p or {'id':row['principal'],'key_id':row['key_id']},row['device_id'])
+        try: binding=_binding(c,p or {'id':row['principal'],'key_id':row['key_id']},row['device_id'],
+                              verification='verification_endpoint_version' in row['identity'])
         except APIError: binding=None
         if (binding is None or binding['generation']!=row['binding_generation'] or binding['endpoint']!=row['endpoint']
                 or any(row['identity'][k]!=binding[k] for k in ('owner_id','source_id','auth_epoch'))):
@@ -266,6 +281,9 @@ def dispatch(store,*,transport,resolver,served=None):
         endpoint,refused=endpoints.fenced(c,p,row['endpoint'],target[0])
         if refused or not endpoint or not endpoint['at_most_once']:
             _settle(c,row,'refused',refused or 'at_most_once_required');return {'cancelled':1}
+        verification_version = row['identity'].get('verification_endpoint_version')
+        if verification_version is not None and endpoint['version'] != verification_version:
+            _settle(c,row,'cancelled','access_or_configuration_changed');return {'cancelled':1}
         raw=body(row)
         try:
             headers=endpoints.signed_headers((endpoint['signing_secret'],endpoint['pending_secret']),row['wake_id'],raw,

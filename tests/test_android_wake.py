@@ -480,3 +480,70 @@ def test_replaying_own_migration_twice_preserves_unknown_rows_object_ids_and_exa
             assert aw._binding(c, actor, 'phone')['after_seq'] == 1
     finally:
         for role in roles: remove(store, role)
+
+
+# spec: ANYM-997
+@pytest.mark.parametrize('change_before_delivery', ['none', 'endpoint', 'pause'])
+def test_paused_binding_delivers_only_its_verification_then_activates_with_routine_read(
+        world, tmp_path, monkeypatch, change_before_delivery):
+    from messaging_service.android_wake_admin import command
+
+    store, token, actor, endpoint = world
+    with store.pool.connection() as c:
+        c.execute("""UPDATE android_wake_bindings SET state='paused',routine_verified=false,
+            installed_verified=false,valid_until=clock_timestamp()-interval '1 hour'""")
+    monkeypatch.setattr(aw.endpoints, 'at_most_once_endpoint', lambda *args: True)
+    item = event()
+    settings = dict(principal=actor['id'], key_id=str(actor['key_id']), device_id='phone', owner_id='android-owner',
+                    source_id='native', auth_epoch=1, endpoint_id=str(endpoint),
+                    valid_until=(datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+    base = dict(binding=settings, generation=1, endpoint_version=1)
+    request = tmp_path / 'change.json'
+
+    def change(operation, *, check=False, **fields):
+        request.write_text(json.dumps(base | dict(operation=operation) | fields))
+        return command(store, 'android-wake-binding-change', path=request, check=check)
+
+    proof = dict(journal_id='epoch-one', sequence=1, event=item)
+    assert change('verify', check=True, **proof)['check'] == 'ok'
+    assert aw.call(store, token, 'receipt', {'wake_id': item['wake_id']}) == {'transport_state':'not_found'}
+    assert change('verify', **proof)['wake']['transport_state'] == 'pending'
+    assert change('verify', **proof)['wake']['transport_state'] == 'pending'
+    another = event(item_id='second')
+    assert change('verify', journal_id='epoch-one', sequence=2, event=another)['error'] == (
+        'android_wake_verification_conflict')
+    with pytest.raises(APIError, match='android_wake_unavailable'):
+        stage(world, another, after=1, sequence=2)
+
+    read = dict(wake_id=item['wake_id'], grok_state='read', native_status='not_observed')
+    assert 'error' in change('activate', read_receipt=read)
+    if change_before_delivery != 'none':
+        if change_before_delivery == 'endpoint':
+            with store.pool.connection() as c:
+                c.execute('UPDATE delivery_endpoints SET version=version+1 WHERE id=%s', (endpoint,))
+        else:
+            assert change('pause')['binding']['generation'] == 2
+            assert 'error' in change('pause')
+        assert aw.dispatch(store, transport=lambda *a, **kw: pytest.fail('stale verification'),
+                           resolver=lambda *args: []) == {'cancelled':1}
+        assert 'error' in change('activate', read_receipt=read)
+        return
+
+    deliveries = []
+
+    def accept(_, data, *args, **kwargs):
+        deliveries.append(json.loads(data))
+        return 200
+
+    assert aw.dispatch(store, transport=accept, resolver=lambda *args: []) == {'delivered':1}
+    assert aw.dispatch(store, transport=accept, resolver=lambda *args: []) == {}
+    assert deliveries == [dict(module='android', type='android_wake', wake_id=item['wake_id'],
+                               kind='question', next_call='android_agent')]
+    assert 'error' in change('activate', read_receipt=read | {'grok_state':'unknown'})
+    assert change('activate', read_receipt=read)['binding']['state'] == 'active'
+    assert change('activate', read_receipt=read)['binding']['state'] == 'active'
+    assert stage(world, another, after=1, sequence=2)['after'] == 2
+    assert change('pause')['binding']['generation'] == 2
+    assert aw.dispatch(store, transport=lambda *a, **kw: pytest.fail('paused delivery'), resolver=lambda *args: []) == {
+        'cancelled':1}
+    assert len(deliveries) == 1

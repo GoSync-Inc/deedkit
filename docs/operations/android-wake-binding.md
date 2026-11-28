@@ -1,6 +1,6 @@
-# Android wake binding: inspection and paused enrollment
+# Android wake binding: inspection, verification and activation
 
-DK-53 (ANYM-997). Two operator commands in the messaging CLI read one Android wake binding
+ANYM-997. Operator commands in the messaging CLI read one Android wake binding
 exactly and create a new one only in the PAUSED, unverified state. They run with the
 messaging service's ordinary operator connection (`DATABASE_URL_FILE`), like `principal-info`.
 There is no MCP tool, HTTP route or gateway action for them.
@@ -82,6 +82,46 @@ replay it. Of several different concurrent requests, one wins and the rest get t
 
 If enrollment is refused, nothing is written. Fix the input, or report the gap: this path never
 replaces, reactivates or verifies a binding.
+
+## Verify one wake and enable delivery
+
+Run these commands on the existing messaging operator connection. Ordinary
+authenticated API ingress stays closed while the binding is paused. Use the
+approved routine/endpoint and the installed `order-source` for the same owner,
+device, source and epoch. The source returns an immutable journal ID, sequence
+and wake metadata. Select the first eligible event from the current cursor.
+Do not construct an event from a status string or copy an old delivery intent.
+
+```sh
+python -m messaging_service android-wake-binding-change --file change.json --check
+python -m messaging_service android-wake-binding-change --file change.json
+```
+
+The file has `operation`, `binding` (the same fields as enrollment),
+`generation`, and the current `endpoint_version` from binding inspection.
+There are three operations.
+
+| Operation | Additional fields | Result |
+| --- | --- | --- |
+| `verify` | `journal_id`, `sequence`, `event` (wire metadata, excluding `sequence`) | While paused, stage only this wake under the existing dispatcher and advance the cursor to its sequence. An expired pause can renew to the supplied future `valid_until`, bounded by the current key. The original wake can be inspected again without staging another delivery. |
+| `activate` | `read_receipt` | Admit ordinary delivery for the verified binding and endpoint after the accepted verification wake and its routine read. Use the verified expiry. |
+| `pause` | None | Disable ordinary and verification delivery and increment the generation. Old intents remain for inspection; no replay, new endpoint or cursor reset. |
+
+A verification belongs to one generation and endpoint version. It uses the same
+eligibility, endpoint policy, budgets, signature, original wake ID, and transport
+settlement as ordinary delivery. The operator reads the original dispatch receipt,
+then independently verifies that the actual routine called Android `fetch` and
+`read_receipt` for that exact wake and reported the update. Retain the authenticated
+routine response and the installed source readback before activation. Put the
+actual routine result containing `wake_id`, `grok_state: read` and
+`native_status: not_observed` in `read_receipt`. This is operator-supplied
+evidence of the read; the server checks its identity against the accepted wake.
+An endpoint test, HTTP 200 alone, and an operator fetch do not supply that evidence.
+
+The gateway route must also be enabled for ordinary delivery. In an uncertain
+verification use the original receipt. To stop the route, pause its current
+generation and disable the gateway route. Neither operation touches a phone,
+a messenger provider session or a subscription.
 
 ## Proof
 

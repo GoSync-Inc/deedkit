@@ -1,6 +1,5 @@
 """DK-53 (ANYM-997) operator CLI for one Android wake binding: an exact read, and enrollment that only ever creates a
-PAUSED, unverified row. No activation, verified flag, rebind, endpoint, grant, secret, delivery or source read here:
-migration 097 reserves activation for root's separate routine/installed verification."""
+PAUSED, unverified row. Activation has a separate operator command with its own verification."""
 from datetime import datetime
 import json
 from uuid import UUID
@@ -86,11 +85,16 @@ def inspect(store, principal, credential, device):
                    'stored_flags_are_not_delivery_proof': True})
 
 
-def _request(path):
+def _read_document(path, limit=MAX_FILE):
     try:
-        with open(path, 'rb') as source: raw = source.read(MAX_FILE + 1)
-        document = json.loads(raw) if len(raw) <= MAX_FILE else None
+        with open(path, 'rb') as source: raw = source.read(limit + 1)
+        document = json.loads(raw) if len(raw) <= limit else None
     except (OSError, ValueError): document = None
+    if not isinstance(document, dict): raise Refused('invalid_binding_request')
+    return document
+
+
+def _binding_request(document):
     if not isinstance(document, dict) or set(document) != FIELDS: raise Refused('invalid_binding_request')
     try:
         principal_id(document['principal'])
@@ -123,7 +127,7 @@ def enroll(store, path, *, check=False):
     """Create one PAUSED, unverified binding (cursor 0) or replay an identical paused one. --check writes nothing."""
     from .policy import lock_principal
     try:
-        request = _request(path)
+        request = _binding_request(_read_document(path))
         with store.pool.connection() as c, c.transaction():
             if check: c.execute('SET TRANSACTION READ ONLY')
             if not tables(c): raise Refused('android_wake_not_installed')
@@ -164,6 +168,9 @@ def enroll(store, path, *, check=False):
 def command(store, name, *, principal=None, credential=None, device=None, path=None, check=False):
     try:
         if name == 'android-wake-binding-info': return inspect(store, principal, credential, device)
+        if name == 'android-wake-binding-change':
+            from .android_wake_activation import change
+            return change(store, _read_document(path, limit=8192), check=check)
         return enroll(store, path, check=check)
     except Refused as refusal: return {'error': refusal.code}
     except ValueError as error: return {'error': str(error)}
