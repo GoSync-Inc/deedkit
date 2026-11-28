@@ -92,9 +92,9 @@ def test_holder_checks_the_tl_type_and_lane_before_using_a_sender():
         layer = functions.InvokeWithoutUpdatesRequest(functions.users.GetUsersRequest([types.InputUserSelf()]))
         media = functions.upload.GetFileRequest(types.InputDocumentFileLocation(11, 22, b'ref', ''), 0, 4096)
         main = functions.users.GetUsersRequest([types.InputUserSelf()])
-        for lane, request in [('read', auth), ('read', reset), ('read', layer), ('read', media), ('media', main)]:
+        for lane, candidate in [('read', auth), ('read', reset), ('read', layer), ('read', media), ('media', main)]:
             with pytest.raises(RequestRefused, match='telegram_holder_request_refused'):
-                await invoke(provider, exported, lane, pack(request))
+                await invoke(provider, exported, lane, pack(candidate))
         with pytest.raises(RequestRefused, match='telegram_holder_request_refused'):
             await invoke(provider, exported, 'read', pack(main), dc_id=3)
         provider.assert_not_awaited()
