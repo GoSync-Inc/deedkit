@@ -340,17 +340,22 @@ class OrderControl:
         self.events.db.execute('UPDATE android_order_wakes SET payload=? WHERE wake_id=?', (document(payload), wake_id))
 
     def _notice(self, ctx, row, kind, content, identity):
-        if row['lifecycle'] != 'active' and not (kind == 'status' and
-                content.get('terminal_lifecycle') == row['lifecycle']):
-            raise OrderRefused('order_closed')
         wake = str(uuid.uuid5(uuid.NAMESPACE_URL, 'native-notice:' + identity))
         content = content | self._event_actor(ctx)
-        encoded = document(content)
-        old = self.events.db.execute('SELECT payload FROM android_order_wakes WHERE wake_id=?', (wake,)).fetchone()
+        # Public chat items are bounded by the native frame size. Only IDs go into the webhook.
+        encoded = (json.dumps(content, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+                   if content.get('source') == 'agent_message' else document(content))
+        old = self.events.db.execute('SELECT order_id,payload FROM android_order_wakes WHERE wake_id=?', (wake,)).fetchone()
+        if row is None:
+            # A duplicate must not reopen a notice already settled by its read receipt.
+            row = self._target(ctx, old['order_id']) if old else self._notice_row(ctx)
         if old:
             if old['payload'] != encoded:
                 raise OrderRefused('notice_identity_conflict')
             return wake
+        if row['lifecycle'] != 'active' and not (kind == 'status' and
+                content.get('terminal_lifecycle') == row['lifecycle']):
+            raise OrderRefused('order_closed')
         self.events.db.execute('''INSERT INTO android_order_wakes
             (wake_id,owner,order_id,device_id,kind,target,principal,through,revision,payload,
              original_request_id,native_thread_id,native_turn_id)
@@ -364,6 +369,16 @@ class OrderControl:
         actual = actor(ctx)
         return {'actor': actual} | {key: actual[key] for key in (
             'native_thread_id', 'native_turn_id', 'native_call_id', 'native_request_id', 'item_id', 'native_namespace')}
+
+    def observe_native_message(self, ctx, message):
+        self._context(ctx, call=False)
+        ident(ctx.item_id)
+        identity = document(['agent_message', ctx.owner, ctx.device_id, ctx.request_id,
+                             ctx.native_thread_id, ctx.native_turn_id, ctx.item_id])
+        with self.events.tx():
+            wake = self._notice(ctx, None, 'status', {'source': 'agent_message', 'message': message}, identity)
+            self.feed._export(ctx.owner, ctx.device_id)
+            return wake
 
     def observe_native_question(self, ctx, *, item_id, message_id, questions, native_request_id=None, question_ids=None):
         self._context(ctx, call=False)
@@ -487,11 +502,14 @@ class OrderControl:
             ORDER BY w.rowid LIMIT ?""", (limit,))]
 
     def _close_settled_notice(self, owner, order_id):
-        """Caller owns the transaction. Close an answered task notice only when no duty of its own remains:
-        a settled answer exists, every question is answered, every status read, no pending/uncertain delivery."""
+        """Close task notices after an accepted answer or a read chat update when no other duty remains."""
         db = self.events.db
         if (db.execute('''SELECT 1 FROM android_order_answer_settlements s JOIN android_order_wakes w
-                    ON w.wake_id=s.wake_id WHERE w.owner=? AND w.order_id=?''', (owner, order_id)).fetchone()
+                    ON w.wake_id=s.wake_id WHERE w.owner=?1 AND w.order_id=?2
+                    UNION ALL SELECT 1 FROM android_order_feed_receipts r JOIN android_order_wakes w
+                    ON r.wake_id=w.wake_id WHERE r.kind='read' AND w.owner=?1 AND w.order_id=?2
+                    AND w.kind='status' AND json_extract(w.payload,'$.source')='agent_message' LIMIT 1''',
+                    (owner, order_id)).fetchone()
                 and not db.execute('''SELECT 1 FROM android_order_wakes WHERE owner=? AND order_id=?
                     AND state NOT IN ('done','cancelled','refused') AND NOT (kind='status' AND target='grok'
                     AND state='accepted')''', (owner, order_id)).fetchone()):

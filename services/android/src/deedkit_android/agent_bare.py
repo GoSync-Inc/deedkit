@@ -54,9 +54,11 @@ class BareRun(AgentRun):
         if current_orders:
             body['current_orders'] = current_orders
         prompt = (f'Android phone on this host: {host.adb} -s {host.devices[self.device]}.\n'
-                  "You are the owner's agent that does orders and tasks on this phone.\n"
-                  'Caller input (nonsecret JSON):\n')
-        return prompt + json.dumps(body, ensure_ascii=False) + '\n'
+                  "You are the owner's agent that does orders and tasks on this phone.\n")
+        if request.relay_messages:
+            prompt += ('Prepare the order. Use a native question for missing details and for confirmation '
+                       'of the basket and total before payment. Your chat updates are forwarded automatically.\n')
+        return prompt + 'Caller input (nonsecret JSON):\n' + json.dumps(body, ensure_ascii=False) + '\n'
 
     def skill_files(self):
         """Change metadata only. Codex authors and discovers ordinary skills itself."""

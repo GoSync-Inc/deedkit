@@ -45,7 +45,7 @@ STATES = ('running', 'succeeded', 'stopped_by_guard', 'timed_out', 'action_cap',
 NAME = r'^[A-Z][A-Z0-9_]{0,63}$'
 POINT = re.compile(r'\s*\d+(?:\.\d+)?%?\s*,\s*\d+(?:\.\d+)?%?\s*')
 START_ONLY = ('device_id', 'session_id', 'goal', 'owner_instruction', 'apps', 'params', 'secrets', 'outputs',
-              'max_minutes', 'max_actions', 'engine', 'model', 'effort', 'service_tier', 'save_as', 'param_names')
+              'max_minutes', 'max_actions', 'engine', 'model', 'effort', 'service_tier', 'save_as', 'param_names', 'relay_messages')
 DIALOGUE_FIELDS = {'native_thread_id', 'native_turn_id', 'native_request_id', 'item_id', 'answers', 'message_id', 'text'}
 WAKE_FIELDS = {'wake_id', 'wake_digest', 'snapshot_digest', 'next_check_at'}
 WAKE_ACTIONS = {'fetch', 'read_receipt', 'handoff'}
@@ -87,6 +87,7 @@ class AgentCall(Strict):
     params: dict[str, str | int | bool] = Field(default_factory=dict, max_length=20)
     secrets: list[str] = Field(default_factory=list, max_length=5)
     outputs: list[str] = Field(default_factory=list, max_length=10)
+    relay_messages: bool = Field(default=False, exclude_if=lambda enabled: not enabled, description='Forward completed public Codex messages to the configured order webhook for this conversation task.')
     max_minutes: int = Field(default=5, ge=1, le=15)
     max_actions: int = Field(default=120, ge=10, le=300)
     engine: Literal['claude', 'codex'] | None = None
@@ -1126,6 +1127,8 @@ class Agents:
         if not config.agent.enabled:
             raise Refused('agent_disabled')
         bare = not config.agent.guarded
+        if call.relay_messages and not (bare and config.agent.persistent and config.agent.order_events):
+            raise Refused('native_order_dialog_unavailable', 422)
         if not bare and call.service_tier is not None:
             raise Refused('service_tier_requires_persistent_bare', 422)
         from .agent_bare import BareRun, admission

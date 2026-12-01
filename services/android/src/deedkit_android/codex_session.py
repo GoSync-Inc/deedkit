@@ -987,7 +987,7 @@ class PersistentRun(BareRun):
         except (OrderRefused, Refused) as error:
             return {'status': 'refused', 'effect': 'metadata_only', 'error': str(error)}
 
-    async def order_question(self, params, item_id, questions, native_request_id=None):
+    async def order_notice(self, params, item_id, questions=None, native_request_id=None, *, message=None):
         from .order_events import OrderRefused
         try:
             control = self.agents.order_control()
@@ -997,6 +997,9 @@ class PersistentRun(BareRun):
                 'request_id': self.id, 'native_thread_id': params['threadId'], 'native_turn_id': params['turnId'],
                 'native_call_id': None, 'native_request_id': native_request_id, 'item_id': item_id,
                 'native_namespace': None})
+            if message is not None:
+                control.observe_native_message(context, message)
+                return
             control.observe_native_question(context, item_id=item_id, message_id=None, questions=questions,
                 native_request_id=native_request_id,
                 question_ids=[q['id'] for q in questions] if native_request_id is not None else [])
@@ -1017,7 +1020,7 @@ class PersistentRun(BareRun):
             await self.event('selection', **self.session.selection)
             await self.end('failed', error='native_model_rerouted')
         elif method == 'item/tool/requestUserInput':
-            await self.order_question(params, params['itemId'], params['questions'], event['id'])
+            await self.order_notice(params, params['itemId'], params['questions'], event['id'])
             await self.event('question', native_request_id=event['id'], native_thread_id=params['threadId'],
                              native_turn_id=params['turnId'], item_id=params['itemId'],
                              questions=params['questions'], is_blocking=params['isBlocking'], source='rpc')
@@ -1040,10 +1043,13 @@ class PersistentRun(BareRun):
         elif method == 'item/completed' and item.get('type') == 'agentMessage':
             key = self.session.interaction_key('async_question', self.id, params['threadId'], params.get('turnId'), item['id'])
             if item.get('delivery') == 'async' and key in self.session.interactions:
-                await self.order_question(params, item['id'], item['questions'])
+                await self.order_notice(params, item['id'], item['questions'])
                 await self.event('question', source='async', native_thread_id=params['threadId'],
                                  native_turn_id=params['turnId'], item_id=item['id'], questions=item['questions'])
             text = item.get('text', '')
+            if (self.request.relay_messages and item.get('delivery') != 'async' and text.strip()
+                    and item.get('phase') in (None, 'commentary', 'final_answer')):
+                await self.order_notice(params, item['id'], message=text)
             if item.get('phase') in (None, 'final_answer') and text.strip():
                 self.finished = {'summary': text, 'data': {}}
             if self.notes < MAX_NOTES:

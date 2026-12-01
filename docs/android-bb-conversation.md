@@ -7,6 +7,22 @@ the returned `task_id` for goals, clarifications and results. BB's existing atom
 queue remains the only conversation manager. No new agent, queue, public listener,
 native session, model selection or authentication is created.
 
+## Orders with webhook updates
+
+For a new order from the subscribed chat, use the persistent phone Codex when
+the caller has `android_session` and `android_agent` with `relay_messages`.
+Acquire the phone once and start the task with `relay_messages=true`. Keep the
+session and original request ID. Forward the owner's goal and constraints.
+Codex chooses the phone actions, asks for missing details, and presents the
+basket and total for confirmation before payment.
+
+The existing Android webhook signals a wake. Fetch it by ID, record its read
+receipt, and show the agent’s message or question in the originating chat.
+For a question, forward the owner’s answer with `android_agent(action=reply)`
+using the saved session and the question’s original IDs. A read receipt only
+acknowledges receipt of the update. Keep a task already started in BB in its
+original conversation.
+
 ## Caller contract
 
 Use `action=message` with `device_id`, one original `request_id` UUID and `text`.
