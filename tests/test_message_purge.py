@@ -685,7 +685,8 @@ def test_reply_controls_keep_working_in_a_fully_purged_chat(purge):
     # The hidden chat stays addressable (before the fix each control raised IndexError): the
     # dismissal is restored, and a purged message is no reply target any more.
     assert s.restore_reply(key,CHAT,mid,1)
-    for control in (lambda:s.snooze_reply(key,CHAT,mid,2,'2026-12-01T00:00:00Z'),
+    until=(now+timedelta(days=1)).isoformat()
+    for control in (lambda:s.snooze_reply(key,CHAT,mid,2,until),
                     lambda:s.dismiss_reply(key,CHAT,mid,2,reason='other')):
         with pytest.raises(APIError,match='reply_target_changed'):control()
     assert leaks(s,'sentinel-a')=={}
