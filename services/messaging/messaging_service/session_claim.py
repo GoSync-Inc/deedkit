@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .collector_state import private_session_directory
+from .session_files import private_session_directory
 from .identifiers import ACCOUNT_RE
 
 LOCK_DIRECTORY=Path('/run/deedkit/session-locks')  # inside the /run/deedkit mount root (production.py MOUNT_ROOTS)
