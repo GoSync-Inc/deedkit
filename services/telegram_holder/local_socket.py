@@ -68,7 +68,7 @@ async def close(writer):
             await writer.wait_closed()
 
 
-async def serve(path, token, *, authorize, main, exported):
+async def serve(path, token, *, authorize, main, exported, handlers=None):
     path = Path(path)
     require_private_directory(path)
     if not isinstance(token, str) or not 32 <= len(token) <= 256 or not token.isascii():
@@ -107,7 +107,13 @@ async def serve(path, token, *, authorize, main, exported):
         finally:
             await close(writer)
 
-    server = await asyncio.start_unix_server(handle, path=path, limit=FRAME_LIMIT)
+    def accept(reader, writer):
+        task = asyncio.create_task(handle(reader, writer))
+        if handlers is not None:
+            handlers.add(task)
+            task.add_done_callback(handlers.discard)
+
+    server = await asyncio.start_unix_server(accept, path=path, limit=FRAME_LIMIT)
     path.chmod(0o600)
     return server
 

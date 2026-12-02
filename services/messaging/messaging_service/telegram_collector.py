@@ -11,7 +11,6 @@ import logging
 import math
 import os
 from pathlib import Path
-import re
 import secrets
 import signal
 import sqlite3
@@ -29,6 +28,7 @@ from .spool import DurableSpool,InvalidCapture,KeepItem,PoisonItem
 from .collector_common import DbBackoff,commit_items,validate_common,validate_ranges
 from .store import Store
 from . import session_claim
+from .telegram_handover import private_json as private_json, read_identity
 from .telegram_common import ProviderPageError,ProviderUnavailable,chat_error_evidence,database_errors
 from .collector_media import (BURST_FETCH,MEDIA_BACKFILL_IDLE as MEDIA_BACKFILL_IDLE,
     MEDIA_BACKFILL_INTERVAL as MEDIA_BACKFILL_INTERVAL,MEDIA_IDLE_SECONDS as MEDIA_IDLE_SECONDS,MediaCollector,
@@ -116,15 +116,6 @@ class DiscoveryFailed(Exception):
         self.code='discovery_provider_error'; self.error=error; super().__init__(self.code)
 
 
-def private_json(path):
-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
-    with os.fdopen(fd,'rb') as source:
-        info=os.fstat(source.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077 or info.st_size>65536:
-            raise ValueError('private_config_permissions_or_size')
-        return json.load(source)
-
-
 # Head pages of one chat per reconcile pass: a chat above one page per pass otherwise falls behind for good.
 HEAD_PAGES_PER_PASS=10
 HEAD_PAGES_RANGE=('head_pages_per_pass',HEAD_PAGES_PER_PASS,1,100)
@@ -153,15 +144,7 @@ def configuration(path):
         raise ValueError('invalid_max_dialogs')
     cfg['history_since']=history_bound(cfg.get('history_since'))
     cfg['live_search_budget']=live_search_budget(cfg.get('live_search_budget'))
-    auth=private_json(cfg['credentials_file']); permit=private_json(cfg['permit_file'])
-    if not isinstance(auth,dict) or set(auth)!={'api_id','api_hash','expected_user_id'}:
-        raise ValueError('invalid_telegram_credentials')
-    if type(auth['api_id']) is not int or auth['api_id']<=0 or type(auth['expected_user_id']) is not int or auth['expected_user_id']<=0:
-        raise ValueError('invalid_telegram_identity')
-    if not isinstance(auth['api_hash'],str) or not re.fullmatch(r'[a-fA-F0-9]{32}',auth['api_hash']):
-        raise ValueError('invalid_telegram_credentials')
-    if not isinstance(permit,dict) or permit.get('account')!=cfg['account'] or permit.get('expected_user_id')!=auth['expected_user_id'] or permit.get('prior_clients_stopped') is not True:
-        raise RuntimeError('session_handover_not_confirmed')
+    auth=read_identity(cfg['account'],cfg['credentials_file'],cfg['permit_file'])
     return cfg,auth
 
 
