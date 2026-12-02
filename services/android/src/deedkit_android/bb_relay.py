@@ -46,27 +46,27 @@ def record(control, principal, target, key, event):
     if expires <= control.events.clock():
         return
     owner, device, thread = principal.id, target.device_id, target.thread_id
-    turn, item_id, provider = scope['turnId'], item['id'], data['providerThreadId']
-    identity = document([key, control.source_id, control.auth_epoch, provider, turn, item_id])
+    turn, item_id = scope['turnId'], item['id']
+    identity = document([key, control.source_id, control.auth_epoch, thread, turn, item_id])
     wake = str(uuid.uuid5(uuid.NAMESPACE_URL, 'deedkit-bb-message:' + identity))
     order = 'obligation:' + wake
     db = control.events.db
     if db.execute('SELECT 1 FROM android_order_wakes WHERE wake_id=?', (wake,)).fetchone():
         return
     origin = dict(source='bb_conversation', task_id=thread, request_id=turn, binding=key,
-                  native_thread_id=provider, native_turn_id=turn, item_id=item_id)
+                  native_thread_id=thread, native_turn_id=turn, item_id=item_id)
     control.events._authorize(principal, dict(owner=owner, device_id=device, task_id=thread, provider_order_id=None,
                                              source_id=control.source_id, auth_epoch=control.auth_epoch))
     db.execute('''INSERT INTO android_order_obligations
         (owner,order_id,device_id,source_id,auth_epoch,original_request_id,native_thread_id,native_turn_id,
          state_json,task_id,origin_json,task_only) VALUES(?,?,?,?,?,?,?,?,'{}',?,?,1)''',
-        (owner,order,device,control.source_id,control.auth_epoch,turn,provider,turn,thread,document(origin)))
+        (owner,order,device,control.source_id,control.auth_epoch,turn,thread,turn,thread,document(origin)))
     payload = dict(source='bb_conversation', message=item['text'], reply_tool='android_task', reply_action='message',
                    item_id=item_id, native_turn_id=turn, expires_at=expires)
     db.execute('''INSERT INTO android_order_wakes
         (wake_id,owner,order_id,device_id,kind,target,principal,through,revision,payload,
          original_request_id,native_thread_id,native_turn_id) VALUES(?,?,?,?,'status','grok',?,0,1,?,?,?,?)''',
-        (wake,owner,order,device,owner,json.dumps(payload, ensure_ascii=False),turn,provider,turn))
+        (wake,owner,order,device,owner,json.dumps(payload, ensure_ascii=False),turn,thread,turn))
     return True
 
 

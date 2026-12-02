@@ -20,7 +20,7 @@ def test_active_bb_question_reaches_owner_and_reply_returns_to_same_conversation
     def event(seq, kind, message, age=0):
         return dict(seq=seq, threadId=TARGET['thread_id'], createdAt=now-age,
                     type='item/completed', scope=dict(kind='turn', turnId='turn-7'),
-                    data=dict(providerThreadId='native-1', item=dict(id=f'i-{seq}', type=kind, text=message)))
+                    data=dict(item=dict(id=f'i-{seq}', type=kind, text=message)))
 
     rows = [event(40, 'agentMessage', 'Before enrollment'), event(41, 'reasoning', 'Private'),
             event(42, 'agentMessage', 'Expired', 7200000), event(43, 'agentMessage', 'Which size?')]
