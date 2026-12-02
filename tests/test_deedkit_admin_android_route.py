@@ -46,6 +46,13 @@ def test_operator_can_enable_one_verified_android_route_and_restore_the_old_poli
     assert site.policy() == policy | {'revision': policy['revision'] + 1, 'android_wakes': [expected]}
     assert site.main(*args, run=operator) != 0  # stale revision cannot alter a later policy
     capsys.readouterr()
+    applied = site.policy()
+    changed = applied | {'revision': applied['revision'] + 1}
+    private(site.gw / 'policy.json', changed)
+    assert site.main('undo', op) != 0
+    assert site.policy() == changed
+    private(site.gw / 'policy.json', applied)
+    capsys.readouterr()
     assert site.main('undo', op) == 0
     assert site.policy() == policy | {'revision': policy['revision'] + 2}
 
