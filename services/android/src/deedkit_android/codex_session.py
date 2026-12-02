@@ -54,6 +54,7 @@ class CodexSession:
         self.settings_pending = False
         self.skill_roots = []  # native extra skill roots; None while a set is unconfirmed
         self.disconnected = False
+        self.connect_trace = self.connect_failure = None
         self.order_control_registered, self.control, self.control_admit = False, None, None
         self.boundary_receipt = None
         self.control_tasks, self.native_items = set(), {}
@@ -386,6 +387,7 @@ class CodexSession:
         marker = self.dir / 'marker.json'
         marker.write_text(json.dumps({'pid': self.process.pid, 'token': self.dir.name}))
         marker.chmod(0o600)
+        self.connect_trace = {'phase': 'initialize', 'reason': None, 'rpc_code': None}
         self.reader = asyncio.create_task(self.read())
         self.stderr_reader = asyncio.create_task(self.read_stderr())
         try:
@@ -395,11 +397,13 @@ class CodexSession:
             params = {'cwd': str(self.dir), 'model': self.config.model or PERSISTENT_MODEL,
                       'sandbox': 'workspace-write', 'approvalPolicy': 'never'}
             saved = self.dir / 'thread.json'
+            self.connect_trace['phase'] = 'thread/resume' if expected_thread is not None else 'thread/start'
             if expected_thread is not None:
                 response = await self.rpc('thread/resume', {**params, 'threadId': expected_thread})
             else:
                 response = await self.rpc('thread/start', {**params, 'ephemeral': False,
                     **({'dynamicTools': [ORDER_TOOL]} if order_control else {})})
+            self.connect_trace['phase'] = 'thread_response'
             ident = (response.get('thread') or {}).get('id')
             if not isinstance(ident, str) or not ident or (expected_thread is not None and ident != expected_thread):
                 raise Refused('native_binding_mismatch')
@@ -422,9 +426,15 @@ class CodexSession:
                 fd = os.open(saved, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(fd, 'w') as stream:
                     json.dump({'thread_id': self.thread_id}, stream)  # compatibility only, never read as authority
-        except BaseException:
+        except BaseException as error:
+            # Snapshot before close can signal the child or cancel its reader.
+            self.connect_failure = {**self.connect_trace, 'reason': self.connect_trace['reason'] or type(error).__name__,
+                                    'exit_status': self.process.returncode}
+            self.connect_trace = None
             await self.close()
             raise
+        else:
+            self.connect_trace = None
 
     def send(self, message):
         if self.disconnected or self.process.returncode is not None:
@@ -554,7 +564,12 @@ class CodexSession:
                     future = self.pending.get(message['id']) if type(message['id']) is int else None
                     if future is not None and not future.done():
                         if 'error' in message:
-                            self.errors.append(str(message['error'].get('message', 'native_rpc_error'))[:1000])
+                            if self.connect_trace is not None:
+                                code = message['error'].get('code')
+                                self.connect_trace.update(reason='rpc_error', rpc_code=code if type(code) is int
+                                                          and -(2**31) <= code < 2**31 else None)
+                            else:
+                                self.errors.append(str(message['error'].get('message', 'native_rpc_error'))[:1000])
                             future.set_exception(OSError('native_rpc_error'))
                         else:
                             result = message.get('result', {})
@@ -629,8 +644,12 @@ class CodexSession:
                                     row['state'] = 'resolved'
                         self.save_interactions()  # cleared is not proof that the submitted answer contents were used
                     self.events.put_nowait(message)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
-            pass
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+            if self.connect_trace is not None and self.connect_trace['reason'] is None:
+                self.connect_trace['reason'] = type(error).__name__
+        else:
+            if self.connect_trace is not None and self.connect_trace['reason'] is None:
+                self.connect_trace['reason'] = 'eof'
         finally:
             self.disconnected = True
             if self.timing:
@@ -1084,6 +1103,8 @@ class PersistentRun(BareRun):
             result['native_session'] = {'thread_id': self.session.thread_id, 'pid': self.session.process.pid,
                                         'turn_id': self.session.turn_id or self.session.last_turn_id, 'persistent': True,
                                         'order_control_registered': self.session.order_control_registered}
+            if self.session.connect_failure is not None:
+                result['native_session']['connect_failure'] = self.session.connect_failure
         self.agents.supervision.account(self)
         if state == 'succeeded' and self.session:
             async with self.session.lock:
