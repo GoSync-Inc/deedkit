@@ -123,6 +123,24 @@ verification use the original receipt. To stop the route, pause its current
 generation and disable the gateway route. Neither operation touches a phone,
 a messenger provider session or a subscription.
 
+## Publish the gateway route
+
+After activation, use the existing gateway principal and the version, generation and revision
+from the installed operator readback. The command looks up the Android binding through the
+messaging key already configured for that gateway principal. It takes the source and owner
+from that binding. The normal production locks, pause and active-call checks apply.
+
+```sh
+deedkit admin android-wake-route enable GATEWAY_PRINCIPAL --device DEVICE --endpoint ENDPOINT_UUID \
+  --endpoint-version VERSION --generation GENERATION --revision POLICY_REVISION --dry-run
+```
+
+Apply the same command without `--dry-run`. Keep the returned operation ID. For an interrupted
+write, inspect its journal and supply `--operation OPERATION` with the original arguments.
+The command verifies the new policy by reading it back. Check the running gateway and the next
+genuine delivery separately. To restore the previous routes, use `deedkit admin undo OPERATION`.
+Undo refuses if the policy has since changed.
+
 ## Proof
 
 `tests/test_android_wake_binding_admin.py` uses a disposable database and synthetic values. It covers

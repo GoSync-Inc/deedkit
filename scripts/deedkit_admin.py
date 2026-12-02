@@ -1303,6 +1303,8 @@ def undo(config: dict, run, docker, host_factory, operation: str) -> dict:
                          "(to end the key, run `deedkit admin key revoke`); nothing changed")
     if verb == "revoke":
         return undo_revoke(config, run, docker, host_factory, journal)
+    if verb == "android-wake-route":
+        return undo_android_route(config, docker, host_factory, journal)
     if verb == "profile":
         return undo_profile(config, docker, host_factory, journal)
     if verb != "issue":
@@ -2171,6 +2173,126 @@ def module_links(run, args) -> dict:
     return ask(run, "messaging", argv + (["--module-principal", args.module_principal] if args.verb == "link" else []))
 
 
+def verified_android_route(config, run, policy, args):
+    principal = policy.entry(args.principal) or {}
+    creds = principal.get("credentials", {})
+    if not principal.get("enabled") or not live_until(principal.get("expires_at")) or not {"android", "messaging"} <= creds.keys():
+        raise AdminError("the gateway principal is unavailable for Android wakes")
+    messaging = creds["messaging"]
+    token = read_token(config, messaging.get("key_file", ""))
+    if not token or not pinned(token, messaging.get("key_sha256")):
+        raise AdminError("the gateway messaging credential changed")
+    key = one(run, "messaging", LOOKUP["messaging"], (token + "\n").encode())
+    if not key.get("found") or not key.get("principal") or not key.get("key_id"):
+        raise AdminError("the gateway messaging key was not found")
+    info = ask(run, "messaging", ["android-wake-binding-info", "--principal", key["principal"], "--key-id",
+                                 key["key_id"], "--device", args.device])
+    binding, endpoint = info.get("binding", {}), info.get("endpoint", {})
+    if (info.get("found") is not True or info.get("activation_blockers") != []
+            or (binding.get("principal"), binding.get("key_id"), binding.get("device_id"), binding.get("generation"),
+                binding.get("endpoint_id"), endpoint.get("endpoint_id"), endpoint.get("version")) !=
+               (key["principal"], key["key_id"], args.device, args.generation, args.endpoint, args.endpoint, args.endpoint_version)):
+        raise AdminError("the exact active, routine-verified Android binding and endpoint are required")
+    return {"principal_id": args.principal, "device_id": args.device, "enabled": True,
+            **{k: binding[k] for k in ("owner_id", "source_id", "auth_epoch")}}
+
+
+def route_gateways(config, docker, host, document):
+    found = consumers(running(docker), config["policy"], "gateway policy")
+    for gateway in found:
+        policy_read(config, gateway)
+    images = rollback_images(host)
+    preflight(config, docker, document, "policy", found, images)
+    return found, images
+
+
+def enable_android_route(config, run, docker, host_factory, args):
+    command = {"verb": "android-wake-route", "id": args.principal, **{k: getattr(args, k) for k in
+               ("device", "endpoint", "endpoint_version", "generation", "revision")}}
+    journal = resume(config, args, command)
+    host = host_factory()
+    with guarded(config, host, docker):
+        doc = Document(config["policy"], "gateway policy")
+        route = verified_android_route(config, run, doc, args)
+        found, images = route_gateways(config, docker, host, doc)
+        plan = journal.data.get("plan")
+        if not plan:
+            if args.revision != doc.value["revision"]:
+                raise AdminError("gateway policy revision changed")
+            before = doc.value.get("android_wakes", [])
+            routes = list(before)
+            match = next((i for i, r in enumerate(routes) if (r["owner_id"], r["device_id"]) ==
+                          (route["owner_id"], route["device_id"])), None)
+            if match is None:
+                routes.append(route)
+            elif routes[match] == route:
+                return {"changed": False, "revision": args.revision}
+            elif routes[match] == {**route, "enabled": False}:
+                routes[match] = route
+            else:
+                raise AdminError("existing Android route has a different binding")
+            candidate = {**doc.value, "android_wakes": routes, "revision": args.revision + 1}
+            plan = {"before": before, "had_field": "android_wakes" in doc.value, "before_digest": doc.digest,
+                    "routes": routes, "route": route, "after_digest": entry_digest(candidate)}
+            if args.dry_run:
+                with staged(doc.path, json.dumps(candidate).encode()) as path:
+                    validate(config, docker, "policy", path, found, images, "nothing changed")
+                return {"dry_run": True, "route": route, "revision": args.revision + 1}
+            journal.create({"version": 1, "operation": journal.path.stem, "command": command, "state": "running",
+                            "plan": plan, "steps": {}})
+        if plan["route"] != route:
+            raise AdminError("Android binding changed since the operation began")
+        if doc.digest == plan["before_digest"]:
+            replace(config, docker, doc, {**doc.value, "android_wakes": plan["routes"], "revision": args.revision + 1},
+                    "policy", found, images)
+        if entry_digest(Document(doc.path, doc.what).value) != plan["after_digest"]:
+            raise AdminError("gateway policy differs from this operation; inspect the journal")
+        journal.data["state"] = "done"
+        journal.save()
+        return {"changed": True, "operation": journal.path.stem, "revision": args.revision + 1,
+                "undo": f"deedkit admin undo {journal.path.stem}"}
+
+
+def undo_android_route(config, docker, host_factory, journal):
+    host, plan = host_factory(), journal.data["plan"]
+    with guarded(config, host, docker):
+        doc = Document(config["policy"], "gateway policy")
+        digest = entry_digest(doc.value)
+        if journal.data.get("state") == "undone":
+            return {"undone": True, "operation": journal.path.stem}
+        if digest == plan["after_digest"]:
+            found, images = route_gateways(config, docker, host, doc)
+            old = {**doc.value, "revision": doc.value["revision"] + 1}
+            if plan["had_field"]:
+                old["android_wakes"] = plan["before"]
+            else:
+                del old["android_wakes"]
+            journal.data["undo_digest"] = entry_digest(old)
+            journal.save()
+            replace(config, docker, doc, old, "policy", found, images)
+        elif doc.digest != plan["before_digest"] and digest != journal.data.get("undo_digest"):
+            raise AdminError("gateway policy changed since this operation; undo refused")
+        readback = Document(doc.path, doc.what)
+        if readback.digest != plan["before_digest"] and entry_digest(readback.value) != journal.data.get("undo_digest"):
+            raise AdminError("Android route undo readback differs")
+        journal.data["state"] = "undone"
+        journal.save()
+        return {"undone": True, "operation": journal.path.stem, "revision": readback.value["revision"]}
+
+
+def add_android_route(nouns):
+    group = nouns.add_parser("android-wake-route", help="enable one active verified Android binding in the gateway")
+    enable = group.add_subparsers(dest="verb", required=True).add_parser("enable")
+    enable.add_argument("principal", help="existing gateway principal with Android and messaging credentials")
+    for name in ("device", "endpoint"):
+        enable.add_argument("--" + name, required=True)
+    for name in ("endpoint-version", "generation", "revision"):
+        enable.add_argument("--" + name, type=int, required=True)
+    mode = enable.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true")
+    mode.add_argument("--operation", help="resume the exact journaled operation")
+
+
 def main(argv: list[str] | None = None, run=None, docker=None, host=None) -> int:
     parser = argparse.ArgumentParser(prog="deedkit admin", description="DeedKit admin CLI (ANYM-491)")
     parser.add_argument("--config", type=Path, default=CONFIG, help=f"private admin configuration (default {CONFIG})")
@@ -2196,6 +2318,7 @@ def main(argv: list[str] | None = None, run=None, docker=None, host=None) -> int
     issuing.add_argument("--operation", help="rerun a stopped operation: finished steps replay, the rest continue")
     issuing.add_argument("--copy-links", action="store_true",
                          help="also link the clone to the source's module principals (ANYM-564); default: none")
+    add_android_route(nouns)
     add_module_links(nouns)
     extending = verbs.add_parser("extend", help="extend a principal's key in every store (ANYM-497)")
     extending.add_argument("principal")
@@ -2254,12 +2377,12 @@ def main(argv: list[str] | None = None, run=None, docker=None, host=None) -> int
         if args.noun == "session-claim":
             print(json.dumps(session_claim(run or runner(config), args, config), ensure_ascii=False, indent=2))
             return 0
-        if args.noun in ("undo", "profile") or args.verb in ("issue", "extend", "revoke"):
+        if args.noun in ("undo", "profile", "android-wake-route") or args.verb in ("issue", "extend", "revoke"):
             os.umask(0o077)
             run, docker = run or runner(config), docker or dockers(config)
             factory = (lambda: host) if host is not None else (lambda: load_host(config))
             command = undo if args.noun == "undo" else {"issue": issue, "extend": extend, "revoke": revoke,
-                                                        "tools": profile_tools}[args.verb]
+                                                        "tools": profile_tools, "enable": enable_android_route}[args.verb]
             result = command(config, run, docker, factory, args.operation if args.noun == "undo" else args)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
