@@ -12,7 +12,7 @@ from pydantic import AliasChoices, Field, ValidationError
 from typing import Literal
 
 from .agent_run import AgentCall, Agents, install_routes
-from . import bb_conversation
+from . import bb_conversation, bb_relay
 from .bb_conversation import TaskCall
 from . import courier_call, courier_chat
 from .app_maps import compile_scenario, load, validate_map
@@ -217,6 +217,13 @@ def create_app(config_path, agent_url=None):
         if (args.source_id, args.auth_epoch) != (control.source_id, control.auth_epoch):
             raise Refused('order_source_changed')
         try:
+            page = control.feed.read_source(principal, principal.id, args.device_id, args.after, args.limit)
+            if page['events']:
+                return page
+            changed = await bb_relay.refresh(configuration, request.headers.get('authorization', ''), principal,
+                                             args.device_id, request.app.state.store.directory, control)
+            if not changed:
+                return page
             return control.feed.read_source(principal, principal.id, args.device_id, args.after, args.limit)
         except OrderRefused as error:
             raise Refused(str(error)) from None

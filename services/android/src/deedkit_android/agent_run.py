@@ -762,6 +762,9 @@ class Agents:
         if principal.id != wake['owner'] and principal.id != source.handoff_principals.get(wake['owner']):
             raise Refused('not_found', 404)  # shared device access is not cross-principal task disclosure authority
         content = control.feed.fetch(principal, wake['owner'], wake['device_id'], wake_id)
+        if content['origin'].get('source') == 'bb_conversation':
+            from .bb_relay import fetched
+            return fetched(self.configuration, principal, control, content)
         task = self.db.row(wake['owner'], wake['original_request_id'])
         if task is None or task['device'] != wake['device_id']:
             raise Refused('original_task_unavailable')

@@ -77,6 +77,8 @@ def run_cli(target, args, text=None):
     if process.returncode != 0 or len(stdout) > 4 * 1024 * 1024:
         raise Refused('bb_command_unconfirmed')
     value = json.loads(stdout)
+    if args[:2] == ['thread', 'log'] and isinstance(value, list):
+        return value
     if not isinstance(value, dict) or value.get('ok') is False:
         raise Refused('bb_command_unconfirmed')
     return value
@@ -251,7 +253,8 @@ def capabilities(configuration, authorization, schemas):
             'device_status_observed': False,
             'tool_manifest': {'version': 1, 'names': list(schemas)},
             'input_schemas': {name: schema.model_json_schema() for name, schema in schemas.items()},
-            'bb_conversation': {'enabled': enabled, 'scope': 'conversation', 'tool': 'android_task'}}
+            'bb_conversation': {'enabled': enabled, 'scope': 'conversation', 'tool': 'android_task',
+                                'relay_messages': bool(enabled and target.relay_after_seq is not None)}}
 
 
 async def handle(configuration, authorization, store, values):

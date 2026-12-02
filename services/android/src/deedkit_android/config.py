@@ -67,6 +67,7 @@ class AgentConfig(Strict):
 
 
 class BBConversationConfig(Strict):
+    relay_after_seq: int | None = Field(default=None, ge=0, strict=True)
     principal_id: str = Field(min_length=1, max_length=128)
     device_id: str = Field(min_length=1, max_length=128)
     node: str

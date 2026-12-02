@@ -51,6 +51,8 @@ class OrderFeed:
                                        (document(payload), wake['wake_id']))
             origin = self.control.view(row, compact=True)['origin']
             ids = payload.get('question_ids', [q['id'] for q in payload.get('questions', []) if 'id' in q])
+            expiry = (payload['expires_at'] if origin.get('source') == 'bb_conversation'
+                      else self.events.clock()+self.lifetime_s)
             metadata = dict(wake_id=wake['wake_id'], task_id=row.get('task_id') or row['original_request_id'],
                             request_id=wake['original_request_id'], order_id=row.get('provider_order_id') if row.get('task_id') is not None else row['order_id'],
                             owner_id=owner, device_id=device, source_id=row['source_id'], auth_epoch=row['auth_epoch'],
@@ -58,7 +60,7 @@ class OrderFeed:
                             native_turn_id=payload.get('native_turn_id', wake['native_turn_id']),
                             native_call_id=payload.get('native_call_id'), native_request_id=payload.get('native_request_id'),
                             item_id=payload.get('item_id'), message_id=payload.get('message_id'), question_ids=ids,
-                            expires_at=datetime.fromtimestamp(self.events.clock()+self.lifetime_s, timezone.utc).isoformat())
+                            expires_at=datetime.fromtimestamp(expiry, timezone.utc).isoformat())
             content = dict(obligation_ref=row['order_id'], origin=origin, payload=payload,
                            original_user_words=row['original_user_words'], metadata=metadata)
             head['sequence'] += 1

@@ -9,7 +9,20 @@ native session, model selection or authentication is created.
 
 ## Orders with webhook updates
 
-For a new order from the subscribed chat, use the persistent phone Codex when
+When `bb_conversation.relay_messages` is true, keep the owner's orders in the configured BB
+conversation. The phone exports completed public BB assistant messages, including questions and
+the final response, through the existing order feed. On wake, fetch and acknowledge it. For
+`payload.reply_tool=android_task`, forward the owner's answer verbatim with
+`android_task(action=message)` to the same phone, using one request ID for that answer.
+The agent can still be active while the owner reads and answers. A fetch identifies the BB
+conversation as `task_id` and its BB turn as `request_id`.
+
+To enroll this single owner/device conversation, set `bb_conversation.relay_after_seq` to the
+current BB event sequence at cutover. It is the exclusive starting position for future events.
+Keep the persisted Mini state directory on updates. Removing this setting stops the import.
+The existing Android wake binding, routine verification and gateway route still apply.
+
+For a new order from the subscribed chat without the BB relay, use the persistent phone Codex when
 the caller has `android_session` and `android_agent` with `relay_messages`.
 Acquire the phone once and start the task with `relay_messages=true`. Keep the
 session and original request ID. Forward the owner's goal and constraints.
