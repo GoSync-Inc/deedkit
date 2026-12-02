@@ -157,7 +157,7 @@ def test_recordings_lockfile_pins_no_version_below_a_known_advisory_fix():
 def test_whatsapp_archive_dependencies_are_patched_and_keep_their_callers_working(tmp_path):
     source = ROOT / 'whatsapp'
     packages = json.loads((source / 'package-lock.json').read_text())['packages']
-    fixed = {'glob': '14.0.6', 'minimatch': '11.0.1'}
+    fixed = {'glob': '14.0.6', 'minimatch': '11.0.8', 'ws': '8.23.0'}
     for name, version in fixed.items():
         resolved = [item['version'] for path, item in packages.items() if path.endswith('/' + name)]
         assert resolved and all(_version(item) >= _version(version) for item in resolved), (name, resolved)
