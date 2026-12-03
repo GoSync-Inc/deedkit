@@ -608,19 +608,20 @@ class Client:
         if unknown:raise TypeError('unknown list_negotiations arguments: ' + ', '.join(sorted(unknown)))
         return self.call('list_negotiations', arguments)
 
-    def preview_message(self,*,account,chat_id,text,reply_to='',format='plain',
+    def preview_message(self,*,account,text,chat_id='',contact_message_id='',reply_to='',format='plain',
                         link_preview=False,allow_lossy=False,await_reply=None):
-        """Render a scoped draft without queuing or contacting a messenger.
+        """Render a scoped draft. A Telegram contact_message_id requests a peer lookup.
 
         The digest binds content and policy; it is not owner approval. Review
         visible text, formatting, warnings and link destinations before a send.
         await_reply (ANYM-986): {'within': '6h'}, shown in the preview and bound by its digest; omitted when None.
         """
         return self.call('preview_message',dict(account=account,chat_id=chat_id,text=text,
+            **({'contact_message_id':contact_message_id} if contact_message_id else {}),
             reply_to=reply_to,format=format,link_preview=link_preview,allow_lossy=allow_lossy,
             **({'await_reply':await_reply} if await_reply is not None else {})))
 
-    def send_message(self,*,account,chat_id,text,request_id,reply_to='',format='plain',
+    def send_message(self,*,account,text,request_id,chat_id='',contact_message_id='',reply_to='',format='plain',
                      preview_digest='',link_preview=False,allow_lossy=False,wait_s=0,
                      expected_last_message_id=None,guard=None,allow_duplicate=None,await_reply=None):
         """Submit exactly confirmed content; rich sends must match a reviewed preview.
@@ -637,6 +638,7 @@ class Client:
         """
         parameters=dict(account=account,chat_id=chat_id,text=text,
             request_id=request_id,reply_to=reply_to)
+        if contact_message_id:parameters['contact_message_id']=contact_message_id
         _wait_seconds(wait_s)
         if wait_s!=0:parameters['wait_s']=wait_s
         if expected_last_message_id is not None:parameters['expected_last_message_id']=expected_last_message_id

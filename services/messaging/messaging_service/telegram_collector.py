@@ -466,8 +466,12 @@ class TelethonProvider(PollProvider,BirthdayProvider):
             # ANYM-464 r1 B1: after every governor, cooldown and mention wait; a time too near would send now.
             if 'schedule' in options and not scheduled_send.still_ahead(options['schedule']):
                 raise SendRejected('schedule_at_out_of_range')
+            peer=int(job['provider_chat'])
+            if 'contact_user_id' in job:
+                from .telegram_open_chat import send_peer
+                peer=await send_peer(self.client,job)
             if report is not None:report('started')
-            try:message=await self.client.send_message(int(job['provider_chat']),payload['text'],**options)
+            try:message=await self.client.send_message(peer,payload['text'],**options)
             except FloodError:
                 # 420 FLOOD answers reject the request before Telegram acts on it.
                 if report is not None:report('refused')

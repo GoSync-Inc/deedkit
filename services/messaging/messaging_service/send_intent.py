@@ -32,22 +32,32 @@ TOOL = 'messages_send'
 # allow_open_chat, allow_open_username and allow_files are set by the gateway from its open_chat_by_phone (ANYM-532),
 # open_chat_by_username (ANYM-643) and send_file grants on every call, token-only ones included; omitted means a
 # direct caller.
-CONTROL = ('dry_run', 'confirm_token', 'request_id', 'resume', 'wait_s', 'allow_open_chat', 'allow_open_username',
+CONTROL = ('dry_run', 'confirm_token', 'request_id', 'resume', 'wait_s', 'allow_open_chat', 'allow_open_username', 'allow_open_contact_card',
            'allow_files')
 # The steps that open a chat first: a phone (phone_send) or a Telegram username (username_send).
-OPENING = ('phone', 'username')
-OPEN_ALL = {'phone': True, 'username': True}
+OPENING = ('phone', 'username', 'contact_message_id')
+OPEN_ALL = dict.fromkeys(OPENING, True)
 
 
 def open_grants(arguments):
     """Which chat openings this call may start, by recipient kind. A call with allow_open_chat but no
     allow_open_username comes from a gateway that never checked the open_chat_by_username grant: no username opens."""
     phone, username = arguments.get('allow_open_chat'), arguments.get('allow_open_username')
-    return {'phone': phone is not False, 'username': username is not False if username is not None else phone is None}
+    telegram = username is not False if username is not None else phone is None
+    card = arguments.get('allow_open_contact_card')
+    return {'phone': phone is not False, 'username': telegram,
+            'contact_message_id': telegram and (card is True or card is None and phone is None and username is None)}
+
+
+def opening_kind(target):
+    return next(kind for kind in OPENING if kind in target)
 
 
 def _module(target):
     from . import phone_send, username_send
+    if 'contact_message_id' in target:
+        from .telegram_contact_recipient import ContactCard
+        return username_send, ContactCard(target['contact_message_id'])
     return (username_send, target['username'][1:]) if 'username' in target else (phone_send, target['phone'][1:])
 FIELDS = frozenset(('to', 'account', 'reply_to', 'text', 'files', 'format', 'schedule_at', *CONTROL))
 FILE_FIELDS = frozenset(('upload_id', 'attachment_id', 'mode'))
@@ -149,7 +159,7 @@ def payload(arguments):
     if value['reply_to'] and not value['reply_to'].startswith('msg_'): raise _invalid('reply_to', 'pattern')
     if value['format'] not in ('plain', 'markdown', 'html'): raise _invalid('format', 'enum')
     if not value['to'] and not value['reply_to']: raise _invalid('to', 'required')
-    for name in ('dry_run', 'resume', 'allow_open_chat', 'allow_open_username', 'allow_files'):
+    for name in ('dry_run', 'resume', 'allow_open_chat', 'allow_open_username', 'allow_open_contact_card', 'allow_files'):
         if name in arguments and type(arguments[name]) is not bool: raise _invalid(name, 'type')
     files = value['files']
     if not isinstance(files, list): raise _invalid('files', 'type')
@@ -243,10 +253,10 @@ def resolve(store, c, p, value, phone_text=None, open_chat=OPEN_ALL, files=True)
     if text and value['format'] == 'plain': valid_text(text)
     schedule_at = value.get('schedule_at')
     if to.get('opens_chat'):
-        kind = 'username' if 'username' in to else 'phone'
+        kind = opening_kind(to)
         if schedule_at is not None:  # ANYM-464: a scheduled send goes to an archived Telegram chat only.
             from .scheduled_send import chat_id_only
-            chat_id_only({'schedule_at': schedule_at}, to.get('phone'), to.get('username'))
+            chat_id_only({'schedule_at': schedule_at}, to.get('phone'), to.get('username') or to.get('contact_message_id'))
         if not open_chat[kind]: raise APIError('forbidden', 403)
         if value['files']:
             raise _invalid('files', 'max_items', 'a phone without a chat takes text only: send it, then the files')
@@ -288,7 +298,7 @@ def _comparable(resolution):
 
 def _steps(resolution):
     if resolution['target'].get('opens_chat'):
-        kind = 'username' if 'username' in resolution['target'] else 'phone'
+        kind = opening_kind(resolution['target'])
         steps = [{'name': kind, 'kind': kind}]
     else:
         steps = [{'name': f'file{index + 1}', 'kind': 'file'} for index in range(len(resolution['files']))]
@@ -574,7 +584,7 @@ def advance(store, c, p, intent_id, *, resume=False, first=False, open_chat=OPEN
                 if first and row['attempt'] == 1 and all(s['handle'] is None for s in steps): raise
                 step.update(state='failed', error=error.code)
                 return _finish(c, row, steps, 'failed', 'step_failed')
-        elif step['kind'] == 'username' and 'send_id' not in step['handle'] and not open_chat['username']:
+        elif step['kind'] in ('username', 'contact_message_id') and 'send_id' not in step['handle'] and not open_chat[step['kind']]:
             # ANYM-643: this call's grant also bounds the message a username step's opened chat would queue.
             raise APIError('forbidden', 403)
         state, detail = _observe(store, c, p, row, step)
@@ -726,7 +736,7 @@ async def send(store, token, arguments):
         kind = next((k for k in OPENING if k in staged), None)
         if kind is None: return staged
         from . import phone_send, username_send
-        draft = await (username_send if kind == 'username' else phone_send).preview(store, token, staged[kind])
+        draft = await (username_send if kind != 'phone' else phone_send).preview(store, token, staged[kind])
         return await run(store.messages_send_preview, token, arguments, draft)
     answer = await run(store.messages_send_execute, token, arguments)
     if 'raise' in answer: raise answer['raise']

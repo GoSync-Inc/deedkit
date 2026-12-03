@@ -477,7 +477,7 @@ def register_send_tools(mcp, call, async_call, read):
     # ANYM-532, ANYM-643: a phone or username preview contacts the provider (one lookup).
     @mcp.tool(structured_output=True, annotations=ToolAnnotations(readOnlyHint=True,destructiveHint=False,openWorldHint=True))
     async def preview_message(ctx: Context,account: StrictStr,text: StrictStr,chat_id: StrictStr='',
-                        phone: StrictStr='',username: StrictStr='',reply_to: StrictStr='',format: MessageFormat='plain',
+                        phone: StrictStr='',username: StrictStr='',contact_message_id: StrictStr='',reply_to: StrictStr='',format: MessageFormat='plain',
                         link_preview: StrictBool=False,allow_lossy: StrictBool=False,
                         menu_choice: Annotated[dict[str,StrictStr] | None,Field(description=MENU_CHOICE,
                                                                                 json_schema_extra=no_schema_default)]=None,
@@ -493,7 +493,7 @@ def register_send_tools(mcp, call, async_call, read):
 
         Pass exactly one recipient: chat_id (archive ID), phone (native WhatsApp: E.164
         with or without +, or a @c.us/@s.whatsapp.net JID) or username (Telegram: @name of a
-        person or a bot, not a channel or group). A chat_id preview contacts no
+        person or bot), or contact_message_id (a readable Telegram contact card on this account). A chat_id preview contacts no
         provider (with mentions: one list_participants read) and requires read permission for the account/chat and any reply target,
         with no sending-policy or connected-collector requirement. A phone preview
         contacts the provider: it does one open_chat_by_phone lookup (send key, full
@@ -509,7 +509,7 @@ def register_send_tools(mcp, call, async_call, read):
         allowing them. To send rich content, use these SAME source/format/policy/target
         values and digest after obtaining exact owner confirmation. No automatic splitting.
         """
-        return await async_call(ctx,'preview_message',account=account,chat_id=chat_id,phone=phone,username=username,
+        return await async_call(ctx,'preview_message',account=account,chat_id=chat_id,phone=phone,username=username,contact_message_id=contact_message_id,
             text=text,
             reply_to=reply_to,format=format,link_preview=link_preview,allow_lossy=allow_lossy,
             **({'menu_choice':menu_choice} if menu_choice is not None else {}),
@@ -521,7 +521,7 @@ def register_send_tools(mcp, call, async_call, read):
     @mcp.tool(structured_output=True, annotations=ToolAnnotations(readOnlyHint=False,
         destructiveHint=True,idempotentHint=True,openWorldHint=True))
     async def send_message(ctx: Context,account: StrictStr,text: StrictStr,request_id: StrictStr,
-                     chat_id: StrictStr='',phone: StrictStr='',username: StrictStr='',reply_to: StrictStr='',
+                     chat_id: StrictStr='',phone: StrictStr='',username: StrictStr='',contact_message_id: StrictStr='',reply_to: StrictStr='',
                      format: MessageFormat='plain',preview_digest: StrictStr='',link_preview: StrictBool=False,
                      allow_lossy: StrictBool=False, wait_s: WaitSeconds=0,
                      expected_last_message_id: Annotated[StrictStr | None,Field(json_schema_extra=no_schema_default)]=None,
@@ -555,7 +555,7 @@ def register_send_tools(mcp, call, async_call, read):
         checked against history before any newly approved send. Text only, provider
         payload at most 4000 UTF-16 units; source at most 16000 units subject to the
         16384-byte HTTP JSON envelope. No splitting or server human-approval gate.
-        Pass exactly one recipient, chat_id, phone or username. A new WhatsApp number: preview_message
+        Pass one recipient: chat_id, phone, username or contact_message_id. A Telegram card needs its matching preview_digest. A new WhatsApp number: preview_message
         with phone, then send_message with the same phone and that preview_digest; it opens
         or reuses the chat with no second lookup and returns chat_id, chat_existed and
         verified_name. status opening_chat: repeat with the same request_id. A changed
@@ -582,7 +582,7 @@ def register_send_tools(mcp, call, async_call, read):
                                  ('mentions',None if mentions is None else list(mentions)),('schedule_at',schedule_at),
                                  ('await_reply',await_reply))
                  if v is not None}
-        return await async_call(ctx,'send_message',account=account,chat_id=chat_id,phone=phone,username=username,
+        return await async_call(ctx,'send_message',account=account,chat_id=chat_id,phone=phone,username=username,contact_message_id=contact_message_id,
             text=text,
             request_id=request_id,reply_to=reply_to,format=format,preview_digest=preview_digest,
             link_preview=link_preview,allow_lossy=allow_lossy,wait_s=wait_s,**guarded)
@@ -595,7 +595,7 @@ def register_send_tools(mcp, call, async_call, read):
                    dry_run: StrictBool | None=None,confirm_token: StrictStr | None=None,
                    request_id: StrictStr | None=None,resume: StrictBool | None=None,
                    wait_s: WaitSeconds | None=None,allow_open_chat: StrictBool | None=None,
-                   allow_files: StrictBool | None=None,allow_open_username: StrictBool | None=None,
+                   allow_files: StrictBool | None=None,allow_open_username: StrictBool | None=None,allow_open_contact_card: StrictBool | None=None,
                    schedule_at: Annotated[StrictStr | None,Field(description=scheduled_send.MESSAGES_SEND,
                                                                  json_schema_extra=no_schema_default)]=None
                    ) -> dict[str,Any]:
@@ -628,7 +628,7 @@ def register_send_tools(mcp, call, async_call, read):
         return await async_call(ctx,'messages_send',to=to,account=account,reply_to=reply_to,text=text,files=files,
             format=format,dry_run=dry_run,confirm_token=confirm_token,request_id=request_id,resume=resume,
             wait_s=wait_s,allow_open_chat=allow_open_chat,allow_files=allow_files,
-            allow_open_username=allow_open_username,schedule_at=schedule_at)
+            allow_open_username=allow_open_username,allow_open_contact_card=allow_open_contact_card,schedule_at=schedule_at)
 
     @mcp.tool(structured_output=True,annotations=read)
     def get_send_status(ctx: Context,
@@ -857,7 +857,10 @@ def create_app(store: Store, allowed_hosts: list[str]):
             from . import phone_send, username_send
             phone=None
             username=username_send.recipient(arguments.get('chat_id',''),arguments.get('phone',''),
-                                             arguments.pop('username',''))
+                                             arguments.pop('username',''),arguments.pop('contact_message_id',''))
+            if isinstance(username,username_send.ContactCard) and arguments.get('await_reply') is not None:
+                from .field_errors import refusal
+                raise refusal('invalid_parameters',[('await_reply','format','a chat_id recipient')])
             if username is not None:
                 arguments.pop('chat_id',None);arguments.pop('phone',None);arguments['username']=username
             else:

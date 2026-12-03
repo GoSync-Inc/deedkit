@@ -34,8 +34,8 @@ WAIT_ADMISSION = {
     ("android", "observe"): ("waits", lambda a: True),
     # ANYM-532, ANYM-643: a phone or username recipient also waits, for its open_chat_by_* lookup.
     ("messaging", "send_message"): ("waits", lambda a: (a.get("wait_s") or 0) > 0 or bool(a.get("phone"))
-                                    or bool(a.get("username"))),
-    ("messaging", "preview_message"): ("waits", lambda a: bool(a.get("phone")) or bool(a.get("username"))),
+                                    or bool(a.get("username") or a.get("contact_message_id"))),
+    ("messaging", "preview_message"): ("waits", lambda a: bool(a.get("phone")) or bool(a.get("username") or a.get("contact_message_id"))),
     # ANYM-546: a dry_run may wait for a phone lookup, a send for its receipts.
     ("messaging", "messages_send"): ("waits", lambda a: (a.get("wait_s") or 0) > 0 or bool(a.get("dry_run"))),
     ("messaging", "wait_for_subscription_events"): ("waits", lambda a: True),

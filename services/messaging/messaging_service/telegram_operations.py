@@ -46,6 +46,8 @@ READ_OPERATIONS = frozenset({
     'get_invite_link', 'check_chat_link', LIVE_SEARCH, HISTORY, INSPECT_BUTTONS,
 })
 PARAMETERS = platform_parameters('telegram')
+# Only the preview/send pipeline supplies an authorized archive source for this worker variant.
+PARAMETERS['open_chat_by_username'].add('contact_message_id')
 # ANYM-242: each setter owns one value; the default rights flag it changes, or slow mode.
 GROUP_SETTERS = {'set_group_messages_admins_only': ('messages_admins_only', 'enabled', 'send_messages'),
                  'set_group_info_admins_only': ('info_admins_only', 'enabled', 'change_info'),
@@ -82,8 +84,6 @@ CREATE_GROUP_NEXT_STEPS = {
     'chat_excluded': "the operator removes this chat from the account's collection policy exclusions",
     'catalog_timeout': 'the next dialog discovery adds this chat to the archive; list_chats shows it then',
     'catalog_failed': 'the next dialog discovery adds this chat to the archive; list_chats shows it then'}
-# ANYM-643: the normalized username (messenger_operations.telegram_username).
-USERNAME = re.compile(r'[a-z][a-z0-9_]{3,31}', re.ASCII)
 
 
 def link_chat(chat, membership, basis):
@@ -1525,6 +1525,7 @@ async def _execute(client, job, *, verified_self=None, governor=None):
         ids, stream, info = prepared.get('ids'), prepared.get('stream'), prepared.get('info')
 
         if operation == 'open_chat_by_username':
+            from .telegram_open_chat import open_by_username
             return await open_by_username(client, job, parameters, rpc, collection_policy, allowed_provider_id)
         if operation == LIVE_SEARCH:
             return await live_search(client, job, parameters, governor, rpc, allowed_provider_id,
@@ -1937,51 +1938,6 @@ async def chat_history(client, job, parameters, governor, rpc, referenced_peers,
     counts['fetched'] = len(kept)
     finish('done')
     return result
-
-
-async def open_by_username(client, job, parameters, rpc, collection_policy, allowed_provider_id):
-    """ANYM-643: one contacts.ResolveUsername, a person or a bot user (never a channel or group; owner 11-09: a bot
-    answers with `is_bot: true`). The resolve is a read
-    in its own governor scope, so its flood wait pauses no send; the chat row is the worker's, after it rechecks
-    authority (commands.finish_open_username). Telethon keeps the user's access hash in its session."""
-    from .commands import CommandRejected
-    from .telegram_governor import ProviderRateLimited
-    username = parameters.get('username')
-    if (not isinstance(username, str) or not USERNAME.fullmatch(username) or
-            type(parameters.get('create', False)) is not bool):
-        reject('invalid_parameters')
-    if not collection_policy()['discover_chats']:
-        reject('chat_not_collected')
-    if job.get('lookup_allowed') is not True:
-        reject('rate_limited')
-    asked = []
-
-    def resolve():
-        asked.append(True)
-        return client(functions.contacts.ResolveUsernameRequest(username))
-    try:
-        resolved = await rpc(resolve, scope='resolve_username')
-    except ProviderRateLimited as exc:
-        refusal = CommandRejected('rate_limited', retry_after=exc.seconds)
-        # A pause the governor already held refuses before Telegram is asked: no lookup is spent.
-        refusal.provider_lookup = bool(asked)
-        raise refusal from None
-    except (errors.UsernameNotOccupiedError, errors.UsernameInvalidError):
-        reject('username_not_found')
-    peer = getattr(resolved, 'peer', None)
-    if not isinstance(peer, types.PeerUser):
-        reject('recipient_not_user')
-    user = next((u for u in (getattr(resolved, 'users', None) or [])[:100]
-                 if isinstance(u, types.User) and u.id == peer.user_id), None)
-    if user is None or type(user.id) is not int or user.id <= 0:
-        return {'outcome': 'unknown', 'error': 'provider_result_unverified'}
-    if user.deleted:
-        reject('username_not_found')
-    if not allowed_provider_id(user.id):
-        reject('chat_not_collected')
-    name = safe_text(' '.join(n for n in (user.first_name, user.last_name) if isinstance(n, str) and n.strip()), 255)
-    return {'outcome': 'confirmed', 'found': True, 'user_id': str(user.id), 'username': username,
-            'name': name if name and name.strip() else None, 'is_bot': bool(user.bot), 'provider_lookup': True}
 
 
 async def execute(client, job, *, verified_self=None, governor=None):

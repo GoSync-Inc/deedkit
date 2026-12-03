@@ -85,3 +85,24 @@ def test_messages_send_carries_the_gateways_own_username_grant(tmp_path, actions
         assert client.post("/v1/messages_send", json=body, headers=HEADERS).status_code == 200
     sent = seen[-1][1]
     assert sent.get("allow_open_username") is expected if expected is not None else "allow_open_username" not in sent
+
+
+# spec: ANYM-1004
+def test_contact_card_requires_read_and_the_account_telegram_open_grant(tmp_path):
+    draft = {k: v for k, v in DRAFT.items() if k != 'username'}
+    draft['contact_message_id'] = 'msg_' + 'c' * 32
+    for actions, permissions, status in (((), ('read', 'send'), 403),
+                                         (('open_chat_by_username',), ('send',), 403),
+                                         (('open_chat_by_username',), ('read', 'send'), 200)):
+        app, seen = setup(tmp_path, actions=actions, permissions=permissions,
+                          recipients=('chat_id', 'username', 'contact_message_id'))
+        with TestClient(app) as client:
+            for name, extra in (('preview_message', {}), ('send_message', {'request_id': 'synthetic-card-send'})):
+                response = client.post('/v1/messages_'+name, json={**draft, **extra}, headers=HEADERS)
+                assert response.status_code == status, response.text
+            if status == 403:
+                assert not seen
+            response = client.post('/v1/messages_send', headers=HEADERS,
+                                   json={'confirm_token': 'synthetic-token', 'allow_open_contact_card': True})
+            assert response.status_code == 200
+            assert seen[-1][1]['allow_open_contact_card'] is (status == 200)

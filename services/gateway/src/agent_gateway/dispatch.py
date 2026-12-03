@@ -510,6 +510,9 @@ class Dispatch:
             denied = Denied(GUARD_REFUSED, 403)
             denied.detail = {"error": GUARD_REFUSED, "next_action": "check_send_status_by_request_id"}
             raise denied
+        if (module == "messaging" and args.get("contact_message_id")
+                and "read" not in set(agent["grants"].get(module, [])) & set(caps["permissions"])):
+            raise Denied()
         allowed_actions = self.actions(snapshot, agent, caps) if module == "messaging" else []
         if tool["operation"] == "get_messenger_operation":
             # Retained receipts are independent of current provider support.
@@ -528,7 +531,7 @@ class Dispatch:
                      or OPEN_CHAT_BY_PHONE not in self.actions(snapshot, agent, caps, args.get("account")))):
             # ANYM-532: a phone recipient needs the same action grant as the separate operation.
             raise Denied()
-        if (module == "messaging" and tool["operation"] in ("preview_message", "send_message") and args.get("username")
+        if (module == "messaging" and tool["operation"] in ("preview_message", "send_message") and (args.get("username") or args.get("contact_message_id"))
                 and ("send" not in caps["permissions"]
                      or OPEN_CHAT_BY_USERNAME not in self.actions(snapshot, agent, caps, args.get("account")))):
             # ANYM-643: likewise a Telegram username recipient, under the open_chat_by_username grant.
@@ -737,7 +740,7 @@ class Dispatch:
         module = tool["module"]
         if module == "messaging" and tool["operation"] in ("preview_message", "send_message"):
             # An empty recipient field is not sent, so a backend from before ANYM-532 keeps taking chat_id calls.
-            args = {k: v for k, v in args.items() if k not in ("chat_id", "phone", "username") or v != ""}
+            args = {k: v for k, v in args.items() if k not in ("chat_id", "phone", "username", "contact_message_id") or v != ""}
         if module == "messaging" and tool["operation"] in ("list_chats", "search_people"):
             args = fold_account(args)
         if module == "messaging" and tool["operation"] == "messages_send":
@@ -748,6 +751,10 @@ class Dispatch:
                     "allow_files": "send" in caps["permissions"] and SEND_FILE in actions}
             # ANYM-643: likewise a Telegram username with no chat, only to a backend that lists the recipient (an
             # older one rejects the argument, and refuses such a username anyway); never the agent's own value.
+            args.pop("allow_open_contact_card", None)
+            if "contact_message_id" in ((caps.get("sending") or {}).get("recipients") or {}):
+                args["allow_open_contact_card"] = (OPEN_CHAT_BY_USERNAME in actions and
+                    "read" in set(agent["grants"].get(module, [])) & set(caps["permissions"]))
             args.pop("allow_open_username", None)
             if "username" in (((caps.get("sending") or {}).get("recipients")) or {}):
                 args["allow_open_username"] = "send" in caps["permissions"] and OPEN_CHAT_BY_USERNAME in actions

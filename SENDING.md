@@ -225,6 +225,24 @@ Cold messages from a personal account to strangers can get it restricted or bann
 by WhatsApp, so keep them few and expected. New Telegram conversations by phone
 number are not implemented; by username, see below.
 
+### First Telegram message from a shared contact
+
+Pass the source archive message ID as `contact_message_id` to `preview_message(account, text, …)`.
+Use the Telegram account that received the card. The preview returns the verified Telegram user ID,
+display name and rendered draft. Show the account, recipient and exact draft to the owner. After
+confirmation, call `send_message` with the same arguments, the preview digest and one request ID.
+A repeated send with that ID returns its existing result. The intent tool accepts the same source
+as `messages_send(to=msg_id, dry_run=true)` and returns its usual confirmation token.
+
+The card must be readable and identify one Telegram user. The collector verifies a full user
+using its own cached peer or the source peer and provider message ID. Telegram can refuse
+this contextual lookup. In that case the caller gets `identity_unresolved`. A phone number
+or display name alone cannot identify the peer. No address-book import occurs. The lookup
+uses the existing full-account `open_chat_by_username` opt-in, gateway grant and shared
+20/hour quota. The source revision and resolved peer bind the preview. Chat creation and
+ordinary outbox delivery follow confirmation. [Telegram peers](https://core.telegram.org/api/peers)
+and [contextual user reference](https://core.telegram.org/constructor/inputUserFromMessage).
+
 ### New Telegram conversations by username
 
 On Telegram accounts an agent can write to a person by `@username` when the archive

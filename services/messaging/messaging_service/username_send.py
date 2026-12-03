@@ -16,11 +16,18 @@ from .envelope import canonical, stable_id
 from .phone_send import DIGEST_VALID_SECONDS, PENDING, _failure as _lookup_failure, _fresh, _step, _wait
 from .store import APIError, serial
 
+from .telegram_contact_recipient import ContactCard, binding, recipient_fields, source
+
 OPERATION = 'open_chat_by_username'
 
 
-def recipient(chat_id, phone, username):
+def recipient(chat_id, phone, username, contact_message_id=''):
     """The normalized username, or None when the call names chat_id or phone (phone_send.recipient checks those)."""
+    if contact_message_id != '':
+        if (not isinstance(contact_message_id, str) or not re.fullmatch(r'msg_[0-9a-f]{32}', contact_message_id)
+                or any((chat_id, phone, username))):
+            raise APIError('invalid_arguments')
+        return ContactCard(contact_message_id)
     if not all(isinstance(v, str) for v in (chat_id, phone, username)) or username and (chat_id or phone):
         failure = APIError('invalid_arguments'); failure.fields = ['chat_id', 'phone', 'username']
         raise failure
@@ -44,24 +51,30 @@ def _telegram(c, p, account):
 def _admit(store, c, p, account, username, create):
     """The separate operation's guards (permissions, full account, opt-in, policy, collector), as reads only."""
     from .commands import _resolve
-    _resolve(store, c, p, account, OPERATION, '', '', 0, {'username': username, 'create': create}, ready=True)
+    _resolve(store, c, p, account, OPERATION, '', '', 0, {**recipient_fields(username), 'create': create}, ready=True,
+             card_recipient=isinstance(username, ContactCard))
 
 
 def _lookup(c, p, account, username):
     """This key's latest username preview lookup inside the digest's validity: a finished one for 10 minutes
     after it finished (the expiry the preview returns), an unfinished one for 10 minutes after it was queued."""
+    field, value = next(iter(recipient_fields(username).items()))
+    context = source(c, p, account, value) if isinstance(username, ContactCard) else None
     return c.execute('''SELECT *,finished_at>clock_timestamp()-%s*interval '1 second' AS fresh
         FROM messenger_commands WHERE principal=%s AND key_id=%s AND account=%s
         AND operation='open_chat_by_username' AND payload->>'username_preview'='true'
-        AND payload->'parameters'->>'username'=%s
+        AND payload->'parameters'->>%s=%s AND payload->>'contact_source' IS NOT DISTINCT FROM %s::text
         AND coalesce(finished_at,created_at)>clock_timestamp()-%s*interval '1 second'
         ORDER BY created_at DESC,id DESC LIMIT 1''',
-        (DIGEST_VALID_SECONDS, p['id'], p['key_id'], account, username, DIGEST_VALID_SECONDS)).fetchone()
+        (DIGEST_VALID_SECONDS, p['id'], p['key_id'], account, field, value,
+         binding(context) if context else None, DIGEST_VALID_SECONDS)).fetchone()
 
 
 def _failure(receipt):
     failure = _lookup_failure(receipt)
     data = (receipt.get('result') or {}).get('data') or {}
+    if failure.code == 'identity_unresolved':
+        failure.hint = 'Telegram could not resolve the contact card to a usable user on this account.'
     if failure.code == 'rate_limited' and isinstance(data.get('retry_after'), int):
         failure.retry_after_s = data['retry_after']  # A Telegram flood wait on the resolve.
     return failure
@@ -85,7 +98,7 @@ def _draft(c, p, account, username, user_id, lookup_id, text, reply_to, format, 
         _, reply_id = target(c, p, account, chat_id, reply_to)
     draft = reviewed(c, p, account, chat_id, text, reply_to, format, link_preview, allow_lossy,
                      {'platform': 'telegram', 'provider_chat': user_id}, reply_id)
-    digest = hashlib.sha256(canonical({'recipient': 'username', 'account': account, 'username': username,
+    digest = hashlib.sha256(canonical({'recipient': next(iter(recipient_fields(username))), 'account': account, **recipient_fields(username),
                                        'user_id': user_id, 'lookup': str(lookup_id),
                                        'draft': draft['preview_digest']})).hexdigest()
     return {**draft, 'preview_digest': digest}, chat_id, existed
@@ -104,7 +117,7 @@ def preview_lookup(store, c, p, account, username, text, reply_to, format, link_
     _admit(store, c, p, account, username, False)
     row = _lookup(c, p, account, username)
     if row and (row['status'] in PENDING or row['status'] == 'succeeded' and row['fresh']): return row['id']
-    return enqueue(store, c, p, account, OPERATION, parameters={'username': username, 'create': False},
+    return enqueue(store, c, p, account, OPERATION, parameters={**recipient_fields(username), 'create': False},
                    request_id='username-preview:'+uuid.uuid4().hex, internal={'username_preview': True})['operation_id']
 
 
@@ -124,17 +137,19 @@ def preview_result(store, c, p, account, username, operation_id, text, reply_to,
     if user_id is None: raise APIError('identity_unresolved', 409)
     draft, chat_id, existed = _draft(c, p, account, username, user_id, operation_id, text, reply_to, format,
                                      link_preview, allow_lossy)
+    if isinstance(username, ContactCard) and (_lookup(c, p, account, username) or {}).get('id') != operation_id:
+        raise APIError('preview_mismatch', 409)
     if not existed: draft.update(chat_id=None, provider_chat_id=None)
     expires = c.execute("SELECT %s::timestamptz+%s*interval '1 second' AS at",
                         (row['finished_at'], DIGEST_VALID_SECONDS)).fetchone()['at']
-    return serial({**draft, 'username': '@'+username, 'user_id': user_id, 'name': data.get('name'),
+    return serial({**draft, **(recipient_fields(username) if isinstance(username, ContactCard) else {'username': '@'+username}), 'user_id': user_id, 'name': data.get('name'),
                    'is_bot': data.get('is_bot') is True, 'chat_existed': existed, 'preview_contacts_provider': True, 'lookup_operation_id': operation_id,
                    'preview_digest_expires_at': expires})
 
 
 def send_hash(account, username, text, reply_to, format, preview_digest, link_preview, allow_lossy):
     """The request hash of a username send: every caller field, the normalized username included."""
-    return hashlib.sha256(canonical({'recipient': 'username', 'account': account, 'username': username,
+    return hashlib.sha256(canonical({'recipient': next(iter(recipient_fields(username))), 'account': account, **recipient_fields(username),
         'text': text, 'reply_to': reply_to, 'format': format, 'preview_digest': preview_digest,
         'render_policy': {'link_preview': link_preview, 'allow_lossy': allow_lossy}})).hexdigest()
 
@@ -158,7 +173,7 @@ def send_begin(store, c, p, account, username, text, request_id, reply_to, forma
     def refused(error):
         # ANYM-646: a caller's own send names the preview call; a messages_send child keeps its body.
         if child: return error
-        return preview_refusal.send(error, p, account, username=username, reply_to=reply_to if isinstance(reply_to, str) else '',
+        return preview_refusal.send(error, p, account, **recipient_fields(username), reply_to=reply_to if isinstance(reply_to, str) else '',
                                     format=format, link_preview=link_preview, allow_lossy=allow_lossy)
     try: format_options(format, link_preview, allow_lossy, preview_digest)
     except APIError as error: raise refused(error) from None
@@ -195,7 +210,7 @@ def send_begin(store, c, p, account, username, text, request_id, reply_to, forma
     if draft['preview_digest'] != preview_digest:
         failure = APIError('preview_mismatch', 409); failure.next_action = 'preview_message_again'
         raise refused(failure)
-    receipt = enqueue(store, c, p, account, OPERATION, parameters={'username': username, 'create': True},
+    receipt = enqueue(store, c, p, account, OPERATION, parameters={**recipient_fields(username), 'create': True},
                       request_id=phone_step_id(request_id), internal={'expected_user_id': user_id,
                       'send_request_hash': expected, 'preview_lookup': lookup['id'],
                       'preview_name': data.get('name')})
@@ -227,6 +242,12 @@ def send_finish(store, c, p, account, username, operation_id, text, request_id, 
         raise APIError('identity_unresolved', 409)
     # Before the first outbox insert: every guard again, and the preview still valid (a stop after the chat step).
     _admit(store, c, p, account, username, True)
+    if isinstance(username, ContactCard):
+        current = binding(source(c, p, account, username.message_id))
+        lookup = c.execute('SELECT payload FROM messenger_commands WHERE id=%s',
+                           (step['payload']['preview_lookup'],)).fetchone()
+        if not lookup or current != lookup['payload'].get('contact_source') or current != step['payload'].get('contact_source'):
+            raise APIError('preview_mismatch', 409)
     if not _fresh(c, step['payload'].get('preview_lookup')):
         failure = APIError('preview_expired', 409); failure.next_action = 'preview_message_again'
         raise failure
