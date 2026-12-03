@@ -969,6 +969,12 @@ class OutgoingWorker:
             c.execute("UPDATE outgoing_messages SET status='dispatching',started_at=clock_timestamp(),lease_epoch=%s WHERE id=%s",
                 (st.lease[1],row['id']))
             audit(c,{'id':row['principal'],'key_id':row['key_id'],'_audit_targets':[row['id'],row['chat']]},'send_dispatch','ok')
+            if row['preview_digest']:
+                # Only first DMs from cards need an exact typed session peer at the final provider call.
+                step=c.execute('''SELECT payload->>'expected_user_id' AS uid FROM messenger_commands
+                    WHERE principal=%s AND key_id=%s AND request_id=%s AND account=%s AND payload ? 'contact_source' ''',
+                    (row['principal'],row['key_id'],phone_step_id(row['request_id']),row['account'])).fetchone()
+                if step:row['contact_user_id']=step['uid']
             row['expires_at']=row['expires_at'].timestamp()
             return row
 

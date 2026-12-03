@@ -30,7 +30,7 @@ def _named(error, tool, arguments, supplies, hint):
     return error
 
 
-def send(error, principal, account, chat_id='', *, phone='', username='', reply_to='', format='plain',
+def send(error, principal, account, chat_id='', *, phone='', username='', contact_message_id='', reply_to='', format='plain',
          link_preview=False, allow_lossy=False, silent=False, mentions=None, schedule_at=None, await_reply=None):
     """`error` with the preview_message continuation when it is a missing or changed preview; else unchanged.
     caller_supplies names every argument the refused call set that the digest binds."""
@@ -39,7 +39,7 @@ def send(error, principal, account, chat_id='', *, phone='', username='', reply_
     arguments = {'account': account}
     if isinstance(chat_id, str) and chat_id:
         arguments['chat_id'] = chat_id
-    given = (('text', True), ('phone', bool(phone)), ('username', bool(username)), ('reply_to', bool(reply_to)),
+    given = (('text', True), ('phone', bool(phone)), ('username', bool(username)), ('contact_message_id', bool(contact_message_id)), ('reply_to', bool(reply_to)),
              ('format', format != 'plain'), ('link_preview', link_preview is True), ('allow_lossy', allow_lossy is True),
              ('silent', silent is True), ('mentions', bool(mentions)), ('schedule_at', schedule_at is not None),
              ('await_reply', await_reply is not None))

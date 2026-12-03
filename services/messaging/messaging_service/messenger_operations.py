@@ -724,7 +724,7 @@ def live_cursor_binding(account, chat_id, parameters):
     return json.dumps([account, LIVE_SEARCH, chat_id or '', fields], sort_keys=True, ensure_ascii=False)
 
 
-def validate_operation(platform, operation, parameters, *, provider=None):
+def validate_operation(platform, operation, parameters, *, provider=None, card_recipient=False):
     spec = operation_spec(operation, platform)
     # ANYM-934: WhatsApp has no moderation of other people's messages here; named, not a generic unsupported.
     if operation == MODERATION and platform != 'telegram': raise ValueError('moderation_unsupported')
@@ -742,6 +742,10 @@ def validate_operation(platform, operation, parameters, *, provider=None):
         # ANYM-927: WhatsApp has no send without a notification sound; named, never an unknown field.
         raise ParameterError(field_error('silent', 'enum', 'false: WhatsApp has no silent send', [False]),
                              code='silent_unsupported')
+    if card_recipient and operation == 'open_chat_by_username' and 'contact_message_id' in parameters:
+        if 'username' in parameters:
+            raise ParameterError(field_error('username', 'format', 'exactly one of username and contact_message_id'))
+        fields = {'contact_message_id': _field('message_id', required=True), 'create': fields['create']}
     output, errors = {}, []
     try:
         for name, descriptor in fields.items():

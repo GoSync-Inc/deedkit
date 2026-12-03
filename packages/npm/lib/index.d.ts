@@ -48,8 +48,8 @@ export interface MessageContent {
   await_reply?: {within: string};
 }
 /** Exactly one recipient: an archive chat_id, a phone number on a native WhatsApp account (ANYM-532), or a
- * Telegram @username of a person (ANYM-643). */
-export type MessageRecipient = {chat_id: string; phone?: never; username?: never} | {phone: string; chat_id?: never; username?: never} | {username: string; chat_id?: never; phone?: never};
+ * Telegram username or shared contact message ID (ANYM-643, ANYM-1004). */
+export type MessageRecipient = {chat_id: string; phone?: never; username?: never; contact_message_id?: never} | {phone: string; chat_id?: never; username?: never; contact_message_id?: never} | {username: string; chat_id?: never; phone?: never; contact_message_id?: never} | {contact_message_id: string; chat_id?: never; phone?: never; username?: never};
 export type MessageDraft = MessageContent & MessageRecipient;
 export type MessageAction = MessageDraft & MessageActionFields;
 export interface MessageActionFields {

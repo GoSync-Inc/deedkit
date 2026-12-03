@@ -594,18 +594,20 @@ class Store:
 
     # ANYM-546: messages_send; send_intent.send waits between these short transactions.
     def messages_send_preview(self,token,arguments,draft=None):
-        from .send_intent import _text, open_grants, payload, resolve, save_preview
+        from .send_intent import _text, _module, opening_kind, open_grants, payload, resolve, save_preview
         from .resolve_target import resolve_target
         with self.authorized(token,'preview_message') as (c,p):
             value=payload(arguments)
             # ANYM-643: a username draft also names the person it resolved to.
-            text=draft and {**_text(draft),**{k:draft[k] for k in ('name','user_id') if 'username' in draft}}
+            text=draft and {**_text(draft),**{k:draft[k] for k in ('name','user_id') if k in draft}}
             resolution=resolve(self,c,p,value,phone_text=text or None,open_chat=open_grants(arguments),
                                files=arguments.get('allow_files') is not False)
             if resolution is not None:return save_preview(c,p,value,resolution)
             target=resolve_target(self,c,p,value['to'],'message',value['account'])['target']
-            kind='username' if 'username' in target else 'phone'
-            return {kind:{'account':target['account'],kind:target[kind][1:],'text':value['text'],
+            kind=opening_kind(target)
+            _,recipient=_module(target)
+            field='phone' if kind=='phone' else 'username'
+            return {kind:{'account':target['account'],field:recipient,'text':value['text'],
                           'reply_to':'','format':value['format']}}
 
     def messages_send_execute(self,token,arguments):

@@ -305,6 +305,9 @@ def _card(store, c, p, row, card, account, purpose):
             if E164_DIGITS.fullmatch(digits or ''):
                 options.append(('phone', digits, name))
     options = list({(kind, value): (kind, value, name) for kind, value, name in options}.values())
+    # A Telegram card may also print its phone. For a message its native user ID is exact.
+    if purpose == 'message' and len(contacts or []) == 1 and any(kind == 'telegram' for kind, _, _ in options):
+        options = [option for option in options if option[0] == 'telegram']
     if not options:
         raise _not_found('contact_card_fields_missing')
     if len(options) > 1:
@@ -313,7 +316,14 @@ def _card(store, c, p, row, card, account, purpose):
     kind, value, _ = options[0]
     if kind == 'phone':
         return _phone(store, c, p, value, account, purpose, 'contact_card_phone')
-    chats = _chats(c, p, 'c.provider_chat=%s', [value], row['account'])
+    chats = _private_chats(c, p, [{'account': row['account'], 'sender': value}])
+    if not chats and purpose == 'message':
+        from .telegram_contact_recipient import ContactCard
+        from .username_send import _admit
+        _admit(store, c, p, row['account'], ContactCard(row['id']), False)
+        return {'account': row['account'], 'network': 'telegram', 'chat_id': None,
+                'label': 'Telegram contact', 'contact_message_id': row['id'],
+                'how_resolved': 'contact_card_opens_chat', 'opens_chat': True}
     if not chats:
         raise _not_found('no_private_chat')
     return _chat_target(c, p, chats[0], 'contact_card_telegram_user', purpose)

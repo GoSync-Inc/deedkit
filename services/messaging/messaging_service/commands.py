@@ -125,6 +125,8 @@ def permitted(p,account,chat):
 
 def _required_permissions(permission,operation,parameters=None,provider=None):
     values={permission}
+    if operation=='open_chat_by_username' and isinstance(parameters,dict) and 'contact_message_id' in parameters:
+        values.add('read')
     if operation in ('send_file','post_story'):  # ANYM-932: a story's upload is the key's own, as a send_file's
         values.update(('read','upload')+(('send',) if operation=='post_story' else ()) if isinstance(parameters,dict) and 'upload_id' in parameters else ('download',))
     if operation in ('forward_message','delete_member_messages','ban_member','unban_member','list_scheduled','cancel_scheduled') or (operation,provider)==('vote_poll','whatsmeow'):values.add('read')  # ANYM-934, ANYM-315: its preview shows the messages / the archived poll
@@ -230,7 +232,7 @@ def _registered_file(store,c,p,account,parameters,*,verify=False):
 
 
 def _resolve(store,c,p,account,operation,chat_id,message_id,expected_revision,parameters,
-             *,ready=False,verify_file=False,validate_parameters=True,retained_upload=False,saved=None):
+             *,ready=False,verify_file=False,validate_parameters=True,retained_upload=False,saved=None,card_recipient=False):
     from .messenger_operations import validate_operation,operation_manifest,CATALOG_VERSION,ParameterError
     from .whatsapp_capabilities import account_provider
     spec=_spec(operation);account_row=_account(c,p,account);spec=_spec(operation,account_row['platform'])
@@ -247,7 +249,8 @@ def _resolve(store,c,p,account,operation,chat_id,message_id,expected_revision,pa
     if spec['full_account'] and p['chat_ids'] is not None:raise APIError('forbidden',403)
     requested=parameters
     if validate_parameters:
-        try:parameters=validate_operation(account_row['platform'],operation,parameters,provider=provider)
+        try:parameters=validate_operation(account_row['platform'],operation,parameters,provider=provider,
+                                          card_recipient=card_recipient)
         except (ValueError,TypeError,UnicodeError) as exc:
             code=str(exc) if str(exc) in CODES['operation_validation'] else 'invalid_operation_parameters'
             failure=APIError(code)
@@ -300,6 +303,12 @@ def _resolve(store,c,p,account,operation,chat_id,message_id,expected_revision,pa
                           (anchor,account,chat_id)).fetchone()
             if not row:raise APIError('invalid_anchor')
             payload['provider_message_id']=row['provider_id']
+    if operation=='open_chat_by_username' and 'contact_message_id' in parameters:
+        from .telegram_contact_recipient import binding, source as card_source
+        ctx=card_source(c,p,account,parameters['contact_message_id'])
+        payload['contact_source']=binding(ctx)
+        provider_chats.extend((ctx['chat'],ctx['user']))
+        refs.append(parameters['contact_message_id'])
     if operation=='forward_message':
         source=_message(c,p,account,parameters['source_message_id'],parameters['source_revision'],field='source_revision')
         source_chat=_chat(c,p,account,source['chat'])
@@ -551,7 +560,7 @@ def enqueue(store,c,p,account,operation,chat_id='',message_id='',expected_revisi
         _check_saved(store,c,p,existing,ready=False,check_versions=False)
         return _public(existing,c,p)
     payload,spec=_resolve(store,c,p,account,operation,chat_id,message_id,expected_revision,parameters,
-                         ready=True,verify_file=True)
+                         ready=True,verify_file=True,card_recipient=bool(internal))
     if internal:payload.update({k:v for k,v in internal.items() if k in PHONE_INTERNAL})
     expected=_digest(p,payload)
     if spec['mutation'] and not preview_digest:raise refused(APIError('preview_required',409),True)
@@ -679,6 +688,11 @@ class CommandWorker:
                         from .uploads import _root
                         root=_root(store,payload['file_upload_id'])
                     payload.update(registered_file_path=str(root/payload['file_digest']),trusted_blob_directory=str(root))
+                if 'contact_source' in payload:
+                    from .telegram_contact_recipient import verified_source
+                    payload['contact_source']=verified_source(c,p,st.account,payload)
+                    # The adapter needs the verified provider context, never the caller's archive reference.
+                    payload['parameters']={'create':payload['parameters']['create']}
                 job.update(payload)
                 return job
         except Exception as exc:
@@ -790,9 +804,11 @@ class CommandWorker:
             if not row:return
             data=answer.get('data') if isinstance(answer.get('data'),dict) else {}
             user,username,name=data.get('user_id'),data.get('username'),data.get('name')
+            card=row['payload'].get('contact_source')
             try:
+                if card and user!=job['contact_source']['user']:raise APIError('identity_changed')
                 if (not isinstance(user,str) or not re.fullmatch(r'[1-9][0-9]{0,18}',user) or
-                    not isinstance(username,str) or not re.fullmatch(r'[a-z][a-z0-9_]{3,31}',username) or
+                    (not card and (not isinstance(username,str) or not re.fullmatch(r'[a-z][a-z0-9_]{3,31}',username))) or
                     name is not None and (not isinstance(name,str) or not name.strip() or len(name)>512)):
                     raise APIError('operation_result_unknown')
                 _check_saved(store,c,self._identity(c,row),row,ready=False,verify_file=False)
@@ -803,14 +819,14 @@ class CommandWorker:
                     # A username send's chat step opens only the previewed person, under the sending opt-in.
                     if user!=row['payload']['expected_user_id']:raise APIError('identity_changed')
                     if not policy['enabled'] or not policy['send_enabled']:raise APIError('sending_disabled')
-                public={'found':True,'user_id':user,'username':username,'name':name,'is_bot':data.get('is_bot') is True,
+                public={'found':True,'user_id':user,**({} if card else {'username':username}),'name':name,'is_bot':data.get('is_bot') is True,
                         'provider_lookup':True}
                 chat_id=stable_id('chat',st.account,user)
                 existing=c.execute('SELECT 1 FROM chats WHERE id=%s',(chat_id,)).fetchone() is not None
                 if not existing and row['payload']['parameters'].get('create') is True:
                     existing=c.execute('''INSERT INTO chats(id,account,title,chat_type,provider_chat)
                         VALUES(%s,%s,%s,'private',%s) ON CONFLICT DO NOTHING RETURNING id''',
-                        (chat_id,st.account,name or '@'+username,user)).fetchone() is None
+                        (chat_id,st.account,name or ('Telegram '+user if card else '@'+username),user)).fetchone() is None
                     public.update(chat_id=chat_id,existing=existing)
                 elif existing:public.update(chat_id=chat_id,existing=True)
                 else:public['existing']=False

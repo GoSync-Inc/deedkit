@@ -250,6 +250,10 @@ def capabilities(self, token, detail='full', sections=None):
                         'requires':['send','full_account','open_chat_by_phone','gateway_action_grant'],
                         'send_requires_preview_digest':True,'digest_binds_identity':True,
                         'lookup_quota':'shared_with_open_chat_by_phone'},
+                    'contact_message_id':{'platforms':['telegram'],'preview_contacts_provider':True,
+                        'requires':['read','send','full_account','open_chat_by_username','gateway_action_grant'],
+                        'send_requires_preview_digest':True,'digest_binds_identity':True,
+                        'send_rechecks_identity':True,'lookup_quota':'shared_with_open_chat_by_username'},
                     # ANYM-643: a username preview resolves it at Telegram; the send rechecks the user ID.
                     'username':{'platforms':['telegram'],'preview_contacts_provider':True,
                         'requires':['send','full_account','open_chat_by_username','gateway_action_grant'],

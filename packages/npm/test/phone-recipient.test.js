@@ -8,8 +8,8 @@ const declared=readFileSync(new URL('../lib/index.d.ts',import.meta.url),'utf8')
 // spec: ANYM-532
 test('a message draft takes exactly one recipient, chat_id or phone',()=>{
   const union=/export type MessageRecipient = ([^;\n]+(?:;[^;\n]+)*);\n/.exec(declared)?.[1];
-  // ANYM-643: a Telegram username is the third exclusive recipient.
-  assert.equal(union,'{chat_id: string; phone?: never; username?: never} | {phone: string; chat_id?: never; username?: never} | {username: string; chat_id?: never; phone?: never}');
+  // ANYM-643: Telegram accepts a username or a source contact message.
+  assert.equal(union,'{chat_id: string; phone?: never; username?: never; contact_message_id?: never} | {phone: string; chat_id?: never; username?: never; contact_message_id?: never} | {username: string; chat_id?: never; phone?: never; contact_message_id?: never} | {contact_message_id: string; chat_id?: never; phone?: never; username?: never}');
   assert.match(declared,/export type MessageDraft = MessageContent & MessageRecipient;/);
   assert.match(declared,/export type MessageAction = MessageDraft & MessageActionFields;/);
   const content=/interface MessageContent \{([\s\S]*?)\n\}/.exec(declared)[1];
