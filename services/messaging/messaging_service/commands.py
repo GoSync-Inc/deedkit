@@ -691,6 +691,8 @@ class CommandWorker:
                 if 'contact_source' in payload:
                     from .telegram_contact_recipient import verified_source
                     payload['contact_source']=verified_source(c,p,st.account,payload)
+                    # The adapter needs the verified provider context, never the caller's archive reference.
+                    payload['parameters']={'create':payload['parameters']['create']}
                 job.update(payload)
                 return job
         except Exception as exc:

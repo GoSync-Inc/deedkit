@@ -46,8 +46,6 @@ READ_OPERATIONS = frozenset({
     'get_invite_link', 'check_chat_link', LIVE_SEARCH, HISTORY, INSPECT_BUTTONS,
 })
 PARAMETERS = platform_parameters('telegram')
-# Only the preview/send pipeline supplies an authorized archive source for this worker variant.
-PARAMETERS['open_chat_by_username'].add('contact_message_id')
 # ANYM-242: each setter owns one value; the default rights flag it changes, or slow mode.
 GROUP_SETTERS = {'set_group_messages_admins_only': ('messages_admins_only', 'enabled', 'send_messages'),
                  'set_group_info_admins_only': ('info_admins_only', 'enabled', 'change_info'),

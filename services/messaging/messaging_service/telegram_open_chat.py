@@ -53,7 +53,7 @@ async def open_by_username(client, job, parameters, rpc, collection_policy, allo
     from .commands import CommandRejected
     from .telegram_governor import ProviderRateLimited
     username = parameters.get('username')
-    card = job.get('contact_source') if 'contact_message_id' in parameters else None
+    card = job.get('contact_source')
     if ((card is None and (not isinstance(username, str) or not USERNAME.fullmatch(username)))
             or (card is not None and username is not None) or type(parameters.get('create', False)) is not bool):
         reject('invalid_parameters')

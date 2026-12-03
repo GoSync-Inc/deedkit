@@ -860,7 +860,7 @@ def create_app(store: Store, allowed_hosts: list[str]):
                                              arguments.pop('username',''),arguments.pop('contact_message_id',''))
             if isinstance(username,username_send.ContactCard) and arguments.get('await_reply') is not None:
                 from .field_errors import refusal
-                raise refusal('invalid_parameters',[('await_reply','format','a chat_id recipient')])
+                raise refusal('invalid_parameters',[('await_reply','format','a chat_id send_message')])
             if username is not None:
                 arguments.pop('chat_id',None);arguments.pop('phone',None);arguments['username']=username
             else:
