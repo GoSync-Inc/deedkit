@@ -592,6 +592,23 @@
    "chat_id": {
     "preview_contacts_provider": false
    },
+   "contact_message_id": {
+    "digest_binds_identity": true,
+    "lookup_quota": "shared_with_open_chat_by_username",
+    "platforms": [
+     "telegram"
+    ],
+    "preview_contacts_provider": true,
+    "requires": [
+     "read",
+     "send",
+     "full_account",
+     "open_chat_by_username",
+     "gateway_action_grant"
+    ],
+    "send_rechecks_identity": true,
+    "send_requires_preview_digest": true
+   },
    "phone": {
     "digest_binds_identity": true,
     "lookup_quota": "shared_with_open_chat_by_phone",
