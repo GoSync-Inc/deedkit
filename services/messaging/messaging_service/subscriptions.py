@@ -15,6 +15,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
+from . import subscription_text
 from .feedback_events import maintainer_only
 from .policy import effective_permissions, lock_principal, targets
 
@@ -349,7 +350,7 @@ def _view(c, row, p=None):
     # ANYM-518: the consumer's ACK position; before its first fetch, the start.
     consumption = c.execute('SELECT acked_through FROM subscription_consumption WHERE subscription=%s',
         (row['id'],)).fetchone()
-    selector = row['selector']
+    selector = subscription_text.public_selector(row['selector'])
     if dynamic(row) and 'exclude_chats' in selector['sources']:
         # ANYM-830: a stored pair whose chat left the key's scope is not shown.
         accounts, chats = scope(row, p)
@@ -543,7 +544,7 @@ def _check_capacity(c, p):
 
 def create_subscription(store, c, p, chat_ids=None, *, sources=None, sender_ids=None, kinds=None,
         direction='incoming', origins=None, label='', expires_at=None, wake_rules=None, reply_to_send=None,
-        delivery=None, module_sources=None, feedback=None):
+        delivery=None, module_sources=None, feedback=None, text_any=None):
     from .store import APIError, date_bound
     from .feedback_events import attach, check_create, maintainer_requested, maintainer_selector, subscription_types
     # ANYM-989: `read`, or the maintainer permission for the maintainer source alone (feedback_events.check_create).
@@ -648,6 +649,8 @@ def create_subscription(store, c, p, chat_ids=None, *, sources=None, sender_ids=
         selector['reply_anchor'].update(confirmed_native_reference(c, anchor))
     if 'reply_to_confirmed_send' in selector.get('wake_rules', []) and 'reply_anchor' not in selector:
         raise APIError('invalid_subscription')
+    if text_any is not None:
+        subscription_text.configure(selector, text_any, mixed_sources=feedback is not None or module_sources is not None)
     if marker:
         selector['feedback_maintainer'] = marker
     if len(json.dumps(selector, ensure_ascii=False).encode()) > 14000:
@@ -961,6 +964,7 @@ def _match_batch(c, candidate, batch_size, maximum, modules, stats):
     if admitted is None:
         return
     row, p, sources = admitted
+    row['selector'] = subscription_text.public_selector(row['selector'])
     head, events = _batch_events(c, row, batch_size)
     count = c.execute('SELECT count(*) AS n FROM subscription_matches WHERE subscription=%s',
         (row['id'],)).fetchone()['n']
@@ -1114,6 +1118,10 @@ def _scan_batch(c, row, p, events, head, count, maximum, scope, stats):
     activity = Counter()
     reason = None
     gap = row['gap'] if row['gap'] and row['gap'].get('intentional') else None
+    text_matches = None
+    if 'text_any' in row['selector']:
+        text_matches = subscription_text.matching_ids(c, events, row['selector'],
+            scope[0] if visible is None else visible, scope[2])
     for event in events:
         if event['id'] != position + 1:
             reason = 'journal_gap'
@@ -1122,6 +1130,8 @@ def _scan_batch(c, row, p, events, head, count, maximum, scope, stats):
             break
         snapshot = event['snapshot']
         matches, metric, absent, selected, failure = _event_verdict(event, row, p, scope)
+        if matches and text_matches is not None and event['id'] not in text_matches:
+            matches, metric = False, 'left_out_text'
         missing += absent
         if matches:
             if count >= maximum:

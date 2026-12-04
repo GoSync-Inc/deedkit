@@ -147,7 +147,7 @@ const MESSENGER_FIELDS = Object.freeze({
 });
 const SUBSCRIPTION_FIELDS = Object.freeze({
   create_subscription: [[],['chat_ids','sources','sender_ids','kinds','direction','origins','label','expires_at',
-    'wake_rules','reply_to_send','delivery','module_sources']],
+    'wake_rules','reply_to_send','delivery','module_sources','text_any']],
   list_subscriptions: [[],['limit']],
   get_subscription: [['subscription_id'],['subscription_id']],
   update_subscription: [['subscription_id','version','action'],
@@ -307,6 +307,9 @@ function subscriptionArguments(method,args) {
         value.every(item=>['chat_ids','sender_ids'].includes(key)?subscriptionReference(item):
           typeof item==='string' && (key==='kinds'?SUBSCRIPTION_KINDS:
             key==='origins'?SUBSCRIPTION_ORIGINS:WAKE_RULES).has(item));
+    } else if (key==='text_any') {
+      valid=value===null || (Array.isArray(value) && value.length>=1 && value.length<=16 &&
+        value.every(term=>typeof term==='string' && term.trim().length>0 && [...term].length<=128 && !term.includes('\0')));
     } else if (['limit','version','after'].includes(key)) {
       const [minimum,maximum]={limit:[1,method==='list_delivery_attempts'?50:100],version:[1,Number.MAX_SAFE_INTEGER],
         after:[0,Number.MAX_SAFE_INTEGER]}[key];

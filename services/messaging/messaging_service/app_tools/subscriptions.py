@@ -34,7 +34,9 @@ def register_subscription_tools(mcp, call, async_call, read, upload_write):
                             expires_at: SubscriptionExpiry | None=None,
         wake_rules: WakeRules | None=None, reply_to_send: SendReference | None=None,
         delivery: SubscriptionEndpoint | None=None, feedback: SubscriptionFeedback | None=None,
-        module_sources: ModuleSources | None=None) -> dict[str,Any]:
+        module_sources: ModuleSources | None=None,
+        text_any: Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=128)]],
+            Field(min_length=1, max_length=16)] | None=None) -> dict[str,Any]:
         """Persist selection of authorized archive chats; no send or provider request.
 
         Requires read + explicit subscription-write. The subscription belongs to the
@@ -57,6 +59,8 @@ def register_subscription_tools(mcp, call, async_call, read, upload_write):
         Recommended wake_rules for them: [reply_to_owner, owner_mention, reply_to_own_send];
         reply_to_own_send (dynamic only) catches an exact native reply to any confirmed send of
         this key. Optional sender_ids (explicit chats only) are exact account-scoped IDs from search_people.
+        text_any matches any literal substring ignoring case, before fetch or webhook. Use direction='outgoing'
+        to filter your sent messages. Supports message.created and message.edited; no regex or model.
         Starts at the committed event boundary; default message.created/incoming/live.
         contact.birthday (named in kinds only) wakes once per contact and year, from 09:00 owner time the day
         before, with the chat ID and date only; it covers the owner's active Telegram contacts only
@@ -74,7 +78,7 @@ def register_subscription_tools(mcp, call, async_call, read, upload_write):
         """
         return call(ctx,'create_subscription',chat_ids=chat_ids,sources=sources,sender_ids=sender_ids,
             kinds=kinds,direction=direction,origins=origins,label=label,expires_at=expires_at,wake_rules=wake_rules,reply_to_send=reply_to_send,
-            delivery=delivery,feedback=feedback,module_sources=module_sources)
+            delivery=delivery,feedback=feedback,module_sources=module_sources,text_any=text_any)
 
     @mcp.tool(structured_output=True,annotations=read)
     def list_subscriptions(ctx: Context,limit: SubscriptionLimit=50) -> dict[str,Any]:
