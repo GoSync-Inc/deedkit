@@ -34,7 +34,12 @@ def register_subscription_tools(mcp, call, async_call, read, upload_write):
                             expires_at: SubscriptionExpiry | None=None,
         wake_rules: WakeRules | None=None, reply_to_send: SendReference | None=None,
         delivery: SubscriptionEndpoint | None=None, feedback: SubscriptionFeedback | None=None,
-        module_sources: ModuleSources | None=None) -> dict[str,Any]:
+        module_sources: ModuleSources | None=None,
+        text_any: Annotated[Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=128)]],
+            Field(min_length=1, max_length=16)] | None, Field(description=(
+                "Match any literal substring ignoring case before fetch or webhook delivery. "
+                "Use direction='outgoing' for sent messages. Supports message.created and message.edited."
+            ))]=None) -> dict[str,Any]:
         """Persist selection of authorized archive chats; no send or provider request.
 
         Requires read + explicit subscription-write. The subscription belongs to the
@@ -74,7 +79,7 @@ def register_subscription_tools(mcp, call, async_call, read, upload_write):
         """
         return call(ctx,'create_subscription',chat_ids=chat_ids,sources=sources,sender_ids=sender_ids,
             kinds=kinds,direction=direction,origins=origins,label=label,expires_at=expires_at,wake_rules=wake_rules,reply_to_send=reply_to_send,
-            delivery=delivery,feedback=feedback,module_sources=module_sources)
+            delivery=delivery,feedback=feedback,module_sources=module_sources,text_any=text_any)
 
     @mcp.tool(structured_output=True,annotations=read)
     def list_subscriptions(ctx: Context,limit: SubscriptionLimit=50) -> dict[str,Any]:

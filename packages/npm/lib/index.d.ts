@@ -166,6 +166,7 @@ export interface SubscriptionSelection {
   /** Future zoned ISO timestamp, at most 366 days away. */
   expires_at?: string | null;
   /** Native immutable evidence only; alternatives are ORed. */
+  text_any?: string[] | null;
   wake_rules?: SubscriptionWakeRule[] | null;
   /** This credential's confirmed sent reference; required by reply_to_confirmed_send. */
   reply_to_send?: string | null;

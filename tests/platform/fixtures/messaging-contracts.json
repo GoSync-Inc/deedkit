@@ -4065,6 +4065,26 @@
             ],
             "default": null
           },
+          "text_any": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 128,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 16,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Match any literal substring ignoring case before fetch or webhook delivery. Use direction='outgoing' for sent messages. Supports message.created and message.edited.",
+            "title": "Text Any"
+          },
           "wake_rules": {
             "anyOf": [
               {

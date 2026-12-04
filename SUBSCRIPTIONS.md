@@ -18,7 +18,7 @@ Python/npm client methods:
 
 | Operation | Arguments | Behavior |
 | --- | --- | --- |
-| `create_subscription` | `chat_ids` or `sources`; optional `sender_ids`, `kinds`, `direction`, `origins`, `label`, `expires_at` | Freeze an authorized source set, or follow every chat the key can see ([dynamic sources](#dynamic-sources-all-visible-chats-schema-58)), from the committed journal head |
+| `create_subscription` | `chat_ids` or `sources`; optional `text_any`, `sender_ids`, `kinds`, `direction`, `origins`, `label`, `expires_at` | Freeze an authorized source set, or follow every chat the key can see ([dynamic sources](#dynamic-sources-all-visible-chats-schema-58)), from the committed journal head |
 | `list_subscriptions` | Optional `limit` (1–100) | List this exact credential's definitions; `has_more` is explicit |
 | `get_subscription` | `subscription_id` | Inspect lifecycle, match frontier, gap evidence and [per-day matcher activity](#matcher-activity-per-day-schema-70) |
 | `update_subscription` | `subscription_id`, current `version`, `action`; optional `resume_policy`; for `set_exclusions` also `exclude_chats` and `exclusions_revision` | Pause, resume or close with optimistic concurrency, or replace a dynamic definition's [excluded chats](#excluded-chats-anym-830) |
@@ -42,6 +42,29 @@ Defaults are `kinds=['message.created']`, `direction='incoming'`,
 can include `backfill`, `reconcile` or synthetic `fixture`; historical matches
 are marked. Expiry is optional, timezone-aware, in the future and at most 366
 days ahead. No messages before the creation frontier are replayed.
+
+Pass `text_any` to select messages by their archived text before fetching events or delivering a webhook.
+The agent supplies 1–16 nonblank literal strings of up to 128 characters each. Any substring matches,
+ignoring Unicode case. Spaces and punctuation inside a phrase are literal. This applies to
+`message.created` (default) and optionally `message.edited`, on the exact event revision. Direction,
+source scope and any other message selectors still apply. Unmatched events advance the cursor and
+create no match or webhook. A webhook carries the normal event hint. Fetch the matched references
+and use the existing context tools for their text. Each definition can bind the same owned endpoint.
+
+For example, call `messages_create_subscription` with the agent's own endpoint ID:
+
+```json
+{
+  "sources": {"all_visible_chats": true},
+  "direction": "outgoing",
+  "text_any": ["нужен счёт", "оплата прошла"],
+  "delivery": {"endpoint_id": "<existing endpoint UUID>"}
+}
+```
+
+Text filtering is for message sources. A separate subscription can follow feedback or module events.
+Pause filtered subscriptions before rolling back the matcher to a version without this selector.
+An older matcher skips filtered message kinds and advances its checkpoint.
 
 `call` (ANYM-923) is an opt-in kind: a WhatsApp call row with outcome `missed` is delivered as its
 `message.created` event only to a subscription whose `kinds` list `call`. Other call rows (answered, rejected,

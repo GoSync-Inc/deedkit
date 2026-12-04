@@ -711,7 +711,7 @@ class Client:
 
     def create_subscription(self, *, chat_ids=None, sources=None, sender_ids=None, kinds=None,
                             direction='incoming', origins=None, label='', expires_at=None,
-                            wake_rules=None, reply_to_send=None, delivery=None, module_sources=None):
+                            wake_rules=None, reply_to_send=None, delivery=None, module_sources=None, text_any=None):
         """Persist archived sources from the committed boundary; no push or provider action.
 
         Exactly one of chat_ids (explicit) or sources={'all_visible_chats': True, 'account_ids'?,
@@ -728,6 +728,7 @@ class Client:
             origins=origins,label=label,expires_at=expires_at)
         if chat_ids is not None or sources is None:parameters['chat_ids']=chat_ids
         if sources is not None:parameters['sources']=sources
+        if text_any is not None:parameters['text_any']=text_any
         if wake_rules is not None:parameters['wake_rules']=wake_rules
         if reply_to_send is not None:parameters['reply_to_send']=reply_to_send
         if delivery is not None:parameters['delivery']=delivery

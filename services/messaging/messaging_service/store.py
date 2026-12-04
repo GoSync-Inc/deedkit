@@ -1183,12 +1183,12 @@ class Store:
 
     def create_subscription(self, token, chat_ids=None, *, sources=None, sender_ids=None, kinds=None,
                             direction='incoming', origins=None, label='', expires_at=None, wake_rules=None, reply_to_send=None,
-                            delivery=None, module_sources=None, feedback=None):
+                            delivery=None, module_sources=None, feedback=None, text_any=None):
         from .subscriptions import create_subscription
         with self.authorized(token, 'create_subscription') as (c, p):
             return create_subscription(self, c, p, chat_ids, sources=sources, sender_ids=sender_ids, kinds=kinds,
                 direction=direction, origins=origins, label=label, expires_at=expires_at, wake_rules=wake_rules, reply_to_send=reply_to_send,
-                delivery=delivery, module_sources=module_sources, feedback=feedback)
+                delivery=delivery, module_sources=module_sources, feedback=feedback, text_any=text_any)
 
     def list_subscriptions(self, token, *, limit=50):
         from .subscriptions import list_subscriptions

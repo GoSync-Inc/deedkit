@@ -107,3 +107,22 @@ def test_send_wait_is_bounded_and_defaults_to_existing_immediate_response():
     for invalid in [-1, 26, True]:
         with pytest.raises(ValueError):
             arguments(tool, {**required, "wait_s": invalid})
+
+
+# spec: ANYM-1005
+def test_agent_creates_literal_filter_through_public_mcp(tmp_path):
+    seen = []
+    def backend(request):
+        if request.url.path == "/v1/capabilities":
+            return httpx.Response(200, json={"permissions": ["read", "subscription-write"],
+                "tool_manifest": {"names": ["create_subscription"]}})
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"subscription_id": "fixture"})
+    app, _, _ = configured(tmp_path, backend, module="messaging", tools=["messages_create_subscription"],
+                           grants=["read", "subscription-write"])
+    wanted = {"direction": "outgoing", "sources": {"all_visible_chats": True}, "text_any": ["нужен счёт", "50%_"]}
+    with TestClient(app) as client:
+        reply = rpc(client, "tools/call", {"name": "messages_create_subscription", "arguments": wanted}).json()
+    assert reply["result"]["structuredContent"] == {"subscription_id": "fixture"}
+    assert len(seen) == 1
+    assert {key: seen[0][key] for key in wanted} == wanted
