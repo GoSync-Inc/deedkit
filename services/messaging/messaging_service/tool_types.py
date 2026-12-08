@@ -60,6 +60,14 @@ MessageFormat = Literal['plain','markdown','html']
 SubscriptionReference = Annotated[StrictStr, Field(min_length=1,max_length=256,
     pattern=r'^[^\x00-\x20\x7f]+$')]
 SubscriptionReferences = Annotated[list[SubscriptionReference], Field(min_length=1,max_length=64)]
+PredicateTerms = Annotated[list[Annotated[StrictStr, Field(min_length=1, max_length=128)]], Field(min_length=1, max_length=16)]
+class SubscriptionTextPredicate(TypedDict, total=False):
+    __pydantic_config__ = ConfigDict(extra='forbid')
+    words: PredicateTerms
+    substrings: PredicateTerms
+    regex: Annotated[StrictStr, Field(min_length=1, max_length=128)]
+    exclude_prefixes: PredicateTerms
+    exclude_own_sends: StrictBool
 SubscriptionKinds = Annotated[list[SubscriptionEventKind], Field(min_length=1,max_length=15)]
 SubscriptionOrigins = Annotated[list[SubscriptionOrigin], Field(min_length=1,max_length=5)]
 SubscriptionLimit = Annotated[StrictInt, Field(ge=1,le=100)]

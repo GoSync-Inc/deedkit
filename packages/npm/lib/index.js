@@ -46,7 +46,7 @@ const SAFE_ERRORS = new Set([
   'not_admin','missing_admin_right','moderation_unsupported','ban_unsupported','unsupported_chat_type','target_protected',
   'media_unsuitable','caption_too_long','stories_limit_reached','story_flood_wait','premium_required','media_rejected',
   'reply_target_changed','invalid_subscription','subscription_limit','subscription_conflict','subscription_closed',
-  'subscription_access_changed','invalid_subscription_state',
+  'subscription_access_changed','invalid_subscription_state','transcript_predicate_unavailable','send_provenance_unavailable',
   'invalid_upload','invalid_upload_chunk','upload_limit','upload_capacity',
   'upload_expired','upload_offset_conflict','upload_hash_mismatch',
   'media_request_limit',
@@ -147,7 +147,7 @@ const MESSENGER_FIELDS = Object.freeze({
 });
 const SUBSCRIPTION_FIELDS = Object.freeze({
   create_subscription: [[],['chat_ids','sources','sender_ids','kinds','direction','origins','label','expires_at',
-    'wake_rules','reply_to_send','delivery','module_sources','text_any']],
+    'wake_rules','reply_to_send','delivery','module_sources','text_any','text_predicate']],
   list_subscriptions: [[],['limit']],
   get_subscription: [['subscription_id'],['subscription_id']],
   update_subscription: [['subscription_id','version','action'],
@@ -307,6 +307,9 @@ function subscriptionArguments(method,args) {
         value.every(item=>['chat_ids','sender_ids'].includes(key)?subscriptionReference(item):
           typeof item==='string' && (key==='kinds'?SUBSCRIPTION_KINDS:
             key==='origins'?SUBSCRIPTION_ORIGINS:WAKE_RULES).has(item));
+    } else if (key==='text_predicate') {
+      valid=value===null || plainObject(value) && Object.keys(value).every(
+        name=>['words','substrings','regex','exclude_prefixes','exclude_own_sends'].includes(name));
     } else if (key==='text_any') {
       valid=value===null || (Array.isArray(value) && value.length>=1 && value.length<=16 &&
         value.every(term=>typeof term==='string' && term.trim().length>0 && [...term].length<=128 && !term.includes('\0')));
@@ -347,7 +350,7 @@ function subscriptionArguments(method,args) {
     else if (['action','direction','resume_policy'].includes(key))
       valid=typeof value==='string' && {action:method==='update_subscription'?['pause','resume','close','set_exclusions']:
           ['rotate_secret','set_headers','pause','resume'],
-        direction:['','incoming','outgoing'],resume_policy:['catch_up','skip']}[key].includes(value);
+        direction:['','incoming','outgoing','both'],resume_policy:['catch_up','skip']}[key].includes(value);
     else if (key==='expires_at') {
       if (value===null) continue;
       valid=subscriptionExpiry(value);

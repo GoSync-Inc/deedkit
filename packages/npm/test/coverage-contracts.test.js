@@ -89,7 +89,7 @@ test('typed action definitions retain required identities and optional reviewed 
       'message_id?: string','expected_revision?: number','parameters?: Arguments'],
     MessengerOperationAction:['request_id: string','preview_digest?: string'],
     SubscriptionSelection:['chat_ids: string[]','sender_ids?: string[] | null',
-      'kinds?: SubscriptionEventKind[] | null','direction?: \'\' | \'incoming\' | \'outgoing\'',
+      'kinds?: SubscriptionEventKind[] | null',"direction?: '' | 'incoming' | 'outgoing' | 'both'",
       'origins?: SubscriptionOrigin[] | null','label?: string','expires_at?: string | null'],
     SubscriptionLifecycleAction:['subscription_id: string','version: number',
       "action: 'pause' | 'resume' | 'close' | 'set_exclusions'","resume_policy?: 'catch_up' | 'skip'",

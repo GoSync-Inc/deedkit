@@ -126,3 +126,28 @@ def test_agent_creates_literal_filter_through_public_mcp(tmp_path):
     assert reply["result"]["structuredContent"] == {"subscription_id": "fixture"}
     assert len(seen) == 1
     assert {key: seen[0][key] for key in wanted} == wanted
+
+
+# spec: ANYM-1006
+def test_text_predicate_and_transcript_boundary_through_gateway(tmp_path):
+    seen = []
+    def backend(request):
+        if request.url.path == "/v1/capabilities":
+            return httpx.Response(200, json={"permissions": ["read", "subscription-write"],
+                "tool_manifest": {"names": ["create_subscription"]}})
+        args = json.loads(request.content)
+        seen.append(args)
+        if args.get("kinds") == ["file.transcript.ready"]:
+            return httpx.Response(400, json={"error": "transcript_predicate_unavailable"})
+        return httpx.Response(200, json={"subscription_id": "fixture"})
+
+    name = "messages_create_subscription"
+    app, _, _ = configured(tmp_path, backend, module="messaging", tools=[name], grants=["read", "subscription-write"])
+    predicate = {"words": ["счёт"], "regex": "INV-[0-9]+", "exclude_own_sends": True}
+    args = {"sources": {"all_visible_chats": True}, "text_predicate": predicate, "direction": "both"}
+    with TestClient(app) as client:
+        result = rpc(client, "tools/call", {"name": name, "arguments": args}).json()["result"]
+        assert result["structuredContent"]["subscription_id"] == "fixture"
+        assert seen[0]["text_predicate"] == predicate and seen[0]["direction"] == "both"
+        result = rpc(client, "tools/call", {"name": name, "arguments": {**args, "kinds": ["file.transcript.ready"]}}).json()["result"]
+        assert result["isError"] and result["structuredContent"]["error"] == "transcript_predicate_unavailable"

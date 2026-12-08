@@ -16,7 +16,7 @@ from ..tool_types import (AttemptLimit, DeliveryPolicy, EndpointHeaders, Endpoin
     ExcludedChats, ExclusionsRevision, ModuleSources, ReceiverReference, RequestReference, SendReference, SigningSecret,
     SubscriptionEndpoint, SubscriptionExpiry, SubscriptionFeedback, SubscriptionKinds, SubscriptionLimit, SubscriptionOrigins,
     SubscriptionPageDetail, SubscriptionPageInclude, SubscriptionPosition, SubscriptionReceipt, SubscriptionReference,
-    SubscriptionReferences, SubscriptionSources, SubscriptionVersion, WaitSeconds, WakeConfirmationCode, WakeRules,
+    SubscriptionReferences, SubscriptionSources, SubscriptionTextPredicate, SubscriptionVersion, WaitSeconds, WakeConfirmationCode, WakeRules,
     WakeTargetBudget, WakeTargetLabel, WakeTargetReference, WakeTargetSubscriptions, WakeThread)
 
 
@@ -27,7 +27,7 @@ def register_subscription_tools(mcp, call, async_call, read, upload_write):
                             sources: SubscriptionSources | None=None,
                             sender_ids: SubscriptionReferences | None=None,
                             kinds: SubscriptionKinds | None=None,
-                            direction: Literal['','incoming','outgoing']='incoming',
+                            direction: Literal['','incoming','outgoing','both']='incoming',
                             origins: SubscriptionOrigins | None=None,
                             label: Annotated[StrictStr,Field(max_length=128,
                                 pattern=r'^[^\x00-\x1f\x7f]*$')]='',
@@ -39,7 +39,12 @@ def register_subscription_tools(mcp, call, async_call, read, upload_write):
             Field(min_length=1, max_length=16)] | None, Field(description=(
                 "Match any literal substring ignoring case before fetch or webhook delivery. "
                 "Use direction='outgoing' for sent messages. Supports message.created and message.edited."
-            ))]=None) -> dict[str,Any]:
+            ))]=None,
+        text_predicate: Annotated[SubscriptionTextPredicate | None, Field(description=(
+            "Any whole word, literal substring/phrase (case-insensitive), or Rust regex (128 chars, bodies up to 65536). "
+            "Veto case-insensitive prefixes or unique confirmed sends of this key. Message created/edited only; "
+            "transcript content unavailable. Use instead of text_any."
+        ), json_schema_extra=lambda schema: schema.pop('default', None))]=None) -> dict[str,Any]:
         """Persist selection of authorized archive chats; no send or provider request.
 
         Requires read + explicit subscription-write. The subscription belongs to the
@@ -79,7 +84,7 @@ def register_subscription_tools(mcp, call, async_call, read, upload_write):
         """
         return call(ctx,'create_subscription',chat_ids=chat_ids,sources=sources,sender_ids=sender_ids,
             kinds=kinds,direction=direction,origins=origins,label=label,expires_at=expires_at,wake_rules=wake_rules,reply_to_send=reply_to_send,
-            delivery=delivery,feedback=feedback,module_sources=module_sources,text_any=text_any)
+            delivery=delivery,feedback=feedback,module_sources=module_sources,text_any=text_any,text_predicate=text_predicate)
 
     @mcp.tool(structured_output=True,annotations=read)
     def list_subscriptions(ctx: Context,limit: SubscriptionLimit=50) -> dict[str,Any]:
