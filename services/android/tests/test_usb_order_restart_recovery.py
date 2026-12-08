@@ -207,6 +207,8 @@ def first_life(rig, point):
     rig.hang[0] = {'intent': 'acquire', 'owned': 'verify', 'cleanup': 'remove'}.get(point)
     with Service(rig.config) as service:
         token = service.lease()
+        if point == 'watch':
+            journal, rig.phone.journal = rig.phone.journal, []  # withhold observations before admitting the order
         request = service.start(token, goal='native-control')['request_id']
         if point == 'cleanup':
             service.finished(request)
@@ -219,7 +221,6 @@ def first_life(rig, point):
             release.join(10)
             token = None
         elif point == 'watch':
-            journal, rig.phone.journal = rig.phone.journal, []  # no notification yet: the order stays active
             service.finished(request)
             try:
                 until(lambda: rig.phone.packages)
