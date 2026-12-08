@@ -30,6 +30,16 @@ def artifact_version(row, stage, identity):
     return 'artifact_' + hashlib.sha256(encoded.encode()).hexdigest()
 
 
+def verified_transcript(row, expected_version):
+    """Reconstruct the identity EnrichmentWorker committed from the same retained row."""
+    artifact = {key: row[key] for key in ('title', 'summary', 'metadata', 'truncated')}
+    artifact['text'] = row['text_content']
+    identity = {'profile_hash': row['profile_hash'], 'artifact': artifact}
+    if artifact_version(row, 'transcript', identity) == expected_version:
+        return artifact['text']
+    return None
+
+
 def safe_identifier(value, fallback):
     """Local model paths and arbitrary provider strings stay in the worker."""
     return value if isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', value) else fallback
