@@ -25,7 +25,7 @@ REQUIREMENTS_LOCKS = ('services/messaging/requirements.lock', 'services/messagin
     'services/messaging/requirements-enrichment.lock', 'services/messaging/requirements-telemetry.lock',
     'services/messaging/requirements-backup-r2.lock')
 # package -> (first fixed version, advisory)
-FIXED = {'certifi': ('2026.10.19', 'PYSEC-2026-4320'), 'filelock': ('4.2.1', 'GHSA-v4x8-3wr5-3wq8'),
+FIXED = {'certifi': ('2026.10.19', 'PYSEC-2026-4320'), 'filelock': ('4.3.0', 'GHSA-22wc-j8c9-7gxg'),
     'pyasn1': ('0.6.5', 'GHSA-2qm8-x737-gmw5 / GHSA-9m75-vc3g-4x39 / GHSA-fm9c-5rcf-2q5p / GHSA-mm57-4v3p-rchx')}
 COMMENT = re.compile(r'(^|\s+)#.*$')  # pip's req_file.COMMENT_RE
 PIN = re.compile(r'([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*==\s*([^\s=<>!~,;]+)')
@@ -157,7 +157,7 @@ def test_recordings_lockfile_pins_no_version_below_a_known_advisory_fix():
 def test_whatsapp_archive_dependencies_are_patched_and_keep_their_callers_working(tmp_path):
     source = ROOT / 'whatsapp'
     packages = json.loads((source / 'package-lock.json').read_text())['packages']
-    fixed = {'glob': '14.0.6', 'minimatch': '11.0.8', 'ws': '8.23.0'}
+    fixed = {'glob': '14.0.6', 'minimatch': '11.0.8', 'unzipper': '0.12.4', 'ws': '8.23.0'}
     for name, version in fixed.items():
         resolved = [item['version'] for path, item in packages.items() if path.endswith('/' + name)]
         assert resolved and all(_version(item) >= _version(version) for item in resolved), (name, resolved)
