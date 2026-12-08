@@ -78,3 +78,7 @@ GRANT SELECT ON module_links,subscription_module_links TO messaging_subscription
 
 -- ANYM-997/schema97: combined shared budgets only; no Android identity, payload or binding access.
 GRANT SELECT(principal,key_id,state,created_at,admitted_at) ON android_wake_intents TO messaging_subscriptions;
+
+-- Schema 99: read the retained result only for an active subscription's scoped transcript event.
+REVOKE ALL ON FUNCTION public.subscription_transcript_candidate(uuid,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.subscription_transcript_candidate(uuid,bigint) TO messaging_subscriptions;

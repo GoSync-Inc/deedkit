@@ -94,10 +94,17 @@ another credential's sends, ambiguous receipts and unconfirmed sends stay eligib
 `chats.provider_chat` and `outgoing_messages.archive_reference`). Until then creation returns
 `send_provenance_unavailable`.
 
-Choose either `text_predicate` or the legacy `text_any`. Both match exact archived message revisions.
-A `text_predicate` selecting `file.transcript.ready` returns `transcript_predicate_unavailable`
-and creates no subscription. That event identifies the occurrence and artifact version, but the
-matcher has no exact-artifact transcript lookup. An ordinary readiness subscription still works.
+Choose either `text_predicate` or the legacy message-only `text_any`. To wake for a spoken word,
+select `"kinds": ["file.transcript.ready"]` with, for example, `"text_predicate": {"words": ["invoice"]}`.
+Created and edited messages use their journaled body. A transcript event uses only the cleaned
+speech text of its attachment. Before applying the predicate, the matcher verifies the retained
+audio result against the event's occurrence, source revision, profile and full artifact hash.
+If the result was superseded or removed before matching, the matcher skips that event. A later
+ready event can match on its own evidence. Fetch and webhook delivery carry normal references.
+
+Apply schema 099 and the updated `subscription_role.sql` with the new matcher. Until the scoped
+reader is available, creation returns `transcript_predicate_unavailable`. Pause transcript-filtered
+subscriptions before a matcher downgrade. An older matcher can advance past their transcript events.
 
 Text filtering is for message sources. A separate subscription can follow feedback or module events.
 Pause filtered subscriptions before rolling back the matcher to a version without this selector.

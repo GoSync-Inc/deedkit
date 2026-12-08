@@ -32,12 +32,8 @@ def test_scoped_reader_requires_a_current_readable_subscription_and_attachment(s
     from messaging_service import subscription_transcripts
     from test_event_delivery import identity
     store, _, _ = seeded
-    sub = store.create_subscription(identity(store), ['telegram-demo-chat'])
-    with store.pool.connection() as c:
-        # Exercise the reserved stored selector before its public create path is integrated.
-        c.execute("""UPDATE subscriptions SET selector=selector ||
-            '{"kinds":["transcript:file.transcript.ready"],"text_predicate":{"words":["synthetic"]}}'
-            WHERE id=%s""", (sub['subscription_id'],))
+    sub = store.create_subscription(identity(store), ['telegram-demo-chat'], kinds=['file.transcript.ready'],
+                                    text_predicate={'words': ['synthetic']})
     add_audio(store)
     assert worker(store, tmp_path).once()
     [event] = processing_rows(store, 'enrich-audio')
@@ -115,3 +111,37 @@ def test_only_the_exact_spoken_match_reaches_the_subscription_and_webhook(seeded
         assert 'apricot' not in json.dumps(hint).lower() and 'PRIVATE' not in json.dumps(hint)
     finally:
         remove(store, role)
+
+
+# spec: ANYM-1007
+def test_mixed_dynamic_selector_keeps_snapshot_bodies_and_rechecks_transcript_scope(seeded, tmp_path):
+    from messaging_service.subscriptions import match_subscriptions
+    from test_event_delivery import identity
+    from test_subscription_text_predicate import publish
+
+    store, _, _ = seeded
+    token = identity(store)
+    store.set_dynamic_subscriptions(True)
+    try:
+        sub = store.create_subscription(token, sources={'all_visible_chats': True},
+            kinds=['message.created', 'file.transcript.ready'], origins=['fixture', 'live', 'reconcile'],
+            direction='both', text_predicate={'substrings': ['договор']})
+        sid = sub['subscription_id']
+        expected = publish(store, 'demo-tg-1', 'договор в сообщении', 'incoming')
+        add_audio(store)
+        assert worker(store, tmp_path).once()
+        [ready] = processing_rows(store, 'enrich-audio')
+        with store.pool.connection() as c:
+            # The previous text matcher only removes 'text:'. It must never treat a transcript as a body.
+            kinds = c.execute('SELECT selector FROM subscriptions WHERE id=%s', (sid,)).fetchone()['selector']['kinds']
+            assert 'file.transcript.ready' not in [kind.removeprefix('text:') for kind in kinds]
+            # An excluded chat and a revoked scope both prevent even the internal candidate read.
+            c.execute("""UPDATE subscriptions SET selector=jsonb_set(selector,'{sources,exclude_chats}',
+                '[{"account":"telegram-demo","chat":"telegram-demo-chat"}]') WHERE id=%s""", (sid,))
+            assert not c.execute('SELECT FROM public.subscription_transcript_candidate(%s,%s)',
+                                 (sid, ready['id'])).fetchone()
+            c.execute("""UPDATE subscriptions SET selector=selector #- '{sources,exclude_chats}' WHERE id=%s""", (sid,))
+        match_subscriptions(store)
+        assert [item['event_id'] for item in store.get_subscription_events(token, sid)['items']] == [expected, ready['id']]
+    finally:
+        store.set_dynamic_subscriptions(False)
