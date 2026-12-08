@@ -44,6 +44,12 @@ def test_scoped_reader_requires_a_current_readable_subscription_and_attachment(s
         text = processing_events.verified_transcript(read(), event['snapshot']['processing']['artifact_version'])
         assert text and subscription_transcripts.matching_ids(c, sub['subscription_id'], [event['id']],
             lambda candidate: candidate == text) == {event['id']}
+        with c.transaction(force_rollback=True):
+            c.execute("UPDATE attachments SET active=false WHERE id='enrich-audio'")
+            assert read() is None
+        with c.transaction(force_rollback=True):
+            c.execute("UPDATE messages SET revision=revision+1 WHERE id='demo-tg-2'")
+            assert read() is None
         c.execute("UPDATE principals SET chat_ids='{}' WHERE id='event-reader'")
         assert read() is None
         c.execute("UPDATE principals SET chat_ids=NULL WHERE id='event-reader'")
@@ -135,7 +141,7 @@ def test_mixed_dynamic_selector_keeps_snapshot_bodies_and_rechecks_transcript_sc
             # The previous text matcher only removes 'text:'. It must never treat a transcript as a body.
             kinds = c.execute('SELECT selector FROM subscriptions WHERE id=%s', (sid,)).fetchone()['selector']['kinds']
             assert 'file.transcript.ready' not in [kind.removeprefix('text:') for kind in kinds]
-            # An excluded chat and a revoked scope both prevent even the internal candidate read.
+            # Excluding the chat prevents even the internal candidate read.
             c.execute("""UPDATE subscriptions SET selector=jsonb_set(selector,'{sources,exclude_chats}',
                 '[{"account":"telegram-demo","chat":"telegram-demo-chat"}]') WHERE id=%s""", (sid,))
             assert not c.execute('SELECT FROM public.subscription_transcript_candidate(%s,%s)',
