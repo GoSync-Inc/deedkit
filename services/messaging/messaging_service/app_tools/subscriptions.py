@@ -42,8 +42,8 @@ def register_subscription_tools(mcp, call, async_call, read, upload_write):
             ))]=None,
         text_predicate: Annotated[SubscriptionTextPredicate | None, Field(description=(
             "Any whole word, literal substring/phrase (case-insensitive), or Rust regex (128 chars, bodies up to 65536). "
-            "Veto case-insensitive prefixes or unique confirmed sends of this key. Message created/edited only; "
-            "transcript content unavailable. Use instead of text_any."
+            "Veto prefixes or confirmed sends of this key. Match message.created/edited bodies or "
+            "the verified file.transcript.ready text. Use instead of text_any."
         ), json_schema_extra=lambda schema: schema.pop('default', None))]=None) -> dict[str,Any]:
         """Persist selection of authorized archive chats; no send or provider request.
 

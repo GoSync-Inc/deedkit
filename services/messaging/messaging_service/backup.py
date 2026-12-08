@@ -104,7 +104,7 @@ V94_TABLES={'feedback_projections':'feedback_id'}
 # ANYM-992: the idempotency record of a maintainer's status write (key, request ID, hash and the answer's fields; no text).
 V96_TABLES={'feedback_triage_requests':'key_id,request_id'}
 V97_TABLES={'android_wake_bindings':'principal,key_id,device_id','android_wake_intents':'principal,key_id,wake_id'}
-SCHEMAS=range(2,99)
+SCHEMAS=range(2,100)
 V26_TABLES={'subscriptions':'id','subscription_sources':'subscription,account,chat',
             'subscription_matches':'subscription,event'}
 V17_TABLES={'message_conflicts':'receipt_digest'}

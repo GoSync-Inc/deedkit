@@ -4,7 +4,10 @@ from unicodedata import normalize
 
 from pydantic_core import SchemaError, SchemaValidator, core_schema
 
+from . import subscription_transcripts
 from .store import APIError
+
+TRANSCRIPT = 'file.transcript.ready'
 
 
 def _terms(values):
@@ -30,10 +33,12 @@ def _pattern(source):
 def configure(c, selector, terms, predicate, *, mixed_sources):
     if terms is None and predicate is None:
         return
-    if predicate is not None and 'file.transcript.ready' in selector['kinds']:
-        # The event freezes an artifact version, but its body is the message caption.
-        raise APIError('transcript_predicate_unavailable')
-    if mixed_sources or set(selector['kinds']) - {'message.created', 'message.edited'}:
+    supported = {'message.created', 'message.edited'}
+    if predicate is not None and TRANSCRIPT in selector['kinds']:
+        if not subscription_transcripts.reader_ready(c):
+            raise APIError('transcript_predicate_unavailable', 409)
+        supported.add(TRANSCRIPT)
+    if mixed_sources or set(selector['kinds']) - supported:
         raise APIError('invalid_filter')
     if predicate is None:
         selector['text_any'] = _terms(terms)
@@ -62,13 +67,15 @@ def configure(c, selector, terms, predicate, *, mixed_sources):
                 raise APIError('send_provenance_unavailable', 409)
         selector['text_predicate'] = predicate
     # An older matcher cannot recognize these kinds and emit an unfiltered stream.
-    selector['kinds'] = ['text:' + kind for kind in selector['kinds']]
+    # ANYM-1006 already decodes text: and reads the message body. Keep transcript candidates
+    # opaque to that matcher too, otherwise a rolling downgrade would select by caption.
+    selector['kinds'] = [('transcript:' if kind == TRANSCRIPT else 'text:') + kind for kind in selector['kinds']]
 
 
 def public_selector(selector):
     if 'text_any' not in selector and 'text_predicate' not in selector:
         return selector
-    return {**selector, 'kinds': [kind.removeprefix('text:') for kind in selector['kinds']]}
+    return {**selector, 'kinds': [kind.removeprefix('text:').removeprefix('transcript:') for kind in selector['kinds']]}
 
 
 def compile_matcher(selector):
@@ -125,8 +132,15 @@ def matching_ids(c, events, row, visible, excluded):
     predicate = selector.get('text_predicate', {})
     own = _own_sends(c, ids, row) if predicate.get('exclude_own_sends') else set()
     wanted = [i for i in ids if i not in own]
-    if not wanted or predicate.keys() == {'exclude_own_sends'}:
-        return set(wanted)
+    if not wanted:
+        return set()
     matches = compile_matcher(selector)
-    rows = c.execute("SELECT id,snapshot->>'body' AS body FROM events WHERE id=ANY(%s)", (wanted,))
-    return {entry['id'] for entry in rows if matches(entry['body'] or '')}
+    transcript_ids = {event['id'] for event in events if event['kind'] == TRANSCRIPT}
+    matched = subscription_transcripts.matching_ids(c, row['id'], [i for i in wanted if i in transcript_ids], matches)
+    messages = [i for i in wanted if i not in transcript_ids]
+    if predicate.keys() == {'exclude_own_sends'}:
+        matched.update(messages)
+    elif messages:
+        rows = c.execute("SELECT id,snapshot->>'body' AS body FROM events WHERE id=ANY(%s)", (messages,))
+        matched.update(entry['id'] for entry in rows if matches(entry['body'] or ''))
+    return matched

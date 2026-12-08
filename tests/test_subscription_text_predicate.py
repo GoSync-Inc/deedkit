@@ -63,9 +63,13 @@ def test_predicate_from_mcp_gates_queue_on_exact_revision(seeded, tmp_path):
 def test_unavailable_transcript_and_invalid_predicates_refused(seeded):
     store, _, _ = seeded
     token = identity(store)
-    for kinds in (['file.transcript.ready'], ['message.created', 'file.transcript.ready']):
-        with pytest.raises(APIError, match='transcript_predicate_unavailable'):
-            store.create_subscription(token, ['telegram-demo-chat'], kinds=kinds, text_predicate={'words': ['ready']})
+    from messaging_service.subscriptions import create_subscription
+    with store.authorized(token, 'create_subscription') as (c, principal), c.transaction(force_rollback=True):
+        c.execute('ALTER FUNCTION public.subscription_transcript_candidate(uuid,bigint) RENAME TO unavailable_reader')
+        for kinds in (['file.transcript.ready'], ['message.created', 'file.transcript.ready']):
+            with pytest.raises(APIError, match='transcript_predicate_unavailable'):
+                create_subscription(store, c, principal, ['telegram-demo-chat'], kinds=kinds,
+                                    text_predicate={'words': ['ready']})
     for predicate in ({}, {'words': ['two words']}, {'words': []}, {'typo': True}, {'exclude_own_sends': 1},
                       {'regex': '(?=x)'}, {'regex': r'(abc)\1'}, {'regex': 'x' * 129}, {'regex': 'a*'},
                       {'exclude_prefixes': [' ']}, {'substrings': ['x'] * 17}):
