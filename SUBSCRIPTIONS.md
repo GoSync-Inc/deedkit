@@ -18,7 +18,7 @@ Python/npm client methods:
 
 | Operation | Arguments | Behavior |
 | --- | --- | --- |
-| `create_subscription` | `chat_ids` or `sources`; optional `text_any`, `sender_ids`, `kinds`, `direction`, `origins`, `label`, `expires_at` | Freeze an authorized source set, or follow every chat the key can see ([dynamic sources](#dynamic-sources-all-visible-chats-schema-58)), from the committed journal head |
+| `create_subscription` | `chat_ids` or `sources`; optional `text_any` or `text_predicate`, `sender_ids`, `kinds`, `direction`, `origins`, `label`, `expires_at` | Freeze an authorized source set, or follow every chat the key can see ([dynamic sources](#dynamic-sources-all-visible-chats-schema-58)), from the committed journal head |
 | `list_subscriptions` | Optional `limit` (1–100) | List this exact credential's definitions; `has_more` is explicit |
 | `get_subscription` | `subscription_id` | Inspect lifecycle, match frontier, gap evidence and [per-day matcher activity](#matcher-activity-per-day-schema-70) |
 | `update_subscription` | `subscription_id`, current `version`, `action`; optional `resume_policy`; for `set_exclusions` also `exclude_chats` and `exclusions_revision` | Pause, resume or close with optimistic concurrency, or replace a dynamic definition's [excluded chats](#excluded-chats-anym-830) |
@@ -38,7 +38,7 @@ definition's [excluded chats](#excluded-chats-anym-830)). A label is
 routing context, never authority to select a host task.
 
 Defaults are `kinds=['message.created']`, `direction='incoming'`,
-`origins=['live']`. An empty direction selects both directions. Explicit origins
+`origins=['live']`. Pass `direction='both'` (also accepted as the empty string) for both directions. Explicit origins
 can include `backfill`, `reconcile` or synthetic `fixture`; historical matches
 are marked. Expiry is optional, timezone-aware, in the future and at most 366
 days ahead. No messages before the creation frontier are replayed.
@@ -61,6 +61,43 @@ For example, call `messages_create_subscription` with the agent's own endpoint I
   "delivery": {"endpoint_id": "<existing endpoint UUID>"}
 }
 ```
+
+Use `text_predicate` for a more selective wake. For example:
+
+```json
+{
+  "chat_ids": ["telegram-demo-chat"],
+  "direction": "both",
+  "text_predicate": {
+    "words": ["счёт"],
+    "substrings": ["ready for pickup"],
+    "regex": "INV-[0-9]{3}\\b",
+    "exclude_prefixes": ["bot:"],
+    "exclude_own_sends": true
+  }
+}
+```
+
+Any positive condition can match. Words use Unicode word boundaries (letters, marks, digits and
+connector characters such as underscore). Words, literals and prefixes use NFC and Unicode case
+folding. A prefix starts at the first character and vetoes a match. Each list accepts 1–16 nonblank
+strings of at most 128 characters. Regex uses Rust regex syntax, case-sensitive by default
+(`(?i)` enables ignore-case). Patterns are limited to 128 characters, must compile within the
+engine's size limit, and cannot match the empty string. On bodies over 65,536 characters the regex
+condition contributes no match. Literal and whole-word conditions still apply.
+
+An exclusion-only predicate selects every otherwise eligible event that survives its exclusions.
+Own-send exclusion uses a single confirmed send receipt for this principal, key, account and
+archived chat/message at matcher time, including a verified WhatsApp wire reference. Manual sends,
+another credential's sends, ambiguous receipts and unconfirmed sends stay eligible. Apply the updated
+`subscription_role.sql` to enable this option on an existing matcher (new reads are limited to
+`chats.provider_chat` and `outgoing_messages.archive_reference`). Until then creation returns
+`send_provenance_unavailable`.
+
+Choose either `text_predicate` or the legacy `text_any`. Both match exact archived message revisions.
+A `text_predicate` selecting `file.transcript.ready` returns `transcript_predicate_unavailable`
+and creates no subscription. That event identifies the occurrence and artifact version, but the
+matcher has no exact-artifact transcript lookup. An ordinary readiness subscription still works.
 
 Text filtering is for message sources. A separate subscription can follow feedback or module events.
 Pause filtered subscriptions before rolling back the matcher to a version without this selector.
@@ -2091,7 +2128,7 @@ Undo: stop selecting the kind; revoking the EXECUTE grant stops new rows, and th
 ## Remaining extensions and verification boundaries
 
 Coalescing across subscriptions of different keys, stream resource notifications,
-retention of outbox rows and closed definitions, and text/model relevance predicates
+retention of outbox rows and closed definitions, and model relevance predicates
 are not implemented. Without a
 policy a hint is eligible after each bounded matcher pass, within the per-key budget;
 retry/delivery progress remains separate from event ACK.

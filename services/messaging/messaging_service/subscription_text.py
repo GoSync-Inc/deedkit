@@ -1,37 +1,132 @@
-"""Literal text selection for message events, before a match or delivery hint exists."""
+"""Text selection on the exact journal revision before recording a reference or hint."""
+from functools import lru_cache
+from unicodedata import normalize
+
+from pydantic_core import SchemaError, SchemaValidator, core_schema
+
+from .store import APIError
 
 
-def configure(selector, terms, *, mixed_sources):
-    from .store import APIError
-    if (mixed_sources or set(selector['kinds']) - {'message.created', 'message.edited'}
-            or not isinstance(terms, list) or not 1 <= len(terms) <= 16
-            or any(not isinstance(term, str) or not term.strip() or len(term) > 128 or '\x00' in term
-                   for term in terms)):
+def _terms(values):
+    if (not isinstance(values, list) or not 1 <= len(values) <= 16
+            or any(not isinstance(v, str) or not v.strip() or len(v) > 128 or '\x00' in v for v in values)):
         raise APIError('invalid_filter')
-    selector['text_any'] = terms
-    # An older matcher only knows literal journal kinds. It must never send an unfiltered stream.
+    return values
+
+
+def _fold(value):
+    return normalize('NFC', normalize('NFC', value).casefold())
+
+
+@lru_cache(maxsize=4)
+def _pattern(source):
+    # Rust regex has a compiled-size limit and no backtracking, backreferences or lookaround.
+    try:
+        return SchemaValidator(core_schema.str_schema(pattern=source, regex_engine='rust-regex'))
+    except SchemaError:
+        raise APIError('invalid_filter') from None
+
+
+def configure(c, selector, terms, predicate, *, mixed_sources):
+    if terms is None and predicate is None:
+        return
+    if predicate is not None and 'file.transcript.ready' in selector['kinds']:
+        # The event freezes an artifact version, but its body is the message caption.
+        raise APIError('transcript_predicate_unavailable')
+    if mixed_sources or set(selector['kinds']) - {'message.created', 'message.edited'}:
+        raise APIError('invalid_filter')
+    if predicate is None:
+        selector['text_any'] = _terms(terms)
+    else:
+        if terms is not None or not isinstance(predicate, dict) or not predicate or predicate.keys() - {
+                'words', 'substrings', 'regex', 'exclude_prefixes', 'exclude_own_sends'}:
+            raise APIError('invalid_filter')
+        for field in ('words', 'substrings', 'exclude_prefixes'):
+            if field in predicate:
+                _terms(predicate[field])
+        if any(not _pattern(r'\A\w+\z').isinstance_python(_fold(term)) for term in predicate.get('words', ())):
+            raise APIError('invalid_filter')
+        if 'regex' in predicate:
+            source = _terms([predicate['regex']])[0]
+            if _pattern(source).isinstance_python(''):
+                raise APIError('invalid_filter')
+        own = predicate.get('exclude_own_sends', False)
+        if type(own) is not bool or not any(predicate.values()):
+            raise APIError('invalid_filter')
+        if own:
+            # A rolling install may still have the old metadata-only receipt grants.
+            ready = c.execute("""SELECT coalesce(has_column_privilege(r.oid,'outgoing_messages','archive_reference','SELECT')
+                AND has_column_privilege(r.oid,'chats','provider_chat','SELECT'),true) AS ok
+                FROM (SELECT to_regrole('messaging_subscriptions') AS oid) r""").fetchone()['ok']
+            if not ready:
+                raise APIError('send_provenance_unavailable', 409)
+        selector['text_predicate'] = predicate
+    # An older matcher cannot recognize these kinds and emit an unfiltered stream.
     selector['kinds'] = ['text:' + kind for kind in selector['kinds']]
 
 
 def public_selector(selector):
-    if 'text_any' not in selector:
+    if 'text_any' not in selector and 'text_predicate' not in selector:
         return selector
     return {**selector, 'kinds': [kind.removeprefix('text:') for kind in selector['kinds']]}
 
 
-def matching_ids(c, events, selector, visible, excluded):
-    """Read exact event snapshots for just the bounded page and the selected visible chats."""
-    terms = tuple(term.casefold() for term in selector['text_any'])
+def compile_matcher(selector):
+    """Build a body predicate for an already scoped, exact message or artifact revision."""
+    if 'text_any' in selector:
+        terms = tuple(term.casefold() for term in selector['text_any'])
+        def legacy_matches(body):
+            folded = body.casefold()
+            return any(term in folded for term in terms)
+        return legacy_matches
+
+    predicate = selector['text_predicate']
+    words = [_fold(word) for word in predicate.get('words', ())]
+    # Validated words consist solely of Unicode word characters, including combining marks.
+    whole = _pattern(r'\b(?:' + '|'.join(words) + r')\b') if words else None
+    literals = tuple(map(_fold, predicate.get('substrings', ())))
+    prefixes = tuple(map(_fold, predicate.get('exclude_prefixes', ())))
+    regex = _pattern(predicate['regex']) if 'regex' in predicate else None
+
+    def matches(body):
+        folded = _fold(body) if whole or literals or prefixes else ''
+        if folded.startswith(prefixes):
+            return False
+        if whole and whole.isinstance_python(folded) or any(term in folded for term in literals):
+            return True
+        if regex:
+            return len(body) <= 65536 and regex.isinstance_python(body)
+        return not (whole or literals)
+    return matches
+
+
+def _own_sends(c, ids, row):
+    # Match the confirmed wire receipt when present, including WhatsApp PN/LID aliases.
+    # Legacy sends have an exact archive chat and provider ID. Ambiguous receipts stay visible.
+    return {entry['id'] for entry in c.execute("""SELECT e.id FROM events e
+        JOIN chats ch ON ch.account=e.account AND ch.id=e.snapshot->>'chat'
+        JOIN outgoing_messages o ON o.account=e.account AND o.status='sent' AND
+            ((o.archive_reference IS NULL AND o.chat=ch.id AND o.provider_message_id=e.snapshot->>'provider_id')
+             OR (o.archive_reference->>'provider_chat_id'=ch.provider_chat
+                 AND o.archive_reference->>'provider_message_id'=e.snapshot->>'provider_id'))
+        WHERE e.id=ANY(%s) AND e.snapshot->>'direction'='outgoing' AND e.snapshot->>'provider_id'<>''
+        GROUP BY e.id HAVING count(*)=1 AND bool_and(o.principal=%s AND o.key_id=%s)""",
+        (ids, row['principal'], row['key_id']))}
+
+
+def matching_ids(c, events, row, visible, excluded):
+    selector = row['selector']
     ids = [event['id'] for event in events if event['kind'] in selector['kinds']
            and (event['account'], event['snapshot'].get('chat')) in visible
            and (event['account'], event['snapshot'].get('chat')) not in excluded
            and (not selector['direction'] or event['snapshot'].get('direction') == selector['direction'])]
     if not ids:
         return set()
-    rows = c.execute("SELECT id,snapshot->>'body' AS body FROM events WHERE id=ANY(%s)", (ids,))
-    matched = set()
-    for row in rows:
-        body = (row['body'] or '').casefold()
-        if any(term in body for term in terms):
-            matched.add(row['id'])
-    return matched
+    predicate = selector.get('text_predicate', {})
+    own = _own_sends(c, ids, row) if predicate.get('exclude_own_sends') else set()
+    wanted = [i for i in ids if i not in own]
+    if not wanted or predicate.keys() == {'exclude_own_sends'}:
+        return set(wanted)
+    matches = compile_matcher(selector)
+    rows = c.execute("SELECT id,snapshot->>'body' AS body FROM events WHERE id=ANY(%s)", (wanted,))
+    return {entry['id'] for entry in rows if matches(entry['body'] or '')}

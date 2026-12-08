@@ -158,7 +158,7 @@ export interface SubscriptionSelection {
   sender_ids?: string[] | null;
   /** Defaults to message.created; file readiness is independent of message arrival. */
   kinds?: SubscriptionEventKind[] | null;
-  direction?: '' | 'incoming' | 'outgoing';
+  direction?: '' | 'incoming' | 'outgoing' | 'both';
   /** Defaults to live; historical origins require explicit selection. */
   origins?: SubscriptionOrigin[] | null;
   /** Correlation only, not authority to schedule another task. */
@@ -167,6 +167,8 @@ export interface SubscriptionSelection {
   expires_at?: string | null;
   /** Native immutable evidence only; alternatives are ORed. */
   text_any?: string[] | null;
+  text_predicate?: {words?: string[]; substrings?: string[]; regex?: string;
+    exclude_prefixes?: string[]; exclude_own_sends?: boolean} | null;
   wake_rules?: SubscriptionWakeRule[] | null;
   /** This credential's confirmed sent reference; required by reply_to_confirmed_send. */
   reply_to_send?: string | null;
