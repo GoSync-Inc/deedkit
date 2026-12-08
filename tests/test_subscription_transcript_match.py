@@ -29,6 +29,7 @@ def test_retained_audio_proves_only_its_own_published_version(seeded, tmp_path):
 
 # spec: ANYM-1007
 def test_scoped_reader_requires_a_current_readable_subscription_and_attachment(seeded, tmp_path):
+    from messaging_service import subscription_transcripts
     from test_event_delivery import identity
     store, _, _ = seeded
     sub = store.create_subscription(identity(store), ['telegram-demo-chat'])
@@ -44,7 +45,9 @@ def test_scoped_reader_requires_a_current_readable_subscription_and_attachment(s
         def read():
             return c.execute('SELECT * FROM public.subscription_transcript_candidate(%s,%s)',
                              (sub['subscription_id'], event['id'])).fetchone()
-        assert processing_events.verified_transcript(read(), event['snapshot']['processing']['artifact_version'])
+        text = processing_events.verified_transcript(read(), event['snapshot']['processing']['artifact_version'])
+        assert text and subscription_transcripts.matching_ids(c, sub['subscription_id'], [event['id']],
+            lambda candidate: candidate == text) == {event['id']}
         c.execute("UPDATE principals SET chat_ids='{}' WHERE id='event-reader'")
         assert read() is None
         c.execute("UPDATE principals SET chat_ids=NULL WHERE id='event-reader'")
