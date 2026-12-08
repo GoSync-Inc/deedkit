@@ -102,13 +102,12 @@ audio result against the event's occurrence, source revision, profile and full a
 If the result was superseded or removed before matching, the matcher skips that event. A later
 ready event can match on its own evidence. Fetch and webhook delivery carry normal references.
 
-Apply schema 099 and the updated `subscription_role.sql` with the new matcher. Until the scoped
-reader is available, creation returns `transcript_predicate_unavailable`. Pause transcript-filtered
-subscriptions before a matcher downgrade. An older matcher can advance past their transcript events.
+Apply schema 099 and start the updated matcher before installing its `subscription_role.sql`.
+Until the scoped reader is available, creation returns `transcript_predicate_unavailable`.
+Pause filtered subscriptions before a matcher downgrade. An older matcher skips unsupported
+filtered kinds and advances its checkpoint.
 
-Text filtering is for message sources. A separate subscription can follow feedback or module events.
-Pause filtered subscriptions before rolling back the matcher to a version without this selector.
-An older matcher skips filtered message kinds and advances its checkpoint.
+Text filtering is for message and transcript events. A separate subscription can follow feedback or module events.
 
 `call` (ANYM-923) is an opt-in kind: a WhatsApp call row with outcome `missed` is delivered as its
 `message.created` event only to a subscription whose `kinds` list `call`. Other call rows (answered, rejected,
