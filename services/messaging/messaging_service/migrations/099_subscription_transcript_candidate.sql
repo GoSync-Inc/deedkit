@@ -16,8 +16,8 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog AS $$
     JOIN public.attachments a ON a.id=e.snapshot#>>'{processing,attachment_id}' AND a.message=m.id AND a.active
     JOIN public.attachment_enrichment r ON r.attachment=a.id AND r.source_digest=a.digest
         AND r.source_revision=m.revision AND r.state='ready' AND r.kind='audio'
-    WHERE s.id=subscription_id AND s.state='active' AND (s.expires_at IS NULL OR s.expires_at>now())
-        AND (k.expires_at IS NULL OR k.expires_at>now())
+    WHERE s.id=subscription_id AND s.state='active' AND (s.expires_at IS NULL OR s.expires_at>statement_timestamp())
+        AND k.expires_at>statement_timestamp()
         AND ARRAY['read','subscription-write']::text[] <@ p.permissions
         AND ARRAY['read','subscription-write']::text[] <@ k.permissions
         AND m.account=ANY(p.accounts) AND (p.chat_ids IS NULL OR m.chat=ANY(p.chat_ids))
