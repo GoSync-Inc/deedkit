@@ -378,6 +378,9 @@ def test_creation_strict_validation(seeded, changes):
     store, _, _ = seeded
     token = key(store)
     values = {'chat_ids': ['telegram-demo-chat'], **changes}
+    if changes.get('direction') == 'both':
+        assert store.create_subscription(token, **values)['direction'] == ''
+        values['direction'] = 'sideways'
     with pytest.raises(APIError):
         store.create_subscription(token, **values)
 
