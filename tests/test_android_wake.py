@@ -467,7 +467,7 @@ def test_replaying_own_migration_twice_preserves_unknown_rows_object_ids_and_exa
         before = snapshot()
         for _ in range(2):
             with store.pool.connection() as c:
-                c.execute('DELETE FROM archive_migrations WHERE version=97')
+                c.execute('DELETE FROM archive_migrations WHERE version IN (97,98)')
                 c.execute("UPDATE probe_metadata SET value='96' WHERE name='schema_version'")
             store.migrate()
             assert snapshot() == before

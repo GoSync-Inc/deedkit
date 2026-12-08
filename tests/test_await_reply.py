@@ -6,9 +6,11 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from starlette.testclient import TestClient
 
 from anymsg import Client
 from messaging_service import await_reply
+from messaging_service.app import create_app
 from messaging_service.delivery_policy import flush_hints
 from messaging_service.envelope import stable_id
 from messaging_service.store import APIError
@@ -246,3 +248,70 @@ def test_the_python_client_forwards_await_reply_and_omits_it_when_absent():
         client.send_message(**send, request_id='synthetic-send-0002')
     assert seen[0]['await_reply'] == SIX_HOURS and seen[1]['await_reply'] == SIX_HOURS
     assert 'await_reply' not in seen[2] and 'await_reply' not in seen[3]
+
+
+# spec: ANYM-986
+def test_selected_endpoint_is_bound_and_registered_once_after_send(sender, gate, policy):
+    store = gate
+    permissions = ['read', 'send', 'delivery-write', 'subscription-write']
+    key = store.issue_key('endpoint-sender', ['send-fixture'], permissions=permissions)
+    first = register(store, key)['endpoint_id']
+    age(store)
+    selected = register(store, key, request_id='endpoint-request-2')['endpoint_id']
+    with store.pool.connection() as c:
+        c.execute("UPDATE delivery_endpoints SET state='enabled'")
+    asked = {**SIX_HOURS, 'endpoint_id': selected}
+    other = {**SIX_HOURS, 'endpoint_id': first}
+    args = {'account': 'send-fixture', 'chat_id': stable_id('chat', 'send-fixture', '100'),
+            'text': 'Exact synthetic text', 'await_reply': asked}
+    caller = TestClient(create_app(store, ['testserver']), headers={'Authorization': 'Bearer ' + key})
+    draft = caller.post('/v1/preview_message', json=args).json()
+    assert draft['await_reply']['endpoint_id'] == selected
+    for different in (other, SIX_HOURS):
+        with pytest.raises(APIError, match='preview_mismatch'):
+            submit(store, key, await_reply=different, preview_digest=draft['preview_digest'])
+    receipt = caller.post('/v1/send_message', json={**args, 'request_id': 'synthetic-request-0001',
+                          'preview_digest': draft['preview_digest']}).json()
+    assert receipt['await_reply'] == {'state': 'pending'}
+    assert submit(store, key, await_reply=asked, preview_digest=draft['preview_digest']) == receipt
+    with pytest.raises(APIError, match='idempotency_conflict'):
+        submit(store, key, await_reply=other, preview_digest=draft['preview_digest'])
+    assert await_reply.process(store) == {}
+    with store.pool.connection() as c:
+        c.execute("UPDATE outgoing_messages SET status='sent',provider_message_id='synthetic' WHERE id=%s",
+                  (receipt['send_id'],))
+        # A pre-selector worker must leave this row for a worker that understands the binding.
+        assert not c.execute("SELECT id FROM outgoing_messages WHERE await_state='pending'").fetchall()
+    assert await_reply.process(store) == {'created': 1}
+    status = caller.post('/v1/get_send_status', json={'send_id': receipt['send_id']}).json()['await_reply']
+    caller.close()
+    assert store.get_subscription(key, status['subscription_id'])['delivery']['endpoint_id'] == selected
+    assert await_reply.process(store) == {} and len(subscriptions(store)) == 1
+
+
+# spec: ANYM-986
+@pytest.mark.parametrize('unavailable', ['disabled', 'deleted', 'missing', 'sibling_key', 'foreign_principal'])
+def test_unavailable_selected_endpoint_never_falls_back_to_an_enabled_endpoint(wired, unavailable):
+    store, token, _ = wired
+    age(store)
+    source = identity(store) if unavailable == 'sibling_key' else (
+        identity(store, 'foreign-owner') if unavailable == 'foreign_principal' else token)
+    chosen = register(store, source, request_id='endpoint-request-2')['endpoint_id']
+    state = {'disabled': 'operator_disabled', 'deleted': 'deleted'}.get(unavailable, 'enabled')
+    send = asked_row(store, token)
+    with store.pool.connection() as c:
+        c.execute("UPDATE delivery_endpoints SET state=%s WHERE id=%s", (state, chosen))
+        c.execute("UPDATE outgoing_messages SET reply_endpoint_id=%s,await_state='pending_endpoint' WHERE id=%s",
+                  (str(uuid4()) if unavailable == 'missing' else chosen, send))
+    assert await_reply.process(store) == {'refused': 1}
+    assert settled(store, send) == ('refused', None, 'no_delivery_endpoint')
+    assert subscriptions(store) == [] and stored(store)[0]['status'] == 'sent'
+
+
+# spec: ANYM-986
+@pytest.mark.parametrize('bad_endpoint', ['', 'wrong', None, 1])
+def test_malformed_selected_endpoint_names_the_field(sender, bad_endpoint):
+    store, _, key, _, _ = sender
+    with pytest.raises(APIError, match='invalid_parameters') as error:
+        preview_of(store, key, await_reply={**SIX_HOURS, 'endpoint_id': bad_endpoint})
+    assert error.value.field_errors[0]['field'] == 'await_reply/endpoint_id'
