@@ -1140,6 +1140,13 @@ def test_activity_grants_add_only_the_new_table_to_each_role(seeded, template, b
                  ('outgoing_messages', 'await_subscription_id', 'UPDATE'),
                  ('outgoing_messages', 'await_reason', 'UPDATE'),
                  ('outgoing_messages', 'reply_endpoint_id', 'INSERT')} if base == 'messaging_gateway' else set()
+        if base == 'messaging_subscriptions':
+            with store.pool.connection() as c:
+                oid = c.execute("""SELECT 'public.subscription_transcript_candidate(uuid,bigint)'::regprocedure::oid
+                    AS oid""").fetchone()['oid']
+            reader = ('subscription_transcript_candidate', f'subscription_transcript_candidate_{oid}', 'EXECUTE')
+            assert reader in after
+            later.add(reader)
         # Schema 73 (ANYM-848) adds the gateway's wake target tables; they are that block's, not this one's.
         # Schema 76 (ANYM-907) adds the gateway's read of the negotiation tables and schema 77 (ANYM-851) its structure
         # reads; schema 78 (ANYM-914) its read of session_claims; those blocks' too. Schema 90 (ANYM-564): the link
