@@ -35,5 +35,11 @@
     "pr": 623,
     "evidence": "gh pr view 623: merged as this squash, Spec: names ANYM-648, ANYM-713, no Delivers line; #589 only mentions the card; no merged pull request has Delivers: ANYM-713; card in Review",
     "added": "2026-11-06"
+  },
+  "ANYM-1004": {
+    "commit": "02e0b99b6914005f24df503dcea78c32811c1f01",
+    "pr": 1096,
+    "evidence": "PR #1096 shipped Telegram messaging from an existing contact card. Serving caller capabilities confirmed contact_message_id on preview and send.",
+    "added": "2026-12-08"
   }
 }
