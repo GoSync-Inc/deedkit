@@ -14,7 +14,10 @@ conversation. The phone exports completed public BB assistant messages, includin
 the final response, through the existing order feed. On wake, fetch and acknowledge it. For
 `payload.reply_tool=android_task`, forward the owner's answer verbatim with
 `android_task(action=message)` to the same phone, using one request ID for that answer.
-The agent can still be active while the owner reads and answers. A fetch identifies the BB
+The agent can still be active while the owner reads and answers. For a time-sensitive
+goal, ask it to report meaningful steps, blockers requiring help, and the observed outcome
+as they happen. BB exports those words as a `status` wake. The Android feed also accepts
+`question`, `handoff` and `observation` from their respective sources. A fetch identifies the BB
 conversation as `task_id` and its BB turn as `request_id`.
 
 To enroll this single owner/device conversation, set `bb_conversation.relay_after_seq` to the
@@ -57,6 +60,25 @@ output only when idle with no queued messages. The latter is explicitly scoped
 Neither operation sends a message or starts a model. MCP discovery and the task
 capability check also read configuration only, with no ADB or engine probe.
 Unobserved phone state is omitted rather than reported as free or disconnected.
+
+While the thread is active, `status` and `result` report `public_update_age_s`, a
+conservative count of seconds without a completed public assistant message.
+`public_update_overdue` becomes true at 600 seconds. Report this to the owner as
+“BB is active and has had no public update for at least 10 minutes.” A fresh public
+message or turn start resets the clock. BB metadata changes can shorten the estimate.
+Silence alone cannot identify a blocker, a purchase outcome or a hung process.
+
+Status checks read one bounded BB event page and then confirm the current thread state.
+The existing relay also advances the in-memory cursor. A service restart rebuilds it.
+If observations begin partway through the history, the age starts at the first available
+observation. Both fields are null while catching up, on unavailable timing, or when
+the thread is idle. An overdue reading is available on the next status or result call.
+
+For a current screen, `android_observe` offers a PNG and optional UI hierarchy to a
+caller whose gateway profile exposes the tool, with `android:read`, device access
+and its own acquired session. The observation also requires an available device lock.
+A BB task ID is a conversation ID. Asking the phone agent to describe what it sees
+uses the original conversation and needs no second phone session.
 
 The private local send receipt stores the original UUID and payload digest, not
 the text. A repeated identical delivery returns that receipt; conflicting text is

@@ -221,7 +221,7 @@ def create_app(config_path, agent_url=None):
             if page['events']:
                 return page
             changed = await bb_relay.refresh(configuration, request.headers.get('authorization', ''), principal,
-                                             args.device_id, request.app.state.store.directory, control)
+                                             args.device_id, request.app.state.store, control)
             if not changed:
                 return page
             return control.feed.read_source(principal, principal.id, args.device_id, args.after, args.limit)
