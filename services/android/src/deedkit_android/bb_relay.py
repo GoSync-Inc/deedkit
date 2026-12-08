@@ -22,25 +22,14 @@ def read_page(configuration, authorization, target, directory, after):
 
     conversation = bb_conversation.Conversation(target, directory, authorize)
     conversation._metadata()
-    rows = conversation._run(['thread', 'log', target.thread_id, '--after-seq', str(after), '--limit', '64', '--json'])
-    authorize()
-    if not isinstance(rows, list) or len(rows) > 64:
-        raise Refused('bb_log_invalid')
-    previous = after
-    for row in rows:
-        if (not isinstance(row, dict) or row.get('threadId') != target.thread_id
-                or type(row.get('seq')) is not int or row['seq'] <= previous):
-            raise Refused('bb_log_invalid')
-        previous = row['seq']
-    return rows
+    return conversation.log_page(after)
 
 
 def record(control, principal, target, key, event):
-    data, scope = event.get('data') or {}, event.get('scope') or {}
-    item = data.get('item') or {}
-    if (event.get('type') != 'item/completed' or item.get('type') != 'agentMessage'
-            or scope.get('kind') != 'turn' or not isinstance(item.get('text'), str) or not item['text'].strip()):
+    item = bb_conversation.public_message(event)
+    if item is None:
         return
+    scope = event['scope']
     created = event['createdAt'] / 1000
     expires = created + control.feed.lifetime_s
     if expires <= control.events.clock():
@@ -70,7 +59,7 @@ def record(control, principal, target, key, event):
     return True
 
 
-async def refresh(configuration, authorization, principal, device, directory, control):
+async def refresh(configuration, authorization, principal, device, store, control):
     target = configuration.read().bb_conversation
     if (target is None or target.relay_after_seq is None or target.principal_id != principal.id
             or target.device_id != device or 'android:control' not in principal.permissions):
@@ -83,7 +72,8 @@ async def refresh(configuration, authorization, principal, device, directory, co
     after = max(target.relay_after_seq, stored[0] if stored else 0)
     # Tool output and text deltas can fill a page. Drain a bounded burst before the next gateway tick.
     for _ in range(8):
-        rows = await asyncio.to_thread(read_page, configuration, authorization, target, directory, after)
+        rows = await asyncio.to_thread(read_page, configuration, authorization, target, store.directory, after)
+        store.bb_progress.observe(target, after, rows)
         if not rows:
             return False
         _, current = bb_conversation.binding(configuration, authorization, device)
@@ -97,7 +87,7 @@ async def refresh(configuration, authorization, principal, device, directory, co
             after = rows[-1]['seq']
             db.execute('''INSERT INTO android_bb_relay_cursor VALUES(?,?) ON CONFLICT(stream) DO UPDATE
                           SET seq=max(seq,excluded.seq)''', (stream, after))
-        if visible or len(rows) < 64:
+        if visible or len(rows) < bb_conversation.LOG_PAGE:
             return visible
     return False
 
