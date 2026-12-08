@@ -345,21 +345,27 @@ when its fields match a file of the same call. A dry run or a `request_id` call 
 inline file as the key's own upload under a child key of the call (`agent-child:…`),
 written like `messages_prepare_file_upload` plus one chunk. Previews and intents keep only
 its `upload_id`, name, size and hash, and repeated dry runs of one payload reuse the upload.
-A key holds at most 10 active uploads (one full send) and the server 64. An upload lives one
-hour and is never extended; a finished or sent upload that was not inline keeps its slot until
-it expires, and an expired upload still being sent keeps it until the send ends. A prepare over
-a cap is refused with `upload_limit` (409, `retryable: false`): `limit` (`key`, or `total` for
-the server cap), `active`, `max`, a fixed `hint` and `resets_in_seconds`, the time until the
-earliest scheduled expiry in that scope. That is the schedule, not a promise of a free slot, and
-it is absent when every counted upload is past its expiry and still being sent. For `total` the
-body states only the count and the time, nothing of another key's uploads. Repeating a prepare
-with the same `request_id` costs no slot.
-Staged files count toward the key's 10 active uploads and need the `upload` permission. After
-a successful send the server deletes the staged bytes, also when the call followed a `next`
-that names them by `upload_id`, unless another live preview or unfinished send of the key's
-principal still names them; a later dry run stages the file afresh. A retry of a completed
-`request_id` replays its result without resolving or staging again. Other staged bytes expire
-after one hour like any upload, so a resume must come within that hour. Neither errors nor logs carry
+A key holds at most 10 active uploads (one full send) and the server 64. Each upload has a
+one-hour expiry. At either cap, a new prepare can expire the oldest separately staged file in
+that scope whose `send_file` succeeded and whose bytes are free. This works for direct sends and
+`messages_send`. A live send preview, unfinished intent, queued command or leased dispatch
+that still needs the file protects it from early release. While it is ready the file can be
+reused. After release, stage it under a fresh upload request ID for a new send. The original
+prepare ID returns the original upload and status, and a completed send ID replays its receipt.
+
+When every slot in scope is occupied, prepare returns `upload_limit` (409, `retryable: false`).
+The response includes `limit` (`key` or `total`), `active`, `max`, a fixed `hint` and
+`resets_in_seconds` until the earliest scheduled future expiry in that scope. A send can
+finish sooner, and a queued or dispatching command can keep its bytes past expiry. If every
+counted upload is already past expiry, the response omits the time. A server-wide refusal
+exposes only counters and timing.
+
+Inline files also require the `upload` permission and count toward these caps. A successful
+`messages_send` releases its inline bytes, including when the caller followed a `next` that
+names them by `upload_id`. Another live preview or unfinished intent retains its source.
+A later dry run stages the file afresh. Replaying a completed `request_id` skips staging.
+Other staged bytes expire after one hour, so a resume must come within that hour.
+Neither errors nor logs carry
 the bytes: a `next` repeats an inline file as `REPLACE_WITH_THE_SAME_BASE64` or, once
 staged, by its `upload_id`. The Python client's `messages_send` and the npm client's
 `messagesSend` take the same arguments.

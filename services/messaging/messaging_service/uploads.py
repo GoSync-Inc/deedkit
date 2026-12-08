@@ -12,6 +12,8 @@ import re
 import shutil
 import stat
 
+from psycopg.types.json import Jsonb
+
 from .blobs import Blob, BlobWriter
 from .policy import targets
 from .storage_admission import StorageAdmission, STREAM_WORKSPACE_BYTES, restore_reserved, volume_key
@@ -25,7 +27,7 @@ REQUIRED=frozenset(('read','send','upload'))
 # One send takes up to send_intent.MAX_FILES files, so one key can stage a whole send (ANYM-795).
 MAX_ACTIVE_PER_KEY=10
 MAX_ACTIVE_TOTAL=64
-LIMIT_HINT=('An upload frees its slot only when it expires (get_file_upload shows expires_at); '
+LIMIT_HINT=('A settled send can free a slot on the next prepare. Otherwise check get_file_upload for expires_at; '
     'an expired upload still being sent keeps its slot until the send ends.')
 
 
@@ -129,7 +131,48 @@ def _public(row,c):
         'changes_provider_state':False,'owner_approval_verified_by_server':False})
 
 
-def prepare(store,c,p,account,chat_id,filename,mime,bytes,sha256,request_id,*,child=False):
+def _held_by_intent(c, principal, upload_id):
+    named = Jsonb([{'upload_id': upload_id}])
+    return c.execute("""SELECT EXISTS(SELECT FROM send_previews WHERE principal=%s AND intent IS NULL
+        AND expires_at>clock_timestamp() AND arguments->'files' @> %s)
+        OR EXISTS(SELECT FROM send_intents WHERE principal=%s AND state<>'succeeded'
+        AND plan->'value'->'files' @> %s) AS held""", (principal, named, principal, named)).fetchone()['held']
+
+
+def _expire_settled(c, key_id):
+    """At a full cap, expire one confirmed file in that scope. Receipt and upload identity survive."""
+    from .outgoing import CHILD_KEY_PREFIX
+    candidates = c.execute("""SELECT u.id,u.principal FROM file_uploads u
+        WHERE u.state='ready' AND u.expires_at>clock_timestamp() AND NOT starts_with(u.request_id,%s)
+        AND (%s::uuid IS NULL OR u.key_id=%s) AND EXISTS(SELECT FROM messenger_commands m WHERE m.principal=u.principal AND m.key_id=u.key_id
+            AND m.created_at>=u.created_at AND m.operation='send_file' AND m.status='succeeded'
+            AND m.payload->'parameters'->>'upload_id'=u.id)
+        ORDER BY u.expires_at,u.id""", (CHILD_KEY_PREFIX, key_id, key_id)).fetchall()
+    for row in candidates:
+        upload_id = row['id']
+        # A multi-file preview may hold these fences in caller order. Skip busy sources and inspect holders
+        # in a fresh statement after acquiring the fence, so an enqueue/preview that just committed is visible.
+        if not c.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0)) AS locked',
+                         ('file-upload:' + upload_id,)).fetchone()['locked']:
+            continue
+        if _pinned(c, upload_id) or _held_by_intent(c, row['principal'], upload_id):
+            continue
+        c.execute('UPDATE file_uploads SET expires_at=clock_timestamp() WHERE id=%s', (upload_id,))
+        return True
+    return False
+
+
+def prepare(store,token,account,chat_id,filename,mime,bytes,sha256,request_id,*,child=False):
+    while True:
+        with store.authorized(token,'prepare_file_upload') as (c,p):
+            row = _prepare(store,c,p,account,chat_id,filename,mime,bytes,sha256,request_id,child=child)
+        if row is not None:
+            return row
+        # Commit the shortened expiry before unlinking any bytes. Recheck admission under its lock:
+        # a competing prepare can take that slot, and disk admission can still refuse this request.
+
+
+def _prepare(store,c,p,account,chat_id,filename,mime,bytes,sha256,request_id,*,child):
     from .outgoing import CHILD_KEY_PREFIX
     _target(c,p,account,chat_id)
     if isinstance(mime,str):mime=mime.lower()
@@ -157,7 +200,10 @@ def prepare(store,c,p,account,chat_id,filename,mime,bytes,sha256,request_id,*,ch
         ceil(extract(epoch FROM min(expires_at) FILTER(WHERE key_id=%s AND expires_at>clock_timestamp())-clock_timestamp())) AS own_resets
         FROM file_uploads WHERE state<>'expired'""",
         (p['key_id'],STREAM_WORKSPACE_BYTES,volume,p['key_id'])).fetchone()
-    if active['total']>=MAX_ACTIVE_TOTAL or active['own']>=MAX_ACTIVE_PER_KEY:raise _limit_error(active)
+    if active['total']>=MAX_ACTIVE_TOTAL or active['own']>=MAX_ACTIVE_PER_KEY:
+        if _expire_settled(c, p['key_id'] if active['own']>=MAX_ACTIVE_PER_KEY else None):
+            return None
+        raise _limit_error(active)
     media=c.execute('SELECT coalesce(sum(reserved_bytes),0) AS bytes FROM media_reservations WHERE volume_key=%s AND expires_at>clock_timestamp()',
         (volume,)).fetchone()['bytes']+restore_reserved(c)
     if shutil.disk_usage(root).free-media-active['reserved']-2*bytes-STREAM_WORKSPACE_BYTES<RESERVE_BYTES:

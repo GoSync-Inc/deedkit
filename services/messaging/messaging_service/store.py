@@ -634,8 +634,7 @@ class Store:
 
     def prepare_file_upload(self,token,account,chat_id,filename,mime,bytes,sha256,request_id):
         from .uploads import prepare
-        with self.authorized(token,'prepare_file_upload') as (c,p):
-            return prepare(self,c,p,account,chat_id,filename,mime,bytes,sha256,request_id)
+        return prepare(self,token,account,chat_id,filename,mime,bytes,sha256,request_id)
 
     def upload_file_chunk(self,token,upload_id,offset,data_base64):
         from .uploads import chunk
