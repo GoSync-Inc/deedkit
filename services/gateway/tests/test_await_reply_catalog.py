@@ -13,7 +13,8 @@ ARGS = {'messages_send_message': {'account': 'tg-synthetic', 'chat_id': 'chat_sy
 def test_the_catalog_passes_await_reply_unchanged_and_never_inserts_it(name):
     schema = CATALOG[name]['inputSchema']['properties']['await_reply']
     assert 'default' not in schema and 'silence timer' in schema['description']
-    asked = {'within': '6h'}
+    assert 'endpoint_id' in schema['description']
+    asked = {'within': '6h', 'endpoint_id': 'acbb51d9-6e5b-49c0-a68b-088682844881'}
     assert arguments(CATALOG[name], {**ARGS[name], 'await_reply': asked})['await_reply'] == asked
     # An omitted await_reply stays omitted: a messaging backend without the argument keeps taking every send.
     assert 'await_reply' not in arguments(CATALOG[name], ARGS[name])

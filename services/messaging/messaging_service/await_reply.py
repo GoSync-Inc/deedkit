@@ -1,17 +1,18 @@
 """ANYM-986: a send that asks to be woken when no reply comes (`await_reply`).
 
-The argument is `{"within": "<n>m|h|d"}`, 60 seconds to 14 days. It is stored with the outgoing row as
+The argument takes a duration of 60 seconds to 14 days and an optional endpoint_id. The duration is stored as
 `{"within_s": n}` and is part of the preview digest (its own bound field, never `render_policy`, so the wire payload and
 the artifact stay as they are). The collector alone sets `sent`, and no worker role may create a subscription, so the
 API process runs `process` (an app lifespan job): it reads a row whose message is `sent`, rebuilds the sender's
-principal from the stored key, and creates one `reply_to_send` subscription with the silence timer and the key's single
+principal from the stored key, and creates one `reply_to_send` subscription with the silence timer and the selected or sole
 enabled delivery endpoint, through `create_subscription`. The row is the queue: `await_state` pending, then created
 (with the subscription ID) or refused (with a fixed reason code), once, because the marker update and the subscription
-share one transaction and the update is conditional on `pending`. A failure here never touches the send.
+share one transaction and the update is conditional on a pending state. A failure here never touches the send.
 """
 import logging
 import re
 from collections import Counter
+from uuid import UUID
 
 log = logging.getLogger(__name__)
 
@@ -19,10 +20,10 @@ MIN_S, MAX_S = 60, 14 * 86400
 PERIOD_S = 15  # the job's pass; a silence timer is 60 seconds at the least
 UNITS = {'m': 60, 'h': 3600, 'd': 86400}
 WITHIN = re.compile(r'([1-9][0-9]{0,5})([mhd])')
-EXPECTED = 'an object {"within": "<n>m", "<n>h" or "<n>d"}, 60 seconds to 14 days'
-DESCRIPTION = ('chat_id sends: {"within": "6h"} (60 seconds to 14 days). Once the message is sent, the server creates a '
-               'reply_to_send subscription with a silence timer on your one enabled delivery endpoint, so you stop '
-               'polling. Preview and send must match: the digest binds it. The send result shows await_reply.state.')
+EXPECTED = 'an object with within ("<n>m", "<n>h" or "<n>d", 60 seconds to 14 days) and optional endpoint_id'
+DESCRIPTION = ('chat_id sends: {"within": "6h"} (60 seconds to 14 days). Add endpoint_id to choose one of this key\'s '
+               'enabled delivery endpoints, or omit it to use the sole enabled endpoint. After the send, a reply_to_send '
+               'subscription starts a silence timer. Preview and send must match. See await_reply.state.')
 REFUSED = {'forbidden': 'permission_changed', 'subscription_limit': 'subscription_limit'}
 TERMINAL = ('failed', 'expired', 'cancelled')
 NEEDS = ('read', 'subscription-write', 'delivery-write')
@@ -30,16 +31,38 @@ FAILURES = Counter()  # job passes that raised, by fixed code (as subscriptions.
 
 
 def normalized(value):
-    """None when the argument is absent, else `{'within_s': n}`; anything else is invalid_parameters naming the field."""
+    """None when the argument is absent, otherwise return the duration and optional canonical endpoint ID."""
     from .field_errors import refusal
     if value is None:
         return None
-    given = isinstance(value, dict) and set(value) == {'within'} and isinstance(value['within'], str)
+    given = isinstance(value, dict) and not value.keys() - {'within', 'endpoint_id'} and isinstance(value.get('within'), str)
     found = WITHIN.fullmatch(value['within']) if given else None
     seconds = int(found[1]) * UNITS[found[2]] if found else 0
     if not MIN_S <= seconds <= MAX_S:
         raise refusal('invalid_parameters', [('await_reply/within' if given else 'await_reply', 'format', EXPECTED)])
-    return {'within_s': seconds}
+    result = {'within_s': seconds}
+    if 'endpoint_id' in value:
+        try:
+            result['endpoint_id'] = str(UUID(value['endpoint_id']))
+        except (ValueError, TypeError, AttributeError):
+            raise refusal('invalid_parameters', [('await_reply/endpoint_id', 'format', 'a delivery endpoint UUID')]) from None
+    return result
+
+
+def stored_intent(row):
+    duration = row.get('await_reply')
+    if row.get('reply_endpoint_id') is None:
+        return duration
+    return {**duration, 'endpoint_id': str(row['reply_endpoint_id'])}
+
+
+def storage_fields(intent):
+    from psycopg.types.json import Jsonb
+    if intent is None:
+        return None, None, None
+    endpoint = intent.get('endpoint_id')
+    # Older workers only claim 'pending'. An explicit choice must wait through a rollback.
+    return Jsonb({'within_s': intent['within_s']}), 'pending_endpoint' if endpoint else 'pending', endpoint
 
 
 def unsupported():
@@ -58,6 +81,8 @@ def result_fields(row):
     if not isinstance(row.get('await_reply'), dict):
         return {}
     state = row.get('await_state') or 'pending'
+    if state == 'pending_endpoint':
+        state = 'pending'
     return {'await_reply': {'state': state, **({'subscription_id': row['await_subscription_id']}
             if row.get('await_subscription_id') else {}), **({'reason': row['await_reason']} if row.get('await_reason') else {})}}
 
@@ -87,8 +112,9 @@ def _subscribe(store, c, row):
     p, reason = _principal(c, row)
     if p is None:
         return None, reason
-    endpoints = c.execute("SELECT id FROM delivery_endpoints WHERE principal=%s AND key_id=%s AND state='enabled' ORDER BY id",
-        (p['id'], p['key_id'])).fetchall()
+    selected = row['reply_endpoint_id']
+    endpoints = c.execute("""SELECT id FROM delivery_endpoints WHERE principal=%s AND key_id=%s
+        AND state='enabled' AND (%s::uuid IS NULL OR id=%s)""", (p['id'], p['key_id'], selected, selected)).fetchall()
     if len(endpoints) != 1:
         return None, 'no_delivery_endpoint' if not endpoints else 'ambiguous_delivery_endpoint'
     try:
@@ -103,13 +129,13 @@ def _subscribe(store, c, row):
 
 def settle(store, c, send_id):
     """One pending row, inside the caller's transaction; the marker and the subscription commit together."""
-    row = c.execute("SELECT * FROM outgoing_messages WHERE id=%s AND await_state='pending' FOR UPDATE SKIP LOCKED",
-        (send_id,)).fetchone()
+    row = c.execute("""SELECT * FROM outgoing_messages WHERE id=%s AND await_state IN ('pending','pending_endpoint')
+        FOR UPDATE SKIP LOCKED""", (send_id,)).fetchone()
     if row is None or row['status'] not in ('sent', *TERMINAL):
         return None  # settled by another process, or not sent yet (queued, dispatching, scheduled, unknown)
     made, reason = (None, 'send_not_sent') if row['status'] in TERMINAL else _subscribe(store, c, row)
     c.execute("UPDATE outgoing_messages SET await_state=%s,await_subscription_id=%s,await_reason=%s "
-              "WHERE id=%s AND await_state='pending'", ('refused' if reason else 'created', made, reason, send_id))
+              "WHERE id=%s AND await_state=%s", ('refused' if reason else 'created', made, reason, send_id, row['await_state']))
     return 'refused' if reason else 'created'
 
 
@@ -118,7 +144,8 @@ def process(store, limit=25):
     done = Counter()
     try:
         with store.pool.connection() as c:
-            ids = [r['id'] for r in c.execute("""SELECT id FROM outgoing_messages WHERE await_state='pending'
+            ids = [r['id'] for r in c.execute("""SELECT id FROM outgoing_messages
+                WHERE (await_state='pending' OR await_state='pending_endpoint')
                 AND status IN ('sent','failed','expired','cancelled') ORDER BY created_at LIMIT %s""", (limit,)).fetchall()]
     except Exception:
         FAILURES['await_reply_scan'] += 1

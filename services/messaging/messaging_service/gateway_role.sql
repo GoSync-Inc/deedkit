@@ -177,3 +177,6 @@ DO $$ BEGIN
             USING (component IN ('matcher','dispatcher'));
     END IF;
 END $$;
+
+-- ANYM-986: persist the caller-selected endpoint alongside the confirmed send.
+GRANT INSERT(reply_endpoint_id) ON outgoing_messages TO messaging_gateway;

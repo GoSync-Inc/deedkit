@@ -681,7 +681,7 @@ def enqueue(c,p,account,chat_id,text,request_id,reply_to='',format='plain',
                 existing['provider_chat']==chat['provider_chat'] and existing['reply_provider_id']==reply_id and
                 existing.get('source_text')==text and existing.get('source_format')==format and
                 existing.get('render_policy')==render_policy(link_preview,allow_lossy,silent,mentions,scheduled) and
-                existing.get('await_reply')==await_reply and (existing.get('preview_digest') or '')==preview_digest)
+                awaiting.stored_intent(existing)==await_reply and (existing.get('preview_digest') or '')==preview_digest)
         if not matches:raise APIError('idempotency_conflict',409)
         return result(existing,c,p)
     if guard_refusal is not None:raise guard_refusal
@@ -704,10 +704,10 @@ def enqueue(c,p,account,chat_id,text,request_id,reply_to='',format='plain',
     admit(c,account,chat)
     row=c.execute('''INSERT INTO outgoing_messages(principal,key_id,scope_version,key_permission_version,request_id,request_hash,
         account,chat,provider_chat,body,reply_provider_id,source_text,source_format,render_artifact,render_policy,
-        preview_digest,await_reply,await_state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+        preview_digest,await_reply,await_state,reply_endpoint_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
         (p['id'],p['key_id'],p['scope_version'],p['key_permission_version'],request_id,request_hash,account,chat_id,chat['provider_chat'],
          artifact['provider_text'],reply_id,text,format,Jsonb(artifact),Jsonb(draft['render_policy']),preview_digest or None,
-         Jsonb(await_reply) if await_reply else None,'pending' if await_reply else None)).fetchone()
+         *awaiting.storage_fields(await_reply))).fetchone()
     targets(p,[chat_id,row['id']])
     return result(row,c,p)
 
