@@ -43,9 +43,9 @@ export interface MessageContent {
   link_preview?: boolean;
   allow_lossy?: boolean;
   /** ANYM-986, archive-chat sends: `{within: '6h'}` (`<n>m`, `<n>h` or `<n>d`, 60 seconds to 14 days). Once the message is sent the
-   * server creates a `reply_to_send` subscription with a silence timer on your enabled delivery endpoint. The preview shows
+   * server creates a `reply_to_send` subscription with a silence timer on the chosen or sole enabled endpoint of your key. The preview shows
    * it and its digest binds it: send the same value. */
-  await_reply?: {within: string};
+  await_reply?: {within: string; endpoint_id?: string};
 }
 /** Exactly one recipient: an archive chat_id, a phone number on a native WhatsApp account (ANYM-532), or a
  * Telegram username or shared contact message ID (ANYM-643, ANYM-1004). */
@@ -158,7 +158,7 @@ export interface SubscriptionSelection {
   sender_ids?: string[] | null;
   /** Defaults to message.created; file readiness is independent of message arrival. */
   kinds?: SubscriptionEventKind[] | null;
-  direction?: '' | 'incoming' | 'outgoing';
+  direction?: '' | 'incoming' | 'outgoing' | 'both';
   /** Defaults to live; historical origins require explicit selection. */
   origins?: SubscriptionOrigin[] | null;
   /** Correlation only, not authority to schedule another task. */
@@ -167,6 +167,8 @@ export interface SubscriptionSelection {
   expires_at?: string | null;
   /** Native immutable evidence only; alternatives are ORed. */
   text_any?: string[] | null;
+  text_predicate?: {words?: string[]; substrings?: string[]; regex?: string;
+    exclude_prefixes?: string[]; exclude_own_sends?: boolean} | null;
   wake_rules?: SubscriptionWakeRule[] | null;
   /** This credential's confirmed sent reference; required by reply_to_confirmed_send. */
   reply_to_send?: string | null;

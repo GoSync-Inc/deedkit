@@ -121,3 +121,13 @@ test('uncertain subscription creation does not retry',async()=>{
     error=>error instanceof AnyMsgError && error.code==='transport_error' && !String(error).includes('private'));
   assert.equal(calls,1);
 });
+
+// spec: ANYM-1006
+test('text predicate and both directions reach subscription creation',async()=>{
+  const args={chat_ids:['chat_synthetic'],direction:'both',text_predicate:{words:['счёт'],exclude_own_sends:true}};
+  const client=new AnyMsgClient({...options,fetch:async(_,request)=>{
+    assert.deepEqual(JSON.parse(request.body),args);
+    return Response.json({subscription_id:'fixture'});
+  }});
+  assert.equal((await client.createSubscription(args)).subscription_id,'fixture');
+});

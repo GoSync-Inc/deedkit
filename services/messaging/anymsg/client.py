@@ -37,7 +37,7 @@ SAFE_ERROR_CODES = frozenset({
     'not_admin','missing_admin_right','moderation_unsupported','ban_unsupported','unsupported_chat_type','target_protected',
     'media_unsuitable','caption_too_long','stories_limit_reached','story_flood_wait','premium_required','media_rejected',
     'reply_target_changed','invalid_subscription','subscription_limit','subscription_conflict','subscription_closed',
-    'subscription_access_changed','invalid_subscription_state',
+    'subscription_access_changed','invalid_subscription_state','transcript_predicate_unavailable','send_provenance_unavailable',
     'invalid_upload','invalid_upload_chunk','upload_limit','upload_capacity',
     'upload_expired','upload_offset_conflict','upload_hash_mismatch',
     'media_request_limit',
@@ -141,7 +141,7 @@ _MESSENGER_FIELDS = {
 _OMITTED = object()
 _SUBSCRIPTION_FIELDS = {
     'create_subscription': (set(), {'chat_ids','sources','sender_ids','kinds','direction','origins','label','expires_at',
-        'wake_rules','reply_to_send','delivery','module_sources'}),
+        'wake_rules','reply_to_send','delivery','module_sources','text_any','text_predicate'}),
     'list_subscriptions': (set(), {'limit'}),
     'get_subscription': ({'subscription_id'}, {'subscription_id'}),
     'update_subscription': ({'subscription_id','version','action'},
@@ -298,7 +298,7 @@ def _subscription_parameters(operation, parameters):
         elif name in ('action','direction','resume_policy'):
             valid=isinstance(value,str) and value in {
                 'action':('pause','resume','close','set_exclusions') if operation=='update_subscription'
-                    else ('rotate_secret','set_headers','pause','resume'), 'direction':('','incoming','outgoing'),
+                    else ('rotate_secret','set_headers','pause','resume'), 'direction':('','incoming','outgoing','both'),
                 'resume_policy':('catch_up','skip')}[name]
         elif name=='expires_at':
             if value is None:continue
@@ -711,7 +711,7 @@ class Client:
 
     def create_subscription(self, *, chat_ids=None, sources=None, sender_ids=None, kinds=None,
                             direction='incoming', origins=None, label='', expires_at=None,
-                            wake_rules=None, reply_to_send=None, delivery=None, module_sources=None, text_any=None):
+                            wake_rules=None, reply_to_send=None, delivery=None, module_sources=None, text_any=None, text_predicate=None):
         """Persist archived sources from the committed boundary; no push or provider action.
 
         Exactly one of chat_ids (explicit) or sources={'all_visible_chats': True, 'account_ids'?,
@@ -728,6 +728,7 @@ class Client:
             origins=origins,label=label,expires_at=expires_at)
         if chat_ids is not None or sources is None:parameters['chat_ids']=chat_ids
         if sources is not None:parameters['sources']=sources
+        if text_predicate is not None:parameters['text_predicate']=text_predicate
         if text_any is not None:parameters['text_any']=text_any
         if wake_rules is not None:parameters['wake_rules']=wake_rules
         if reply_to_send is not None:parameters['reply_to_send']=reply_to_send

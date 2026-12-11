@@ -61,8 +61,8 @@ REVOKE ALL ON FUNCTION public.module_hints_ready(),public.publish_module_event(t
 -- Schema 60 (ANYM-522): a dynamic definition's per-batch scope snapshot (chat IDs and types, no titles) and
 -- the reply_to_own_send lookup: the key's confirmed sends and, for the WhatsApp stanza projection, the exact
 -- outgoing archive row and the account's platform. IDs and status only, never message text.
-GRANT SELECT(id,account,chat_type) ON chats TO messaging_subscriptions;
-GRANT SELECT(principal,key_id,status,account,chat,provider_chat,provider_message_id)
+GRANT SELECT(id,account,chat_type,provider_chat) ON chats TO messaging_subscriptions;
+GRANT SELECT(principal,key_id,status,account,chat,provider_chat,provider_message_id,archive_reference)
     ON outgoing_messages TO messaging_subscriptions;
 GRANT SELECT(account,chat,provider_id,sender,direction,deleted) ON messages TO messaging_subscriptions;
 GRANT SELECT(id,platform) ON accounts TO messaging_subscriptions;
@@ -78,3 +78,7 @@ GRANT SELECT ON module_links,subscription_module_links TO messaging_subscription
 
 -- ANYM-997/schema97: combined shared budgets only; no Android identity, payload or binding access.
 GRANT SELECT(principal,key_id,state,created_at,admitted_at) ON android_wake_intents TO messaging_subscriptions;
+
+-- Schema 99: read the retained result only for an active subscription's scoped transcript event.
+REVOKE ALL ON FUNCTION public.subscription_transcript_candidate(uuid,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.subscription_transcript_candidate(uuid,bigint) TO messaging_subscriptions;

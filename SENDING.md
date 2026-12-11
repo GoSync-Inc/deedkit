@@ -520,23 +520,27 @@ account) answer "what is scheduled?" and "cancel the 8 o'clock greeting":
   (`scheduled_cancelled` with its `cancel_reason`, or `sent`). A delete without Telegram's confirmation, or a
   timeout, is `unknown` and is never retried: read `list_scheduled` on the chat before asking the owner again.
 
-### Waking on silence (`await_reply`, ANYM-986, schema 92)
+### Waking on silence (`await_reply`, ANYM-986)
 
-`preview_message` and `send_message` (chat_id sends) take an optional `await_reply: {"within": "<n>m|<n>h|<n>d"}`, 60
-seconds to 14 days. After the message is `sent`, the server creates one `reply_to_send` subscription for that message
-with `expect_reply_within_s` set to the time and your key's one enabled delivery endpoint, so you stop polling: the
-endpoint is woken when a reply arrives, or when none did by then (the silence hint, SUBSCRIPTIONS.md). `wake` is not a
-parameter: waking is what the endpoint does. The preview shows `await_reply` and its digest binds it, so send the same
-value (else `preview_mismatch`; a retry of one `request_id` with another value is `idempotency_conflict`); a wrong
-`within` is `invalid_parameters` with a field entry, and a menu answer takes none. The wire payload and the send are
-unchanged.
+For a `chat_id` send, pass `await_reply` to both `preview_message` and `send_message`. Use
+`{"within": "6h"}` to wake your key's sole enabled delivery endpoint. To choose one explicitly (schema 98), pass
+`{"within": "6h", "endpoint_id": "<UUID from list_delivery_endpoints>"}`. The duration accepts whole minutes,
+hours or days from 60 seconds to 14 days. The preview shows the duration and any selected endpoint. Its digest binds
+both. Changing the selection on send yields `preview_mismatch`. Reusing a request ID with a changed selection yields
+`idempotency_conflict`. An invalid duration or endpoint UUID returns `invalid_parameters` with a field entry.
+Menu answers do not take `await_reply`.
 
-The send result and `get_send_status` carry `await_reply: {state, subscription_id?, reason?}`. `pending` lasts until
-the server's job has run after `sent` (seconds); `created` names the subscription; `refused` names a fixed reason:
-`no_delivery_endpoint`, `ambiguous_delivery_endpoint` (two enabled endpoints), `subscription_limit`,
-`permission_changed` (the key lost `read`, `subscription-write` or `delivery-write`, or its grants changed),
-`key_inactive`, `send_not_sent` (failed, expired or cancelled) or `subscription_refused`. A refusal never changes the
-send. A send that ends `unknown` stays `pending` and is never replayed.
+Once the message is sent, the server registers one `reply_to_send` subscription whose silence timer uses the requested
+duration. The endpoint receives a wake on a reply or when the timer expires (see SUBSCRIPTIONS.md). Ownership and enabled
+state are checked at registration. If the selected endpoint is unavailable to the sending key, registration is refused
+without substituting another endpoint. With the selector omitted, zero enabled endpoints yields `no_delivery_endpoint`
+and several yield `ambiguous_delivery_endpoint`.
+
+The send result and `get_send_status` report `await_reply: {state, subscription_id?, reason?}`. The state starts
+as `pending`. Successful registration returns `created` and the subscription ID. A refusal returns `refused`
+and a reason (`no_delivery_endpoint`, `ambiguous_delivery_endpoint`, `subscription_limit`, `permission_changed`,
+`key_inactive`, `send_not_sent` or `subscription_refused`). Registration leaves the send outcome intact.
+An `unknown` send stays pending for registration and is never replayed.
 
 ### Mentioning group members (`mentions`, ANYM-928)
 

@@ -7,6 +7,8 @@ from pathlib import Path
 import signal
 import stat
 import subprocess
+import time
+from threading import Lock
 import uuid
 
 from pydantic import Field, ValidationError, model_validator
@@ -84,8 +86,53 @@ def run_cli(target, args, text=None):
     return value
 
 
+LOG_PAGE = 64
+PUBLIC_UPDATE_THRESHOLD_S = 600
+
+
+def public_message(event):
+    item = (event.get('data') or {}).get('item') or {}
+    if (event.get('type') == 'item/completed' and item.get('type') == 'agentMessage'
+            and (event.get('scope') or {}).get('kind') == 'turn'
+            and isinstance(item.get('text'), str) and item['text'].strip()):
+        return item
+
+
+class Progress:
+    """One service-local cursor. Only sequence and time survive the status read."""
+    def __init__(self):
+        self.lock = Lock()
+        self.target = self.after = self.anchor_ms = None
+
+    def observe(self, target, after, rows):
+        with self.lock:
+            if target != self.target or after > self.after:
+                # An enrolled relay may already be far into a long conversation.
+                self.target, self.after, self.anchor_ms = target, after, None
+            for row in rows:
+                if row['seq'] <= self.after:
+                    continue
+                started = row.get('type') == 'turn/started' and (row.get('scope') or {}).get('kind') == 'turn'
+                if self.anchor_ms is None or started or public_message(row):
+                    self.anchor_ms = row.get('createdAt')
+                self.after = row['seq']
+            if len(rows) == LOG_PAGE:
+                return None  # A later update may be waiting on the next page.
+            if self.anchor_ms is None:
+                self.anchor_ms = time.time_ns() // 1_000_000  # first observed silence after cutover
+            return self.anchor_ms
+
+    def read(self, conversation):
+        target = conversation.target
+        with self.lock:
+            after = self.after if self.target == target else target.relay_after_seq or 0
+        rows = conversation.log_page(after)
+        return self.observe(target, after, rows)
+
+
 class Conversation:
-    def __init__(self, target, journal, authorize=lambda: None, run=None):
+    def __init__(self, target, journal, authorize=lambda: None, run=None, progress=None):
+        self.progress = progress if progress is not None else Progress()
         self.target, self.authorize = target, authorize
         self.journal = Path(journal).absolute()
         if self.journal.resolve() != self.journal:
@@ -117,10 +164,39 @@ class Conversation:
             raise Refused('conversation_binding_changed')
         return thread
 
+    def log_page(self, after):
+        rows = self._run(['thread', 'log', self.target.thread_id, '--after-seq', str(after),
+                          '--limit', str(LOG_PAGE), '--json'])
+        self.authorize()
+        if not isinstance(rows, list) or len(rows) > LOG_PAGE:
+            raise Refused('bb_log_invalid')
+        for row in rows:
+            if (not isinstance(row, dict) or row.get('threadId') != self.target.thread_id
+                    or type(row.get('seq')) is not int or row['seq'] <= after):
+                raise Refused('bb_log_invalid')
+            after = row['seq']
+        return rows
+
     def status(self):
         thread = self._metadata()
+        age = None
+        if thread.get('status') == 'active' and type(thread.get('updatedAt')) is int:
+            try:
+                anchor = self.progress.read(self)
+            except Refused as exc:
+                if exc.code not in ('bb_transport_unconfirmed', 'bb_command_unconfirmed'):
+                    raise
+                anchor = None
+            # A turn can finish (and another start) while reading the log.
+            thread = self._metadata()
+            updated = thread.get('updatedAt')
+            if thread.get('status') == 'active' and type(anchor) is int and type(updated) is int:
+                now = time.time_ns() // 1_000_000
+                if 0 < anchor <= now and 0 < updated <= now:
+                    age = (now - max(anchor, updated)) // 1000
         return {'task_id': self.target.thread_id, 'scope': 'conversation', 'status': thread.get('status'),
-                'queued_messages': thread.get('queuedMessageCount')}
+                'queued_messages': thread.get('queuedMessageCount'), 'public_update_age_s': age,
+                'public_update_overdue': None if age is None else age >= PUBLIC_UPDATE_THRESHOLD_S}
 
     def result(self):
         status = self.status()
@@ -266,6 +342,6 @@ async def handle(configuration, authorization, store, values):
             raise Refused('conversation_binding_changed')
 
     namespace = hashlib.sha256((principal.id + '\0' + target.device_id).encode()).hexdigest()
-    conversation = Conversation(target, store.directory / 'bb-conversation' / namespace, authorize)
+    conversation = Conversation(target, store.directory / 'bb-conversation' / namespace, authorize, progress=store.bb_progress)
     arguments = {key: value for key, value in values.items() if key != 'device_id' and value is not None}
     return await asyncio.to_thread(conversation.call, arguments)

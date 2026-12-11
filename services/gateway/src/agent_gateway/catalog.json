@@ -173,7 +173,7 @@
               "type": "null"
             }
           ],
-          "description": "chat_id sends: {\"within\": \"6h\"} (60 seconds to 14 days). Once the message is sent, the server creates a reply_to_send subscription with a silence timer on your one enabled delivery endpoint, so you stop polling. Preview and send must match: the digest binds it. The send result shows await_reply.state.",
+          "description": "chat_id sends: {\"within\": \"6h\"} (60 seconds to 14 days). Add endpoint_id to choose one of this key's enabled delivery endpoints, or omit it to use the sole enabled endpoint. After the send, a reply_to_send subscription starts a silence timer. Preview and send must match. See await_reply.state.",
           "title": "Await Reply"
         },
         "contact_message_id": {
@@ -2913,7 +2913,7 @@
               "type": "null"
             }
           ],
-          "description": "chat_id sends: {\"within\": \"6h\"} (60 seconds to 14 days). Once the message is sent, the server creates a reply_to_send subscription with a silence timer on your one enabled delivery endpoint, so you stop polling. Preview and send must match: the digest binds it. The send result shows await_reply.state.",
+          "description": "chat_id sends: {\"within\": \"6h\"} (60 seconds to 14 days). Add endpoint_id to choose one of this key's enabled delivery endpoints, or omit it to use the sole enabled endpoint. After the send, a reply_to_send subscription starts a silence timer. Preview and send must match. See await_reply.state.",
           "title": "Await Reply"
         },
         "contact_message_id": {
@@ -4959,7 +4959,8 @@
           "enum": [
             "",
             "incoming",
-            "outgoing"
+            "outgoing",
+            "both"
           ],
           "title": "Direction",
           "type": "string"
@@ -5115,6 +5116,17 @@
           "default": null,
           "description": "Match any literal substring ignoring case before fetch or webhook delivery. Use direction='outgoing' for sent messages. Supports message.created and message.edited.",
           "title": "Text Any"
+        },
+        "text_predicate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubscriptionTextPredicate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Any whole word, literal substring/phrase (case-insensitive), or Rust regex (128 chars, bodies up to 65536). Veto prefixes or confirmed sends of this key. Match message.created/edited bodies or the verified file.transcript.ready text. Use instead of text_any."
         }
       },
       "type": "object",
@@ -5395,6 +5407,56 @@
             "all_visible_chats"
           ],
           "title": "SubscriptionSources",
+          "type": "object"
+        },
+        "SubscriptionTextPredicate": {
+          "additionalProperties": false,
+          "properties": {
+            "exclude_own_sends": {
+              "title": "Exclude Own Sends",
+              "type": "boolean"
+            },
+            "exclude_prefixes": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "title": "Exclude Prefixes",
+              "type": "array"
+            },
+            "regex": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Regex",
+              "type": "string"
+            },
+            "substrings": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "title": "Substrings",
+              "type": "array"
+            },
+            "words": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "title": "Words",
+              "type": "array"
+            }
+          },
+          "title": "SubscriptionTextPredicate",
           "type": "object"
         }
       }

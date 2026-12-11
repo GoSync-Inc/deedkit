@@ -94,6 +94,17 @@ class Listener:
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
     from deedkit_android import order_usb_host
+    from deedkit_android.order_events_source import UsbOrderSource
+    replay_consumed = threading.Event()
+    consume = UsbOrderSource.consume
+
+    def record_replay(source, frame):
+        outcome = consume(source, frame)
+        if frame.get('type') == 'observation' and outcome == 'duplicate':
+            replay_consumed.set()
+        return outcome
+
+    monkeypatch.setattr(UsbOrderSource, 'consume', record_replay)
     config, record = host(tmp_path, monkeypatch, delay=120)
     body = json.loads(config.read_text())
     serial = body['devices']['home'] = 'serial-' + tmp_path.name
@@ -132,7 +143,7 @@ def rig(tmp_path, monkeypatch):
         return 0, str(phone.listener.port).encode(), b''
     monkeypatch.setattr(order_usb_host, 'run_process', command)
     yield SimpleNamespace(config=config, record=record, phone=phone, calls=calls, table=table, hang=hang, gate=gate,
-                          serial=serial, database=tmp_path / 'state' / 'state.sqlite3')
+                          replay_consumed=replay_consumed, serial=serial, database=tmp_path / 'state' / 'state.sqlite3')
     if phone.listener is not None:
         phone.unplug()
 
@@ -207,6 +218,8 @@ def first_life(rig, point):
     rig.hang[0] = {'intent': 'acquire', 'owned': 'verify', 'cleanup': 'remove'}.get(point)
     with Service(rig.config) as service:
         token = service.lease()
+        if point == 'watch':
+            journal, rig.phone.journal = rig.phone.journal, []  # withhold observations before admitting the order
         request = service.start(token, goal='native-control')['request_id']
         if point == 'cleanup':
             service.finished(request)
@@ -219,7 +232,6 @@ def first_life(rig, point):
             release.join(10)
             token = None
         elif point == 'watch':
-            journal, rig.phone.journal = rig.phone.journal, []  # no notification yet: the order stays active
             service.finished(request)
             try:
                 until(lambda: rig.phone.packages)
@@ -257,10 +269,11 @@ def test_restart_reconciles_a_positively_closed_forward_then_a_normal_request_co
     if point == 'owned':
         assert snapshot['row']['collection'] == 'not_started' and snapshot['table']
     assert bool(rig.table) == leftover
-    start = len(rig.calls)
+    start, watched = len(rig.calls), len(rig.phone.watches)
+    rig.replay_consumed.clear()
     with Service(rig.config) as service:
+        original_wake, = observation_wakes(service)
         second_request(service, token)
-        until(lambda: observation_wakes(service))
         old, new = until(lambda: (lambda r: r if len(r) == 2 and r[1]['state'] == 'owned' else None)(forwards(service)))
         assert old['id'] == snapshot['row']['id'] and old['state'] == 'closed' and old['recovery'] == outcome
         assert old['request_id'] == snapshot['row']['request_id'] and old['port'] == snapshot['row']['port']
@@ -268,8 +281,10 @@ def test_restart_reconciles_a_positively_closed_forward_then_a_normal_request_co
         assert count(rig, '--no-rebind', start) == 1
         removed = [c[-1] for c in before_acquisition(rig, start) if '--remove' in c]
         assert removed == (['tcp:' + str(snapshot['row']['port'])] if leftover else [])
-        assert rig.phone.packages == ['app.food'] and rig.phone.watches[-1]['packages'] == ['app.food']
-        assert len(observation_wakes(service)) == 1  # the phone's replay stays one wake
+        assert rig.replay_consumed.wait(5), 'the restarted source did not consume the replay'
+        assert rig.phone.packages == ['app.food']
+        assert [w['packages'] for w in rig.phone.watches[watched:]] == [['app.food']]
+        assert [w['wake_id'] for w in observation_wakes(service)] == [original_wake['wake_id']]
 
 
 # spec: ANYM-997

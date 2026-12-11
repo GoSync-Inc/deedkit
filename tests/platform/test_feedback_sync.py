@@ -823,6 +823,7 @@ def test_the_mapping_file_holds_the_four_reviewed_entries_and_all_validate():
         'ANYM-657': (560, '89763a956eac1d3cebff6b0f3afe054dd578d971'),
         'ANYM-737': (604, 'ce6c88c0dccec20d6f8ecbd33c3968bcd0c6692a'),
         'ANYM-713': (623, '9cb75eb91cc461764e5b3c3f224d8460c3483754'),
+        'ANYM-1004': (1096, '02e0b99b6914005f24df503dcea78c32811c1f01'),
     }
     assert all(entries[card]['added'] == '2026-11-05' for card in ('ANYM-579', 'ANYM-522', 'ANYM-657'))
     assert all(entries[card]['added'] == '2026-11-06' for card in ('ANYM-737', 'ANYM-713'))

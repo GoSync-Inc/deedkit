@@ -723,7 +723,7 @@ def test_upgrade_and_rollback_keep_feed_order_and_cursors(schema36_store, monkey
     store.migrate()
     store.migrate()
     with store.pool.connection() as c:
-        assert c.execute("SELECT value FROM probe_metadata WHERE name='schema_version'").fetchone()['value'] == '97'
+        assert c.execute("SELECT value FROM probe_metadata WHERE name='schema_version'").fetchone()['value'] == '99'
         assert c.execute('SELECT * FROM archive_migrations WHERE version<=36 ORDER BY version').fetchall() == migrations
     assert feed_state(store) == before
     try:
@@ -1138,7 +1138,15 @@ def test_activity_grants_add_only_the_new_table_to_each_role(seeded, template, b
         later = {('outgoing_messages', 'menu_choice', 'INSERT'), ('outgoing_messages', 'await_reply', 'INSERT'),
                  ('outgoing_messages', 'await_state', 'INSERT'), ('outgoing_messages', 'await_state', 'UPDATE'),
                  ('outgoing_messages', 'await_subscription_id', 'UPDATE'),
-                 ('outgoing_messages', 'await_reason', 'UPDATE')} if base == 'messaging_gateway' else set()
+                 ('outgoing_messages', 'await_reason', 'UPDATE'),
+                 ('outgoing_messages', 'reply_endpoint_id', 'INSERT')} if base == 'messaging_gateway' else set()
+        if base == 'messaging_subscriptions':
+            with store.pool.connection() as c:
+                oid = c.execute("""SELECT 'public.subscription_transcript_candidate(uuid,bigint)'::regprocedure::oid
+                    AS oid""").fetchone()['oid']
+            reader = ('subscription_transcript_candidate', f'subscription_transcript_candidate_{oid}', 'EXECUTE')
+            assert reader in after
+            later.add(reader)
         # Schema 73 (ANYM-848) adds the gateway's wake target tables; they are that block's, not this one's.
         # Schema 76 (ANYM-907) adds the gateway's read of the negotiation tables and schema 77 (ANYM-851) its structure
         # reads; schema 78 (ANYM-914) its read of session_claims; those blocks' too. Schema 90 (ANYM-564): the link

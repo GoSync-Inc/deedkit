@@ -10,6 +10,7 @@ import sqlite3
 import time
 import uuid
 
+from .bb_conversation import Progress
 from .config import Refused
 
 MAX_FILE = 256 * 1024 * 1024
@@ -31,6 +32,7 @@ def identifier(value):
 
 class Store:
     def __init__(self, directory):
+        self.bb_progress = Progress()
         self.directory = Path(directory)
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.directory.chmod(0o700)

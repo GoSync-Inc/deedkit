@@ -544,7 +544,7 @@ def _check_capacity(c, p):
 
 def create_subscription(store, c, p, chat_ids=None, *, sources=None, sender_ids=None, kinds=None,
         direction='incoming', origins=None, label='', expires_at=None, wake_rules=None, reply_to_send=None,
-        delivery=None, module_sources=None, feedback=None, text_any=None):
+        delivery=None, module_sources=None, feedback=None, text_any=None, text_predicate=None):
     from .store import APIError, date_bound
     from .feedback_events import attach, check_create, maintainer_requested, maintainer_selector, subscription_types
     # ANYM-989: `read`, or the maintainer permission for the maintainer source alone (feedback_events.check_create).
@@ -567,6 +567,7 @@ def create_subscription(store, c, p, chat_ids=None, *, sources=None, sender_ids=
             raise APIError('forbidden', 403)
         if not gate_on(c):
             raise APIError('delivery_disabled', 409)
+    direction = '' if direction == 'both' else direction
     dynamic_sources = None if sources is None else _sources(p, sources, sender_ids, reply_to_send)
     chats = [] if dynamic_sources or chat_ids is None else _ids(chat_ids, required=True)
     senders = _ids(sender_ids)
@@ -649,8 +650,7 @@ def create_subscription(store, c, p, chat_ids=None, *, sources=None, sender_ids=
         selector['reply_anchor'].update(confirmed_native_reference(c, anchor))
     if 'reply_to_confirmed_send' in selector.get('wake_rules', []) and 'reply_anchor' not in selector:
         raise APIError('invalid_subscription')
-    if text_any is not None:
-        subscription_text.configure(selector, text_any, mixed_sources=feedback is not None or module_sources is not None)
+    subscription_text.configure(c, selector, text_any, text_predicate, mixed_sources=feedback is not None or module_sources is not None)
     if marker:
         selector['feedback_maintainer'] = marker
     if len(json.dumps(selector, ensure_ascii=False).encode()) > 14000:
@@ -1119,8 +1119,8 @@ def _scan_batch(c, row, p, events, head, count, maximum, scope, stats):
     reason = None
     gap = row['gap'] if row['gap'] and row['gap'].get('intentional') else None
     text_matches = None
-    if 'text_any' in row['selector']:
-        text_matches = subscription_text.matching_ids(c, events, row['selector'],
+    if 'text_any' in row['selector'] or 'text_predicate' in row['selector']:
+        text_matches = subscription_text.matching_ids(c, events, row,
             scope[0] if visible is None else visible, scope[2])
     for event in events:
         if event['id'] != position + 1:
