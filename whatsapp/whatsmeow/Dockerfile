@@ -2,7 +2,7 @@
 # alone: no Python, no messaging_service, so ANYM-895's input digest keeps the holders (and their WhatsApp
 # connections) through every release that does not change this directory. GO_IMAGE equals services/messaging/Dockerfile's
 # pin (tests/test_whatsapp_holder_image.py).
-ARG GO_IMAGE=golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0
+ARG GO_IMAGE=golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
 FROM ${GO_IMAGE} AS build
 WORKDIR /src
 COPY go.mod go.sum ./
