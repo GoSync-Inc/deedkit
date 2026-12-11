@@ -320,7 +320,7 @@ def test_quota_is_bounded_and_expiry_reclaims_it(uploader):
     assert prepare(s,key,request_id='synthetic-quota-next')['status']=='uploading'
 
 
-LIMIT_HINT=('An upload frees its slot only when it expires (get_file_upload shows expires_at); '
+LIMIT_HINT=('A settled send can free a slot on the next prepare. Otherwise check get_file_upload for expires_at; '
     'an expired upload still being sent keeps its slot until the send ends.')
 
 
@@ -442,3 +442,117 @@ def test_http_large_envelopes_allowed_only_for_upload_chunk():
         rpc['method']='initialize'
         assert client.post('/mcp',headers=headers,json=rpc).status_code==413
     assert len(store.calls)==2
+
+
+# spec: ANYM-795
+@pytest.mark.parametrize('route', ['messages_send', 'send_file'])
+def test_eleventh_prepare_after_ten_confirmed_separate_file_sends(uploader, route):
+    s, key, state = uploader
+    observed = []
+
+    async def provider(job):
+        observed.append(job['file_upload_id'])
+        return {'outcome': 'confirmed', 'provider_message_id': str(len(observed))}
+
+    worker = CommandWorker(state, provider)
+    for index in range(10):
+        content = f'Synthetic photo {index}'.encode()
+        row = prepare(s, key, content, request_id=f'photo-upload-{index}')
+        chunk(s, key, row, content)
+        request_id = f'photo-send-{index}'
+        if route == 'messages_send':
+            args = {'to': row['chat_id'], 'files': [{'upload_id': row['upload_id']}], 'request_id': request_id}
+            assert asyncio.run(send_intent.send(s, key, args))['state'] == 'running'
+            assert asyncio.run(worker.once())
+            receipt = asyncio.run(send_intent.send(s, key, args))
+            assert receipt['state'] == 'succeeded'
+        else:
+            args = send_args(row)
+            draft = s.preview_messenger_operation(key, **args)
+            args.update(request_id=request_id, preview_digest=draft['preview_digest'])
+            queued = s.execute_messenger_operation(key, **args)
+            assert asyncio.run(worker.once())
+            receipt = s.get_messenger_operation(key, queued['operation_id'])
+            assert receipt['status'] == 'succeeded'
+        if index == 0:
+            first_args, first_receipt, first_id = args, receipt, row['upload_id']
+
+    eleventh = prepare(s, key, request_id='photo-upload-eleven')
+    assert chunk(s, key, eleventh, b'Synthetic file')['status'] == 'ready'
+    original = prepare(s, key, b'Synthetic photo 0', request_id='photo-upload-0')
+    assert (original['upload_id'], original['status']) == (first_id, 'expired')
+    assert not (s.files / '.uploads' / first_id).exists()
+    with s.pool.connection() as c:
+        assert c.execute("SELECT count(*) AS n FROM file_uploads WHERE state<>'expired'").fetchone()['n'] == 10
+    replay = (asyncio.run(send_intent.send(s, key, first_args)) if route == 'messages_send'
+              else s.execute_messenger_operation(key, **first_args))
+    assert replay == first_receipt
+    assert len(observed) == len(set(observed)) == 10
+
+
+# spec: ANYM-795
+@pytest.mark.parametrize('holder', ['preview', 'resumable', 'queued', 'dispatching'])
+def test_confirmed_upload_keeps_another_holders_source_at_capacity(uploader, holder):
+    s, key, state = uploader
+    row = prepare(s, key)
+    chunk(s, key, row, b'Synthetic file')
+    args = send_args(row)
+    draft = s.preview_messenger_operation(key, **args)
+    command = dict(**args, preview_digest=draft['preview_digest'])
+    first = s.execute_messenger_operation(key, **command, request_id='shared-upload-first')
+    worker = CommandWorker(state, None)
+    job = worker.claim()
+    assert job['id'] == first['operation_id']
+    worker.finish(job, 'succeeded', {'outcome': 'confirmed'})
+    intent = {'to': row['chat_id'], 'files': [{'upload_id': row['upload_id']}]}
+
+    if holder == 'preview':
+        token = asyncio.run(send_intent.send(s, key, {**intent, 'dry_run': True}))['confirm_token']
+    elif holder == 'resumable':
+        intent['request_id'] = 'shared-upload-resumable'
+        assert asyncio.run(send_intent.send(s, key, intent))['state'] == 'running'
+        worker.finish(worker.claim(), 'failed', code='operation_rejected')
+        assert asyncio.run(send_intent.send(s, key, intent))['resumable']
+    else:
+        second = s.execute_messenger_operation(key, **command, request_id='shared-upload-second')
+        if holder == 'dispatching':
+            job = worker.claim()
+            assert job['id'] == second['operation_id']
+
+    fill(s, key, 9)
+    body = refusal(s, key)
+    assert_only_counters(body, limit='key', active=10, max=10)
+    assert 0 < body['resets_in_seconds'] <= 3600
+    assert s.get_file_upload(key, row['upload_id'])['status'] == 'ready'
+    if holder == 'preview':
+        assert asyncio.run(send_intent.send(s, key, {'confirm_token': token}))['state'] == 'running'
+    if holder == 'resumable':
+        assert asyncio.run(send_intent.send(s, key, {**intent, 'resume': True}))['state'] == 'running'
+    if holder != 'dispatching':
+        job = worker.claim()
+    assert worker.preflight(job)['file_upload_id'] == row['upload_id']
+
+
+# spec: ANYM-795
+def test_total_cap_reclaims_only_settled_bytes_and_still_checks_disk(uploader, monkeypatch):
+    s, key, state = uploader
+    other = s.issue_key('upload-other', ['command-fixture'], permissions=['read', 'send', 'upload'])
+    row = prepare(s, other, request_id='synthetic-other-key')
+    chunk(s, other, row, b'Synthetic file')
+    args = send_args(row)
+    draft = s.preview_messenger_operation(other, **args)
+    queued = s.execute_messenger_operation(other, **args, preview_digest=draft['preview_digest'],
+                                           request_id='total-settled-send')
+    worker = CommandWorker(state, None)
+    job = worker.claim()
+    assert job['id'] == queued['operation_id']
+    worker.finish(job, 'succeeded', {'outcome': 'confirmed'})
+    copies(s, 63)
+    with monkeypatch.context() as patch:
+        patch.setattr(uploads_module.shutil, 'disk_usage', lambda _: SimpleNamespace(free=RESERVE_BYTES))
+        with pytest.raises(APIError, match='upload_capacity'):
+            prepare(s, key)
+    assert s.get_file_upload(other, row['upload_id'])['status'] == 'expired'
+    assert not (s.files / '.uploads' / row['upload_id']).exists()
+    assert prepare(s, key)['status'] == 'uploading'
+    assert_only_counters(refusal(s, key), limit='total', active=64, max=64)

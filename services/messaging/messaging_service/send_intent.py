@@ -666,9 +666,8 @@ def stage(store, token, arguments):
 
         def staged(parent):
             key = CHILD_KEY_PREFIX + child_key(principal, TOOL, parent, f'inline{index + 1}', 1)
-            with store.authorized(token, 'prepare_file_upload') as (c, p):
-                return prepare(store, c, p, target['account'], target['chat_id'], facts['name'], facts['mime'],
-                               facts['bytes'], facts['sha256'], key, child=True)
+            return prepare(store, token, target['account'], target['chat_id'], facts['name'], facts['mime'],
+                           facts['bytes'], facts['sha256'], key, child=True)
         # A request_id call's own child key first: its repeat finds its upload.
         row = staged(request_id) if is_request_id(request_id) else None
         if row is None or row['status'] == 'expired':
@@ -693,20 +692,18 @@ def stage(store, token, arguments):
 def release(store, token, upload_ids):
     """A sent intent's staged inline uploads (a child key: only `stage` makes one) are deleted, not left to expire,
     unless a live preview or an unfinished intent of this principal still names one: that one expires (ANYM-547)."""
-    from .uploads import _lifecycle_lock, reap
+    from .uploads import _held_by_intent, _lifecycle_lock, reap
     for upload_id in sorted(set(upload_ids)):
         # One upload per transaction, under its lifecycle lock: a preview or intent resolving it holds that lock
         # until it commits, so this sees its row or it finds the upload expired.
         with store.authorized(token, 'prepare_file_upload') as (c, p):
             _lifecycle_lock(c, upload_id)
-            named = Jsonb([{'upload_id': upload_id}])
-            c.execute('''UPDATE file_uploads u SET expires_at=least(u.expires_at,clock_timestamp())
-                WHERE u.id=%s AND u.principal=%s AND u.key_id=%s AND u.state<>'expired' AND starts_with(u.request_id,%s)
-                AND NOT EXISTS(SELECT 1 FROM send_previews v WHERE v.principal=u.principal AND v.intent IS NULL
-                    AND v.expires_at>clock_timestamp() AND v.arguments->'files' @> %s)
-                AND NOT EXISTS(SELECT 1 FROM send_intents i WHERE i.principal=u.principal AND i.state<>'succeeded'
-                    AND i.plan->'value'->'files' @> %s)''',
-                      (upload_id, p['id'], p['key_id'], CHILD_KEY_PREFIX, named, named))
+            row = c.execute("""SELECT id FROM file_uploads WHERE id=%s AND principal=%s AND key_id=%s
+                AND state<>'expired' AND starts_with(request_id,%s)""",
+                (upload_id, p['id'], p['key_id'], CHILD_KEY_PREFIX)).fetchone()
+            if row and not _held_by_intent(c, p['id'], upload_id):
+                c.execute('UPDATE file_uploads SET expires_at=least(expires_at,clock_timestamp()) WHERE id=%s',
+                          (upload_id,))
     with store.authorized(token, 'prepare_file_upload') as (c, p):
         reap(store, c, upload_ids)
 

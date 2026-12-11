@@ -88,8 +88,8 @@ def test_upload_limit_fields_and_hint_survive_a_payload_that_contains_the_word_u
     tool = "messages_prepare_file_upload"
     body = {"error": "upload_limit", "request_id": "r1", "retryable": False, "next_action": "check_parameters",
             "limit": "key", "active": 10, "max": 10, "resets_in_seconds": 90,
-            "hint": "An upload frees its slot only when it expires (get_file_upload shows expires_at); an expired "
-                    "upload still being sent keeps its slot until the send ends."}
+            "hint": "A settled send can free a slot on the next prepare. Otherwise check get_file_upload for expires_at; "
+                    "an expired upload still being sent keeps its slot until the send ends."}
 
     app, _ = gateway(tmp_path, lambda _: httpx.Response(409, json=body))
     values = {"account": "synthetic", "chat_id": "chat_synthetic", "filename": "upload", "mime": "text/plain", "bytes": 1,
