@@ -12,6 +12,28 @@ This is the existing AnyMsg project, expanded into independent modules. Install
 the parts you need. Messaging retains its `anymsg` and `messaging_service` names
 and compatible account, database and API identities.
 
+## Why agents use DeedKit
+
+“Let me know when someone mentions my name in the project chat.” Your agent can
+subscribe to that name in Telegram or WhatsApp and go back to other work.
+DeedKit checks new messages against the filter. With a webhook connected to the
+agent's routine, a match wakes the routine. It fetches the event, reads the
+surrounding messages and can tell you what needs your attention. Unrelated
+messages stay out of the model's context. You can ask the agent to pause or
+close the subscription when the task is over.
+
+- **Choose what wakes the agent.** Match incoming messages, outgoing messages
+  (including yours), or both. A filter can also match a spoken phrase once a
+  voice-note transcript is ready. [Subscription filters](SUBSCRIPTIONS.md)
+- **Read just enough to act.** Archive reads leave Telegram and WhatsApp read
+  receipts untouched. The agent can follow a matching message into its chat or
+  read extracted attachment text when available. Each agent uses its own key
+  with access to the accounts and chats you allow. [Conversation reads](CONVERSATION.md) · [Access](ACCESS.md)
+- **Handle changes while drafting.** The agent can preview a reply and guard
+  the send against newer messages visible in the archive. If it loses the
+  response, it checks send status with the original `request_id`. If the outcome
+  is `unknown`, it checks chat history before considering another send. [Sending](SENDING.md)
+
 ## What agents can do
 
 These capabilities are implemented in the experimental development source.
@@ -131,6 +153,13 @@ AnyMsg integrations remain supported.
   18. Windows server execution and Docker ARM support are not claimed.
 - WhatsApp uses unofficial whatsmeow by default, with an explicit browser
   fallback. Never run two clients against one provider session.
+
+### Operating a subscription
+
+Keep a note of the task that each subscription should resume. Several tasks
+can share a chat. If notifications stop, check `delivery_health`. After fixing
+the receiver, resume a paused endpoint and fetch the outstanding events.
+Acknowledge a page after saving the result of processing it. [Webhook delivery](SUBSCRIPTIONS.md)
 
 See [architecture](ARCHITECTURE.md), [verification boundaries](docs/quality/platform-acceptance.md),
 [access](ACCESS.md), [data policy](docs/DATA-POLICY.md) and
