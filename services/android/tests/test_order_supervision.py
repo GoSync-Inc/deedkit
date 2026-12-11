@@ -193,9 +193,16 @@ def test_authority_change_after_native_preflight_refuses_before_touch_or_input_a
     config, record = host(tmp_path, monkeypatch, delay=.35)
     with Service(config) as service:
         token = service.lease()
+        # Make the observation due only after the foreground turn has bound its order.
+        # Lease expiry and native preflight continue to use their normal clocks.
+        order_time = time.time()
+        service.app.state.agents.orders.events.clock = lambda: order_time
         entered, release, loops = pause_selection(monkeypatch, skip=1)
         original = service.start(token, goal='native-control')
         first = service.finished(original['request_id'])
+        assert first['state'] == 'succeeded', first
+        obligation, = rows(service, 'SELECT next_check_at FROM android_order_obligations WHERE task_only=0')
+        order_time = obligation['next_check_at']
         assert entered.wait(3)
         stop_ticker(service, loops[0])  # isolate the post-await admission check from metadata-tick cancellation
         touches, touch = [], Store.touch
