@@ -100,9 +100,8 @@ question, scope, timer, uncertainty and responsibility transport, including the
 bind-before-question regression. They do not run a native model, doctor, provider,
 phone or real application, prove an agent's clinical decisions, or measure speed.
 
-PR962 and proposal/2026-11-12-halodoc-order / ANYM-994 remain separate and held.
-That historical skill/WhatsApp plan is not merged, rewritten or silently adopted.
-ANYM-997 covers this generic journal correction; ANYM-993 supplies the ordinary
-native conversation, and ANYM-978 is the earlier courier delegation dependency.
-Root/A must separately resolve caller description/authority and actual native,
-doctor/real-app and order-bound acceptance. No live success is claimed here.
+ANYM-997 covers this journal behavior and ANYM-993 supplies the ordinary native
+conversation. For Halodoc, the [caller skill](../skills/halodoc-order/SKILL.md)
+carries the observed order context into associated WhatsApp replies under the
+[order-specific sending rule](../SENDING.md#one-halodoc-order-goal-anym-994).
+ANYM-994 keeps live acceptance open. ANYM-978 covers the separate courier tool.
