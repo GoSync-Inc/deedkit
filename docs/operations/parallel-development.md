@@ -1,8 +1,7 @@
 # Parallel development
 
-Several agent sessions work at once. The rules (lanes, merging, sessions: restart, background
-jobs, owner questions) are harness `orchestration.md`; this document holds DeedKit's two facts
-they need: which files concurrent pull requests must not share, and how the merge queue behaves.
+Use harness `orchestration.md` for coordination and [Orchestration host](#orchestration-host)
+for DeedKit's worker commands. The lanes below identify files that concurrent pull requests must keep disjoint.
 
 ## Lanes
 
@@ -36,6 +35,29 @@ per provider, and migration numbers are sequential with immutable checksums. `ci
 - `main` push runs are never cancelled (`ci.yml` concurrency), so every merged SHA keeps a
   complete result; production promotes only a SHA whose own push run succeeded
   ([production.md](production.md)).
+
+## Orchestration host
+
+DeedKit uses BB on egor-ryzen (owner, Nov 12). When a harness brief uses Paradev names,
+use the corresponding BB operation below. From the parent thread, give each independent
+worker its own worktree and a brief naming its scope and deliverable.
+
+```sh
+bb thread spawn --project "$BB_PROJECT_ID" --machine egor-ryzen --new-environment worktree \
+  --base-branch main --parent-self --visibility visible --lifecycle-owner-thread "$BB_THREAD_ID" \
+  --parent-notifications auto --prompt-file "$brief"
+```
+
+| Operation in a harness brief | BB command or result |
+| --- | --- |
+| List workers | `bb thread list --project "$BB_PROJECT_ID" --parent-thread "$BB_THREAD_ID"` |
+| Inspect progress, wait, or read a result | `bb thread show <id>` for state, `bb thread log <id>` for history, `bb thread wait <id>` to wait, `bb thread output <id>` for final output |
+| Deliver DONE/BLOCKED or steer | The spawn command above delivers the worker's final `BB_WORKER_*` report to its parent. Use `bb thread tell <id> --message-file <path>` for a follow-up. |
+| Retire a worker | After accepting its result, check that your child, its descendants, terminals and queued or background work have finished. Preserve required artifacts, run `bb thread archive <id>` then `bb thread stop <id>`, and verify its state. |
+| Schedule a wake | Use `bb automation create --help` for the installed options. An agent wake targets the existing thread with `--target-thread`. |
+
+The [feedback autoloop](feedback-autoloop.md) documents its separate controller, configured
+worker machine and BB script schedule. For current worker options, use `bb thread spawn --help`.
 
 ## Merge keeper
 
