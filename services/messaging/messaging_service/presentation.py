@@ -453,7 +453,7 @@ def lean(method, result, include_coverage=False):
     if block and block.get('fuzzy_used'):result['search']={'fuzzy_used':True}
     # ANYM-665: a query that skipped the media arm on purpose says so (exact mode with its hint, or include_media_text=false),
     # and the count of hits that are OCR noise.
-    if block and block.get('media_text_applied') is False:
+    if block and (block.get('media_text_applied') is False or block.get('media_text_hint')):
         result.setdefault('search',{}).update({k:block[k] for k in ('media_text_applied','media_text_hint') if k in block})
     if block and block.get('media_low_quality_hits'):result.setdefault('search',{})['media_low_quality_hits']=block['media_low_quality_hits']
     if method=='get_context':

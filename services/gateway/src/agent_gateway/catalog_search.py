@@ -9,6 +9,19 @@ OPERATION_TERMS = {
 }
 
 
+# A complete intent is an alias, never a collection of extra words in a tool's description.
+INTENTS = {
+    "messages_search_files": ("поиск по файлам", "найти файл", "поиск по фото", "cari file", "cari berkas"),
+    "messages_search": ("найти сообщение", "поиск по сообщениям", "cari pesan"),
+    "messages_search_people": ("поиск людей", "найти человека", "cari kontak"),
+    "messages_send": ("send message", "отправить сообщение", "kirim pesan"),
+    "messages_create_subscription": ("создать подписку", "подписаться на сообщения", "buat langganan"),
+    "android_task": ("задача на телефоне", "задача на андроиде", "tugas di ponsel"),
+    "recordings_search": ("поиск по записям", "найти запись", "cari rekaman"),
+    "calendar_find_time": ("найти свободное время", "cari waktu luang"),
+}
+
+
 def operation_texts(tool, actions):
     """`{operation: searchable text}` for the operations of a routed tool that this key may use, else `{}`."""
     if not tool.get("action_group"):
@@ -28,6 +41,8 @@ def search_tools(visible, details, args):
         matches = [name for name in names if name == query]
     else:
         words = query.split()
+        phrase = " ".join(words)
+        priority = {}
         matches = []
         for name in names:
             tool = CATALOG[name]
@@ -37,8 +52,16 @@ def search_tools(visible, details, args):
                      if all(word in op_text for word in words)]
             if found:
                 operations[name] = found
-            if found or all(word in text for word in words):
+            _, _, action = name.partition("_")
+            if phrase in INTENTS.get(name, ()):
+                priority[name] = 0
+            elif phrase in (name.replace("_", " "), action.replace("_", " ")):
+                priority[name] = 1
+            elif words and all(word in name.split("_") for word in words):
+                priority[name] = 2
+            if name in priority or found or all(word in text for word in words):
                 matches.append(name)
+        matches.sort(key=lambda name: priority.get(name, 3))
     start, end = args["offset"], args["offset"] + args["limit"]
     rows = []
     for name in matches[start:end]:

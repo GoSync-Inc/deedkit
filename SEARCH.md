@@ -4,6 +4,13 @@ AnyMsg stores the messages and files of registered accounts and answers agents.
 Telegram and WhatsApp are supported; the existence of an adapter does not mean an account
 is connected or its history is complete. Coverage states are returned in the responses.
 
+With compact MCP, use `platform_search_tools` to find an operation. Try
+`messages_search_files` for the exact schema, or a phrase such as “поиск по файлам”,
+“search files” or “cari file”. An alias only ranks a tool already visible to the caller.
+Use `messages_search` for the conversation around a hit, `messages_search_files`
+for filenames and image descriptions, and `recordings_search` for the separate
+recordings archive when available.
+
 `search` accepts `accounts`, `chats`, `senders` — lists of up to 100 exact IDs.
 Inside a list "or" applies; between lists and the earlier single filters —
 "and". All conditions are intersected with the key's permissions. `null`/absence does not limit
@@ -243,8 +250,10 @@ true by default and the default lives in messaging (the gateway sends nothing it
 
 - **What matches.** A message with a current attachment whose ready text (`attachment_text`) or, for audio,
   ready transcript (`attachment_enrichment`) matches the query, in the modes `all`, `any`, `phrase`
-  and `web`. The same GIN indexes as `search_files` serve it, over the first 32,000 characters of the
-  text; read whole documents with `search_files` and `get_file_text`. A filename or display name never
+  and `web`. It searches ready text in indexed passages of up to 32,000 characters with 1,000
+  characters of overlap. Each passage is evaluated separately, including exclusions.
+  Terms far apart may need separate searches. If the first page is empty, the hint
+  suggests searching filenames and descriptions with `search_files`. A filename or display name never
   matches here, and the title and summary of an image never match (ANYM-490). The text of an image is its
   vision model's `visible_text` when that is ready (ANYM-987): its OCR text then takes no part and matches only for
   an image without visible text. A deleted message, a superseded
@@ -258,8 +267,8 @@ true by default and the default lives in messaging (the gateway sends nothing it
   `contact`, `extracted`, `visible_text`, `transcript` (an empty-query listing has none). A media hit adds `media_matches`,
   one entry per matching attachment in attachment order: `{attachment_id, source, snippet,
   model_generated, untrusted: true, read_more}` with a snippet of at most 200 characters around the first
-  match (`[[ ]]` marks it) and `read_more` for `get_file_text` (the match lies in the first 32,000
-  characters, so the passage starts at offset 0). Photo OCR text carries `quality` as in ANYM-669; an entry with
+  match (`[[ ]]` marks it) and `read_more` for `get_file_text`. The offset points up to 100 characters before a
+  literal match, otherwise to the first matching passage. Follow the file cursor as needed. Photo OCR text carries `quality` as in ANYM-669; an entry with
   `source: "visible_text"` (an image's vision text, `model_generated: true`, `read_more.content: "enriched"`) carries none. `match_type`
   of a row that matched only through media is `media_text`. A match whose original is unreadable
   (missing and not evicted, ANYM-490) is `{attachment_id, source, unreadable: true}` without a snippet.
