@@ -569,7 +569,11 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
     targets(p,[i for r in items for i in [r['id'],*(x['message_id'] for x in r.get('copies',()))]])
     evidence=query_evidence(c,p,normalized,items,paged=bool(after or before),include=include_coverage)
     # ANYM-665: an empty answer says which media text is not searchable yet, under every filter of this search.
-    if media and not items and not (after or before):media_text.pending_evidence(c,clauses,args,extra_join,evidence)
+    media_hint = media_text.hint(plan, include_media_text)
+    if media and not items and not (after or before):
+        media_text.pending_evidence(c,clauses,args,extra_join,evidence)
+        media_hint = ('Searched ready text in overlapping 32,000-character passages. Terms must match within a passage. '
+                      'Try search_files for filenames and image descriptions, or search for fewer words.')
     return serial({'items':items,'next_cursor':next_cursor,
         'result_evidence':evidence,
         **({'conversation_view':presentation(items,order=order,include_system=include_system)} if conversation else {}),
@@ -577,7 +581,7 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
             'fuzzy_candidate_limit':200 if fuzzy_used else None,'collapse_forwards':collapsing,
             **({'media_text_applied':media,
                 **({'media_low_quality_hits':low_hits} if media else {}),
-                **({'media_text_hint':media_text.hint(plan,include_media_text)} if media_text.hint(plan,include_media_text) else {})}
+                **({'media_text_hint':media_hint} if media_hint else {})}
                if plan.query else {})},**coverage(store,c,p,include_coverage)})
 
 

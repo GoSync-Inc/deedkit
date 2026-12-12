@@ -241,3 +241,25 @@ def test_maestro_discovery_and_forwarding_require_current_backend_manifest(tmp_p
             assert result['isError']
             assert result['structuredContent']['error'] == 'operation_not_in_module_build'
         assert calls == []
+
+
+# spec: ANYM-952
+def test_compact_discovery_ranks_exact_intents_only_inside_the_current_catalog():
+    from agent_gateway.catalog import CATALOG
+    from agent_gateway.catalog_search import search_tools
+
+    def find(query, names=CATALOG, offset=0):
+        return search_tools(names, {'actions': {}, 'unavailable_modules': []},
+                            dict(query=query, offset=offset, limit=1, detail='summary'))
+
+    for text, target in [('поиск по файлам', 'messages_search_files'), ('ОТПРАВИТЬ  сообщение', 'messages_send'),
+                         ('задача на телефоне', 'android_task'), ('cari file', 'messages_search_files'),
+                         ('send message', 'messages_send'), ('android task', 'android_task'),
+                         ('search files', 'messages_search_files'), ('поиск по записям', 'recordings_search')]:
+        result = find(text)
+        assert result['tools'][0]['name'] == target, text
+        assert all(row['name'] != target for row in find(text, set(CATALOG) - {target})['tools'])
+        if result['next_offset']:
+            assert find(text, offset=result['next_offset'])['tools'][0]['name'] != target
+    assert find('отправить сообщение', ['messages_search'])['total'] == 0
+    assert find('отправить сообщение сейчас')['total'] == 0

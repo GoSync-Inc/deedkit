@@ -563,3 +563,47 @@ def test_unavailable_count_caps_as_a_whole(seeded):
     unavailable = pending_of(find(s, b, NEEDLE))[1]
     assert {r['reason']: r['count'] for r in unavailable['reasons']} == {'collection_excluded': 20, 'failed': 13}
     assert unavailable['count'] == 20 and unavailable['capped'] is True
+
+
+# spec: ANYM-665
+def test_long_attachment_matches_once_with_current_source_and_passage_offset(seeded):
+    s, _, token = seeded
+    content = 'проверка ' * 3500 + 'overlapmarker ' + 'laporan ' * 2900 + 'nomor bukti 457912'
+    add_file(s, 'tailfile', 'demo-tg-1', content.encode())
+    drain(worker_for(s))
+    assert len(find(s, token, 'overlapmarker')['items'][0]['media_matches']) == 1
+    for mode, query in [('all', '457912'), ('phrase', 'nomor bukti'), ('web', '"nomor bukti" -missing'),
+                        ('any', 'bukti xyz')]:
+        result = find(s, token, query, query_mode=mode, order='relevance')
+        assert hits(result) == ['demo-tg-1']
+        entry, = result['items'][0]['media_matches']
+        offset = entry['read_more']['offset']
+        assert offset >= 31000
+        if mode in ('all', 'phrase'):
+            from test_file_index import text
+            assert query in text(s, token, 'tailfile', offset=offset)['text']
+        assert entry['source'] == 'extracted' and '[[' in entry['snippet']
+    assert hits(find(s, token, '457912', include_media_text=False)) == []
+    assert hits(find(s, token, '457912', query_mode='exact')) == []
+    with s.pool.connection() as c:
+        c.execute("UPDATE attachment_text_chunks SET source_revision=source_revision+1 WHERE attachment='tailfile'")
+    assert not hits(find(s, token, '457912'))
+
+
+# spec: ANYM-665
+def test_transcript_tail_uses_current_audio_only_and_preserves_archive_scope(seeded):
+    s, _, token = seeded
+    voice(s, transcript='meeting ' * 8100 + 'завершающий маркер')
+    result = find(s, token, 'завершающий')
+    assert hits(result) == ['demo-tg-1']
+    entry, = result['items'][0]['media_matches']
+    assert entry['source'] == 'transcript' and entry['read_more']['offset'] >= 62000
+    assert entry['model_generated'] and entry['untrusted']
+    other = s.issue_key('outside', ['whatsapp-demo-1'])
+    assert not hits(find(s, other, 'завершающий'))
+    with s.pool.connection() as c:
+        c.execute("UPDATE attachment_enrichment SET text_content='new transcript' WHERE attachment='voice-note'")
+    miss = find(s, token, 'завершающий')
+    assert not hits(miss) and miss['search']['media_text_applied']
+    assert 'search_files' in miss['search']['media_text_hint']
+    assert 'search_files' in render('search', miss, 'compact')['search']['media_text_hint']

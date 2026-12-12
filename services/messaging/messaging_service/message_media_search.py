@@ -1,7 +1,7 @@
 """ANYM-665: messages_search also finds the text inside a message's photos, PDFs and voice notes.
 
 The media arm is a third source of candidate messages next to the body and the contact card. It reads only the GIN
-indexes the file search already uses (attachment_text 013/016, attachment_enrichment 015) and then rechecks the
+indexes the file search already uses (attachment_text 013/016, attachment_enrichment 015 and their 016 passages) and then rechecks the
 bounded text itself, because the indexed vector also holds the filename and the decoded display name: a filename is
 not extracted text. The title and summary of an image never match (ANYM-490); its visible text, the vision model's
 reading of the words printed in it, does (ANYM-987) and takes the place of its OCR text, which matches only for an image
@@ -125,25 +125,44 @@ def _tier(plan, text):
 
 
 def ctes(plan, tiered=False):
-    """(CTE statements, their parameters): index-served candidate messages, one row per matching attachment. The
-    prefilter uses the same expressions as the indexes so the planner stays on the GIN indexes; the join to
-    attachments is by primary key (never ARRAY(subquery) over the unindexed attachments.message, ANYM-579) and
-    carries the freshness keys the message read uses (result_evidence.decorate). The full query then runs over the
-    bounded text alone, so a filename or title never makes a hit."""
-    limit = str(TEXT_CHARS)
-    text, voice = 'left(f.text_content,' + limit + ')', 'left(e.text_content,' + limit + ')'
-    pre_text, params_text = _prefilter(plan, 'f')
-    pre_voice, params_voice = _prefilter(plan, 'e')
-    text_rank = _tier(plan, text) if tiered else '0::bigint'
-    voice_rank = _tier(plan, voice) if tiered else '0::bigint'
-    sql = ['media_text AS MATERIALIZED (SELECT a.message,f.source_revision,' + LOW + ' AS low,' + text_rank + ' AS relevance FROM attachment_text f'
-        ' JOIN attachments a ON a.id=f.attachment AND a.active AND f.source_digest=a.digest AND f.source_filename=a.filename'
-        " AND f.source_mime=a.mime AND f.source_bytes=a.bytes CROSS JOIN search_query q WHERE f.state='ready' AND NOT "
-        + _vision_of('f.source_revision') + ' AND ' + pre_text + ' AND ' + plan.text_predicate(text) +
-        ' UNION ALL SELECT a.message,e.source_revision,false,' + voice_rank + ' FROM attachment_enrichment e'
-        ' JOIN attachments a ON a.id=e.attachment AND a.active AND e.source_digest=a.digest CROSS JOIN search_query q'
-        " WHERE (" + AUDIO + ' OR ' + IMAGE + ") AND e.state='ready' AND " + pre_voice + ' AND ' + plan.text_predicate(voice) + ')']
-    return sql, [*params_text, *params_voice]
+    """Keep the existing prefix indexes. Search later passages separately so each arm
+    uses its own GIN prefilter. The outer message search keeps only the best score per ID.
+    Never promote a header match into a match on the passage text."""
+    parts, params = [], []
+    for table, alias, scope, low in (
+        ('attachment_text', 'f', "f.source_filename=a.filename AND f.source_mime=a.mime AND f.source_bytes=a.bytes"
+         " AND NOT " + _vision_of('f.source_revision'), LOW),
+        ('attachment_enrichment', 'e', '(' + AUDIO + ' OR ' + IMAGE + ')', 'false'),
+    ):
+        for tail in (False, True):
+            index = 'ch' if tail else alias
+            join = (f' JOIN {table}_chunks ch ON ch.attachment={alias}.attachment AND ch.chunk_index>0'
+                    f' AND ch.source_digest={alias}.source_digest AND ch.source_revision={alias}.source_revision'
+                    if tail else '')
+            text = 'ch.text_content' if tail else f'left({alias}.text_content,{TEXT_CHARS})'
+            prefilter, args = _prefilter(plan, index)
+            score = _tier(plan, text) if tiered else '0::bigint'
+            parts.append(f'SELECT a.message,{alias}.source_revision,{low} AS low,{score} AS relevance'
+                         f' FROM {table} {alias}{join} JOIN attachments a ON a.id={alias}.attachment'
+                         f' AND a.active AND {alias}.source_digest=a.digest CROSS JOIN search_query q'
+                         f" WHERE {alias}.state='ready' AND {scope} AND {prefilter} AND " + plan.text_predicate(text))
+            params.extend(args)
+    return ['media_text AS MATERIALIZED (' + ' UNION ALL '.join(parts) + ')'], params
+
+
+def _first_passage(plan, table, alias):
+    """Recheck only shown attachments, selecting one excerpt even across an overlap."""
+    # Avoid tokenizing every preceding passage of a long document. A web exclusion
+    # may apply to a header alone, so keep that check on text only.
+    prefilter = '' if plan.mode == 'web' else plan.predicate('ch') + ' AND '
+    # Start close to a literal match so the default 4000-character read can reach it.
+    # Stems, non-adjacent terms and operators have only a passage location.
+    return (' CROSS JOIN LATERAL (SELECT ch.start_offset + greatest(0,'
+            ' strpos(lower(ch.text_content),lower(%s))-101) AS start_offset,ch.text_content'
+            f' FROM {table}_chunks ch'
+            f' WHERE ch.attachment={alias}.attachment AND ch.source_revision={alias}.source_revision'
+            f' AND ch.source_digest={alias}.source_digest AND ' + prefilter + plan.text_predicate('ch.text_content')
+            + ' ORDER BY ch.chunk_index LIMIT 1) hit ')
 
 
 def arm(order_sql, clauses, extra_join, tiered):
@@ -195,23 +214,25 @@ def annotate(c, plan, items, flags, *, fuzzy_used):
     found = {}
     shown = [(i['id'], i['revision']) for i in items if flags.get(i['id'], (0, 0, 0))[2]]
     if shown:
-        text, voice = 'left(f.text_content,' + str(TEXT_CHARS) + ')', 'left(e.text_content,' + str(TEXT_CHARS) + ')'
+        headline = _headline(plan, 'hit.text_content')
         ids, revisions = [m for m, _ in shown], [r for _, r in shown]
         pairs = 'unnest(%s::text[],%s::integer[]) AS r(message,revision) JOIN attachments a ON a.message=r.message AND a.active'
         try:
             rows = c.execute(
-                'WITH ' + plan.cte + " SELECT a.message,a.id AS attachment_id,'extracted' AS source," + _headline(plan, text) +
-                " AS snippet,a.digest,a.bytes,f.extractor,jsonb_strip_nulls(jsonb_build_object('ocr_words',"
+                'WITH ' + plan.cte + " SELECT a.message,a.id AS attachment_id,'extracted' AS source," + headline +
+                " AS snippet,hit.start_offset,a.digest,a.bytes,f.extractor,jsonb_strip_nulls(jsonb_build_object('ocr_words',"
                 "f.extraction_metadata->'ocr_words','ocr_confidence',f.extraction_metadata->'ocr_confidence')) AS ocr_metadata"
                 ' FROM ' + pairs + ' JOIN messages m ON m.id=a.message AND m.revision=r.revision AND NOT m.deleted'
                 ' JOIN attachment_text f ON f.attachment=a.id AND f.source_digest=a.digest AND f.source_revision=r.revision'
                 ' AND f.source_filename=a.filename AND f.source_mime=a.mime AND f.source_bytes=a.bytes CROSS JOIN search_query q'
-                " WHERE f.state='ready' AND NOT " + _vision_of('r.revision') + ' AND ' + plan.text_predicate(text) +
-                " UNION ALL SELECT a.message,a.id,CASE WHEN " + AUDIO + " THEN 'transcript' ELSE 'visible_text' END," + _headline(plan, voice) + ',a.digest,a.bytes,NULL,NULL'
+                + _first_passage(plan, 'attachment_text', 'f') +
+                " WHERE f.state='ready' AND NOT " + _vision_of('r.revision') +
+                " UNION ALL SELECT a.message,a.id,CASE WHEN " + AUDIO + " THEN 'transcript' ELSE 'visible_text' END," + headline + ',hit.start_offset,a.digest,a.bytes,NULL,NULL'
                 ' FROM ' + pairs + ' JOIN messages m ON m.id=a.message AND m.revision=r.revision AND NOT m.deleted'
                 ' JOIN attachment_enrichment e ON e.attachment=a.id AND e.source_digest=a.digest AND e.source_revision=r.revision'
-                ' CROSS JOIN search_query q WHERE (' + AUDIO + ' OR ' + IMAGE + ") AND e.state='ready' AND "
-                + plan.text_predicate(voice) + ' ORDER BY 2,3', [*plan.params, ids, revisions, ids, revisions]).fetchall()
+                ' CROSS JOIN search_query q' + _first_passage(plan, 'attachment_enrichment', 'e') +
+                ' WHERE (' + AUDIO + ' OR ' + IMAGE + ") AND e.state='ready' ORDER BY 2,3", [
+                    *plan.params, ids, revisions, plan.query, ids, revisions, plan.query]).fetchall()
         except QueryCanceled as error:
             raise timeout(error)
         for row in rows:
@@ -222,7 +243,7 @@ def annotate(c, plan, items, flags, *, fuzzy_used):
         entries = []
         for row in found.get(item['id'], []):
             entry = {'attachment_id': row['attachment_id'], 'source': row['source']}
-            pointer = {'operation': 'get_file_text', 'attachment_id': row['attachment_id'], 'offset': 0,
+            pointer = {'operation': 'get_file_text', 'attachment_id': row['attachment_id'], 'offset': row['start_offset'],
                        'content': 'extracted' if row['source'] == 'extracted' else 'enriched'}
             quality = ocr_quality(row['extractor'], row['ocr_metadata']) if row['source'] == 'extracted' else None
             if not _readable(c, {'digest': row['digest'], 'bytes': row['bytes']}):
