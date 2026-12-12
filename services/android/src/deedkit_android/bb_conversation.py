@@ -20,6 +20,15 @@ LIMIT = 131072
 
 
 class TaskCall(Strict):
+    model_config = {**Strict.model_config, 'json_schema_extra': {'allOf': [
+        {'if': {'properties': {'action': {'enum': ['message', 'receipt']}}},
+         'then': {'required': ['request_id'], 'properties': {'request_id': {'type': 'string'}}}},
+        {'if': {'properties': {'action': {'const': 'message'}}},
+         'then': {'required': ['text'], 'properties': {'text': {'type': 'string'}}},
+         'else': {'properties': {'text': {'type': 'null'}}}},
+        {'if': {'properties': {'action': {'const': 'result'}}},
+         'then': {'properties': {'request_id': {'type': 'null'}}}},
+    ]}}
     device_id: str
     action: Literal['message', 'status', 'result', 'receipt']
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -36,7 +45,8 @@ class TaskCall(Strict):
             errors = [{'type': 'missing', 'loc': (key,), 'input': value}
                       for key in sorted(required) if value.get(key) is None]
             errors += [{'type': 'extra_forbidden', 'loc': (key,), 'input': value[key]}
-                       for key in ('request_id', 'text') if key not in required and value.get(key) is not None]
+                       for key in ('request_id', 'text') if key not in required and value.get(key) is not None
+                       and not (value.get('action') == 'status' and key == 'request_id')]
             if errors:
                 raise ValidationError.from_exception_data(cls.__name__, errors)
         return value
@@ -98,6 +108,48 @@ def public_message(event):
         return item
 
 
+def match_input(result, events, digest, start, end):
+    """Correlate one exact tell within the local CLI interval, then follow BB's own request ID."""
+    matches = []
+    for row in events:
+        if (row.get('type') != 'client/turn/requested' or type(row.get('createdAt')) is not int
+                or not start <= row['createdAt'] <= end):
+            continue
+        data = row.get('data') or {}
+        inputs = data.get('input') or []
+        if (data.get('source') != 'tell' or data.get('initiator') != 'user' or not data.get('requestId')
+                or not isinstance(data['requestId'], str) or not isinstance(inputs, list) or len(inputs) != 1
+                or not isinstance(inputs[0], dict) or inputs[0].get('type') != 'text'):
+            continue
+        text = inputs[0].get('text')
+        if isinstance(text, str) and hashlib.sha256(text.encode()).hexdigest() == digest:
+            matches.append((row['seq'], data['requestId']))
+    if len(matches) != 1:
+        return result
+    seq, client = matches[0]
+    accepted = [row for row in events if row.get('type') == 'turn/input/accepted' and row['seq'] > seq
+                and (row.get('data') or {}).get('clientRequestId') == client]
+    if len(accepted) != 1:
+        return result
+    turn = (accepted[0].get('scope') or {}).get('turnId')
+    if not isinstance(turn, str) or not turn:
+        return result
+    latest = None
+    for row in events:
+        if row['seq'] <= seq:
+            continue
+        if row.get('type') == 'client/turn/requested':
+            break
+        if row['seq'] <= accepted[0]['seq']:
+            continue
+        if row.get('type') in ('turn/input/accepted', 'turn/started', 'turn/completed'):
+            break
+        item = public_message(row)
+        if item and row['scope'].get('turnId') == turn:
+            latest = item.get('id') if isinstance(item.get('id'), str) else None
+    return dict(result, link='matching_input', turn_id=turn, public_item_id=latest)
+
+
 class Progress:
     """One service-local cursor. Only sequence and time survive the status read."""
     def __init__(self):
@@ -122,10 +174,13 @@ class Progress:
                 self.anchor_ms = time.time_ns() // 1_000_000  # first observed silence after cutover
             return self.anchor_ms
 
+    def position(self, target):
+        with self.lock:
+            return self.after if self.target == target else target.relay_after_seq or 0
+
     def read(self, conversation):
         target = conversation.target
-        with self.lock:
-            after = self.after if self.target == target else target.relay_after_seq or 0
+        after = self.position(target)
         rows = conversation.log_page(after)
         return self.observe(target, after, rows)
 
@@ -213,7 +268,7 @@ class Conversation:
             raise Refused('invalid_request_id') from None
         return self.journal / ('bb-message-' + request_id + '.json')
 
-    def receipt(self, request_id):
+    def _record(self, request_id):
         self.authorize()
         try:
             value = private_json(self._path(request_id))
@@ -221,7 +276,34 @@ class Conversation:
             raise Refused('receipt_unavailable_do_not_resend') from None
         if value.get('task_id') != self.target.thread_id or value.get('request_id') != request_id:
             raise Refused('receipt_binding_changed')
-        return {key: val for key, val in value.items() if key != 'digest'}
+        return value
+
+    def receipt(self, request_id):
+        value = self._record(request_id)
+        return {key: val for key, val in value.items() if key not in ('digest', 'send_window')}
+
+    def input_progress(self, request_id):
+        """A matching log input gives turn context. No event proves a task outcome."""
+        record = self._record(request_id)
+        result = dict(request_id=request_id, delivery=record['delivery'], link='unconfirmed', outcome='unknown')
+        if record['delivery'] != 'sent' or 'send_window' not in record:
+            return result
+        after, start, end = record['send_window']
+        events = []
+        for _ in range(4):
+            try:
+                page = self.log_page(after)
+            except Refused as exc:
+                if exc.code not in ('bb_transport_unconfirmed', 'bb_command_unconfirmed'):
+                    raise
+                return result
+            events.extend(page)
+            if len(page) < LOG_PAGE:
+                break
+            after = page[-1]['seq']
+        else:
+            return result  # partial history could hide a duplicate
+        return match_input(result, events, record['digest'], start, end)
 
     def message(self, request_id, text):
         path = self._path(request_id)
@@ -253,10 +335,14 @@ class Conversation:
             stream.flush()
             os.fsync(stream.fileno())
         self._sync_directory()
+        after = self.progress.position(self.target)
+        started = time.time_ns() // 1_000_000
         try:
             value = self._run(['thread', 'tell', self.target.thread_id, '--mode', 'auto', '--message-file', '-', '--json'], text)
             if value.get('ok') is True and value.get('delivery') in {'sent', 'queued'}:
                 record['delivery'] = value['delivery']
+                if value['delivery'] == 'sent':
+                    record['send_window'] = [after, started, time.time_ns() // 1_000_000]
                 queued = value.get('queuedMessage')
                 if isinstance(queued, dict) and isinstance(queued.get('id'), str):
                     record['queued_message_id'] = queued['id']
@@ -283,6 +369,9 @@ class Conversation:
         if not isinstance(arguments, dict):
             raise Refused('invalid_arguments')
         action = arguments.get('action')
+        if action == 'status' and set(arguments) == {'action', 'request_id'}:
+            status = self.status()
+            return {**status, 'input_progress': self.input_progress(arguments['request_id'])}
         fields = {'message': {'action', 'request_id', 'text'}, 'status': {'action'},
                   'result': {'action'}, 'receipt': {'action', 'request_id'}}
         if action not in fields or set(arguments) != fields[action]:

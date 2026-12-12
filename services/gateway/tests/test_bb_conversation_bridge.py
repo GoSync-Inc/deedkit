@@ -52,6 +52,8 @@ def chain(tmp_path, monkeypatch):
             if control['unknown']:
                 raise TimeoutError('synthetic lost response')
             return {'ok': True, 'delivery': 'sent'}
+        if args[1] == 'log':
+            return []
         if args[1] == 'output':
             return {'output': 'Original conversation answer'}
         raise AssertionError(args)
@@ -191,3 +193,22 @@ def test_discovery_leaves_android_execution_to_the_phone_agent(chain):
     assert 'Leave navigation, tool choice and screenshots to the phone agent' in native
     assert 'Only specify a payment method the owner actually requested' in native
     assert 'verbatim owner_instruction/restrictions' in native
+
+
+# spec: ANYM-993
+def test_task_catalog_requires_action_fields_and_a_status_can_quote_the_original_input(chain):
+    import uuid
+    from jsonschema import Draft202012Validator
+    app, calls, *_ = chain
+    ident = str(uuid.uuid4())
+    validator = Draft202012Validator(CATALOG['android_task']['inputSchema'])
+    for args in (dict(action='message'),dict(action='message',text='hello'),dict(action='receipt'),
+                 dict(action='result',request_id=ident),dict(action='status',text='hello')):
+        assert not validator.is_valid(dict(device_id='home',**args))
+    assert validator.is_valid(dict(device_id='home',action='status',request_id=ident))
+    with TestClient(app) as client:
+        first = task(client,'message',request_id=ident,text='Prepare cart only')
+        status = task(client,'status',request_id=ident)
+        assert not status.get('isError'), status
+        assert status['structuredContent']['input_progress']['delivery']==first['structuredContent']['delivery']
+    assert len([args for args,_ in calls if args[1]=='tell'])==1

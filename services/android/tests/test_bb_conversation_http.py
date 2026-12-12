@@ -170,3 +170,85 @@ def test_latest_conversation_result_is_read_only_and_explicitly_scoped(backend):
         result = post(client, 'result').json()
     assert result['scope'] == 'latest_conversation_result' and result['result'] == 'synthetic basket summary'
     assert [call[0][1] for call in bb.calls] == ['show', 'show', 'output']
+
+
+# spec: ANYM-993
+def test_request_progress_separates_three_inputs_restart_and_another_turn(backend, monkeypatch):
+    import time
+    from deedkit_android import bb_conversation
+    config, bb = backend
+    rows = []
+    ids = [str(uuid.uuid4()) for _ in range(3)]
+
+    def event(kind, turn, **data):
+        rows.append(dict(seq=len(rows)+1, threadId=TARGET['thread_id'], createdAt=time.time_ns()//1000000,
+                         type=kind, scope=dict(kind='turn',turnId=turn), data=data))
+
+    def message(item, turn='shared'):
+        event('item/completed', turn, item=dict(type='agentMessage',id=item,text='private synthetic reply'))
+
+    def run(target, args, text=None):
+        if args[1] == 'log':
+            position = int(args[args.index('--after-seq')+1])
+            return rows[position:position+64]
+        if args[1] == 'tell':
+            key = 'client-' + str(len(rows))
+            event('client/turn/requested', None, requestId=key, source='tell', initiator='user',
+                  input=[{'type':'text','text':text}])
+            event('turn/input/accepted', 'shared', clientRequestId=key)
+        return bb(target,args,text)
+
+    monkeypatch.setattr(bb_conversation,'run_cli',run)
+    with TestClient(create_app(config)) as client:
+        for i, ident in enumerate(ids):
+            assert post(client,'message',request_id=ident,text=f'private request {i}').json()['delivery']=='sent'
+            if i != 1:
+                message(f'update-{i}')
+    event('turn/completed','shared')
+    message('foreign','later')
+    with TestClient(create_app(config)) as client:
+        for i, ident in enumerate(ids):
+            response = post(client, 'status', request_id=ident)
+            assert response.status_code == 200, response.text
+            assert 'private' not in response.text
+            progress = response.json()['input_progress']
+            assert progress['request_id']==ident and progress['turn_id']=='shared'
+            assert progress['link']=='matching_input' and progress['outcome']=='unknown'
+            assert progress['public_item_id'] == (None if i==1 else f'update-{i}')
+        assert post(client, 'status', key='two', request_id=ids[0]).status_code == 404
+        ambiguous = dict(rows[0],seq=len(rows)+1)
+        rows.append(ambiguous)
+        assert post(client,'status',request_id=ids[0]).json()['input_progress']['link']=='unconfirmed'
+    assert sum(args[1]=='tell' for args,_ in bb.calls)==3
+
+
+# spec: ANYM-993
+def test_request_progress_keeps_unknown_delivery_unknown_without_searching_for_a_reply(backend):
+    config, bb = backend
+    bb.fail = True
+    key = str(uuid.uuid4())
+    with TestClient(create_app(config)) as client:
+        assert post(client,'message',request_id=key,text='uncertain').json()['delivery']=='unknown'
+        progress = post(client,'status',request_id=key).json()['input_progress']
+        assert progress == {'request_id':key,'delivery':'unknown','link':'unconfirmed','outcome':'unknown'}
+        assert len([args for args,_ in bb.calls if args[1]=='tell']) == 1
+
+
+# spec: ANYM-993
+def test_request_progress_does_not_guess_a_turn_for_queued_input(backend, monkeypatch):
+    from deedkit_android import bb_conversation
+    config, bb = backend
+
+    def run(target, args, text=None):
+        if args[1] == 'tell':
+            return {'ok': True, 'delivery': 'queued', 'queuedMessage': {'id': 'q1'}}
+        assert args[1] != 'log'
+        return bb(target, args, text)
+
+    monkeypatch.setattr(bb_conversation, 'run_cli', run)
+    ident = str(uuid.uuid4())
+    with TestClient(create_app(config)) as client:
+        assert post(client, 'message', request_id=ident, text='Later').json()['queued_message_id'] == 'q1'
+        status = post(client, 'status', request_id=ident).json()
+        assert status['input_progress'] == dict(request_id=ident, delivery='queued',
+                                                link='unconfirmed', outcome='unknown')

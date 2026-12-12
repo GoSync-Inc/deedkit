@@ -73,6 +73,17 @@ Neither operation sends a message or starts a model. MCP discovery and the task
 capability check also read configuration only, with no ADB or engine probe.
 Unobserved phone state is omitted rather than reported as free or disconnected.
 
+To check a particular input, supply its original `request_id` on `action=status`.
+The outer status still describes the whole conversation. Read `input_progress.delivery`
+for the saved transport receipt. A `matching_input` link requires a unique matching
+text digest during the local send interval and BB acceptance of that client request.
+It gives the turn ID and, when observed, the latest public item ID in that turn
+before the next input or turn boundary. This is a timing correlation. Only BB knows
+what the agent was answering. Never use it as evidence that an order succeeded.
+`outcome` stays `unknown`. Queued, uncertain, old or ambiguous inputs and incomplete
+log windows (up to four pages of 64 events) can return `link=unconfirmed`.
+Keep the original UUID. No additional copy of the message text is saved.
+
 While the thread is active, `status` and `result` report `public_update_age_s`, a
 conservative count of seconds without a completed public assistant message.
 `public_update_overdue` becomes true at 600 seconds. Report this to the owner as
@@ -80,7 +91,7 @@ conservative count of seconds without a completed public assistant message.
 message or turn start resets the clock. BB metadata changes can shorten the estimate.
 Silence alone cannot identify a blocker, a purchase outcome or a hung process.
 
-Status checks read one bounded BB event page and then confirm the current thread state.
+Active status checks read one page for the silence estimate and then confirm the current thread state.
 The existing relay also advances the in-memory cursor. A service restart rebuilds it.
 If observations begin partway through the history, the age starts at the first available
 observation. Both fields are null while catching up, on unavailable timing, or when
