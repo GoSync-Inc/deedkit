@@ -502,7 +502,7 @@ async def test_capabilities_report_enforced_limits(tmp_path):
     service.close()
 
 
-# spec: ANYM-209
+# spec: ANYM-392
 def test_owned_brief_page_reads_status_in_one_statement_at_depth(tmp_path):
     service = VoiceService(tmp_path / 'data')
     with service.db as db:
