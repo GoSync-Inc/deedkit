@@ -16,7 +16,7 @@
   "overrides": {
     "puppeteer": "25.13.0",
     "whatsapp-web.js": {
-      "unzipper": "0.12.4"
+      "unzipper": "0.12.5"
     },
     "archiver-utils": {
       "glob": "14.0.6"
