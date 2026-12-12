@@ -122,22 +122,28 @@ def visible_cte(p):
         WHERE wi.account=m.account AND ia.platform='whatsapp' AND NOT m.deleted
           AND (wi.identity_id=m.sender OR wi.identity_id=ic.provider_chat) AND '''+where+'''
         ORDER BY wi.account,m.chat,normalized_id,wi.observed_at DESC,wi.source_message,wi.pn,wi.lid
-    ), checked_pairs AS MATERIALIZED (
-        SELECT pair.*, NOT EXISTS(SELECT 1 FROM whatsapp_identity_observations other
+    ), numbered AS (
+        SELECT latest_identity.*,row_number() OVER (PARTITION BY account,pn,lid) AS occurrence
+        FROM latest_identity
+    ), checked_identity AS MATERIALIZED (
+        -- Check each pair once and share its verdict without a many-to-many scan
+        -- of two materialized sets when the planner estimates only one identity.
+        SELECT pair.*,bool_and(NOT EXISTS(SELECT 1 FROM whatsapp_identity_observations other
             WHERE other.account=pair.account AND
-              ((other.pn=pair.pn AND other.lid<>pair.lid) OR (other.lid=pair.lid AND other.pn<>pair.pn))) AS verified
-        FROM (SELECT DISTINCT account,pn,lid FROM latest_identity) pair
+              ((other.pn=pair.pn AND other.lid<>pair.lid) OR (other.lid=pair.lid AND other.pn<>pair.pn))))
+          FILTER (WHERE occurrence=1) OVER (PARTITION BY pair.account,pair.pn,pair.lid) AS verified
+        FROM numbered pair
     )''',args
 
 
 def people_join():
     return ''' LEFT JOIN (
-        SELECT v.account,v.chat,v.normalized_id,jsonb_build_object('state',CASE WHEN checked_pairs.verified THEN 'verified' ELSE 'conflict' END,
+        SELECT v.account,v.chat,v.normalized_id,jsonb_build_object('state',CASE WHEN v.verified THEN 'verified' ELSE 'conflict' END,
           'confidence','provider_cache_observation','historical_identity_verified',false,
-          'pn',CASE WHEN checked_pairs.verified THEN v.pn END,'lid',CASE WHEN checked_pairs.verified THEN v.lid END,
+          'pn',CASE WHEN v.verified THEN v.pn END,'lid',CASE WHEN v.verified THEN v.lid END,
           'provenance',v.provenance,'observed_at',v.observed_at,'source_message',v.source_message) AS metadata,
-          CASE WHEN checked_pairs.verified THEN lower(v.pn || ' ' || v.lid) ELSE '' END AS search_text
-        FROM latest_identity v JOIN checked_pairs USING (account,pn,lid)
+          CASE WHEN v.verified THEN lower(v.pn || ' ' || v.lid) ELSE '' END AS search_text
+        FROM checked_identity v
         ) identity ON identity.account=sp.account AND identity.chat=sp.chat
           AND identity.normalized_id=messenger_whatsapp_personal_id(sp.sender) '''
 

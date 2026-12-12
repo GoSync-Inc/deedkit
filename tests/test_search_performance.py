@@ -787,6 +787,20 @@ def test_file_search_keeps_evicted_derivatives_without_one_read_per_original(see
 # spec: ANYM-44
 def test_people_search_does_not_rescan_shared_whatsapp_identity_history_per_chat(seeded):
     """One sender observed repeatedly across groups. Preserve the latest visible evidence per group."""
+    plan=_people_observations(seeded, shared=True)
+    assert visited(plan,{'whatsapp_identity_observations'})<2400*15
+
+
+# spec: ANYM-44
+def test_people_search_many_distinct_whatsapp_pairs_avoids_quadratic_join(seeded):
+    plan=_people_observations(seeded, shared=False)
+    def work(node):
+        rows=node['Actual Rows']+node.get('Rows Removed by Join Filter',0)
+        return max([rows*node['Actual Loops']]+[work(child) for child in node.get('Plans',[])])
+    assert work(plan)<2400*15
+
+
+def _people_observations(seeded, *, shared):
     from messaging_service.people_candidates import search_people
     s,key,_=seeded
     with s.authorized(key,'search_people') as (c,p):
@@ -794,15 +808,16 @@ def test_people_search_does_not_rescan_shared_whatsapp_identity_history_per_chat
             SELECT 'who-'||n,'whatsapp-demo-1',n||'@g.us','Synthetic group','group'
             FROM generate_series(1,120) n""")
         c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
-            SELECT 'who-msg-'||n,'whatsapp-demo-1','who-'||((n-1)%120+1),n::text,
-                '123456@lid','',now()-n*interval '1 second' FROM generate_series(1,2400) n""")
+            SELECT 'who-msg-'||n,'whatsapp-demo-1','who-'||((n-1)%%120+1),n::text,
+                CASE WHEN %s THEN '123456@lid' ELSE n||'@lid' END,'',now()-n*interval '1 second'
+                FROM generate_series(1,2400) n""",[shared])
         c.execute("""INSERT INTO sender_profiles(id,account,chat,sender,display_name,source_message,source_sent_at)
             SELECT 'profile-'||id,account,chat,sender,'Sample',id,sent_at FROM messages
-            WHERE id IN (SELECT 'who-msg-'||n FROM generate_series(1,120) n)""")
+            WHERE id IN (SELECT 'who-msg-'||n FROM generate_series(1,%s) n)""",[120 if shared else 2400])
         c.execute("""INSERT INTO whatsapp_identity_observations(account,source_message,identity_id,pn,lid,
                 provenance,first_observed_at,observed_at)
-            SELECT account,id,sender,'654321@c.us',sender,'webjs_contact_cache_v1',sent_at,sent_at
-            FROM messages WHERE id LIKE 'who-msg-%'""")
+            SELECT account,id,sender,CASE WHEN %s THEN '654321@c.us' ELSE '654321'||provider_id||'@c.us' END,sender,'webjs_contact_cache_v1',sent_at,sent_at
+            FROM messages WHERE id LIKE 'who-msg-%%'""",[shared])
         for table in ('messages','sender_profiles','whatsapp_identity_observations'):
             c.execute('ANALYZE '+table)
         c.execute('SET LOCAL jit=off')
@@ -819,4 +834,4 @@ def test_people_search_does_not_rescan_shared_whatsapp_identity_history_per_chat
         assert len(result['items'])==20
         assert all(row['identity']['source_message']==row['source_message'] for row in result['items'])
         assert len(plans)==1
-        assert visited(plans[0],{'whatsapp_identity_observations'})<2400*15
+        return plans[0]
