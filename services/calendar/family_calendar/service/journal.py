@@ -372,12 +372,12 @@ def page(c, after, limit, calendars):
     return dict(shell, events=events, next_after=position, has_more=position < last)
 
 
-def cancelled(c, calendar_ref, a, b, event_refs=None):
-    """Cancelled events of a calendar whose last stored state overlaps [a, b), cancelled under RETENTION ago; with
+def cancelled(c, calendar_refs, a, b, event_refs=None):
+    """Cancelled events of the selected calendars whose last stored state overlaps [a, b), cancelled under RETENTION ago; with
     event_refs, only those."""
     return c.execute(
-        "SELECT * FROM event_states WHERE calendar_ref=%s AND cancelled_at>now()-%s AND start_at<%s AND end_at>%s "
+        "SELECT * FROM event_states WHERE calendar_ref=ANY(%s) AND cancelled_at>now()-%s AND start_at<%s AND end_at>%s "
         "AND (%s::text[] IS NULL OR event_ref=ANY(%s)) ORDER BY start_at,event_ref LIMIT 501",
-        (calendar_ref, RETENTION, b, a, event_refs, event_refs),
+        (calendar_refs, RETENTION, b, a, event_refs, event_refs),
     ).fetchall()
 

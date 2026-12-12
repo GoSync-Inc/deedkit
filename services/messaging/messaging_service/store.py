@@ -1090,7 +1090,7 @@ class Store:
                         'message_id':pending['message'],'reason':fields['download_reason'],
                         **self.dataset(c,p)})
                 raise APIError('not_found', 404)
-            from .file_index import _available,_absent
+            from .file_lifecycle import _available,_absent
             from .attachment_metadata import attachment_fields,processing_phases
             from .file_lifecycle import lifecycle_lock,touch_original
             lifecycle_lock(c)

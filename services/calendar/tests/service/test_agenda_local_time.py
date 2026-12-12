@@ -67,3 +67,39 @@ def test_agenda_with_an_unknown_calendar_zone_keeps_utc_and_omits_local_fields(h
     event = FamilyService(household).agenda(key, ["cal-a"], START, END)["events"][0]
     assert event["start"] == "2026-10-19T09:30:00+00:00" and event["calendar_label"] == "Private"
     assert not {"local_start", "local_end", "timezone"} & set(event)
+
+
+# spec: ANYM-253
+def test_agenda_batches_sources_without_mixing_grants_or_coverage(household, monkeypatch):
+    import pytest
+    from family_calendar.errors import CalendarError
+
+    refs = ['cal-a']
+    for i in range(31):
+        ref = f'other-{i}'
+        household.calendar(ref, 'google-a', f'target-{i}', 'Hidden', 'UTC', 'read')
+        refs.append(ref)
+    for ref in refs:
+        household.grant('family', 'adult-a', ref, SCOPES, 'details' if ref == 'cal-a' else 'busy_only')
+    key = household.agent('agent', 'family', 'adult-a', SCOPES, refs)
+    publish(household)
+    api = FamilyService(household)
+    with household.bound() as db:
+        queries = []
+        original = db.execute
+
+        def counted(sql, *args, **kwargs):
+            queries.append(sql)
+            return original(sql, *args, **kwargs)
+
+        monkeypatch.setattr(db, 'execute', counted)
+        single = api.agenda(key, refs[:1], START, END)
+        count = len(queries)
+        queries.clear()
+        page = api.agenda(key, refs[::-1], START, END)
+        assert page['events'] == single['events']
+        assert [r['calendar_ref'] for r in page['coverage']] == refs[::-1]
+        assert not page['required_sources_complete']
+        assert len(queries) == count
+        with pytest.raises(CalendarError, match='not_found_or_forbidden'):
+            api.agenda(key, ['cal-a', 'not-granted'], START, END)

@@ -1154,21 +1154,27 @@ class Store:
                               WHEN r.ref IN (SELECT ref FROM {t} WHERE {t} MATCH ? AND namespace=?) THEN 1 ELSE 2 END,
                          r.revision DESC, r.ref'''.format(t=table)
                 rank_params = [f'title : ({expression})', ns, f'summary : ({expression})', ns]
-            rows = db.execute(f'SELECT {columns},{snippet} AS snippet FROM {source} WHERE ' + ' AND '.join(where)
-                              + f' ORDER BY {ranking} LIMIT ?', (*params, *rank_params, limit)).fetchall()
+            # Keep FTS ranking and LIMIT inside the page. Read only the chosen hits' bounded
+            # speaker lists and (for browse) the first 320 characters of the indexed text.
+            page = (f'SELECT {columns},{snippet} AS excerpt FROM {source} WHERE ' + ' AND '.join(where)
+                    + f' ORDER BY {ranking} LIMIT ?')
+            excerpt = ("coalesce((SELECT substr(COALESCE(NULLIF(summary,''),transcript),1,320) "
+                       "FROM texts4 WHERE rowid=hit.rid),'')" if expression is None else 'hit.excerpt')
+            rows = db.execute(f"""
+                SELECT hit.*, {excerpt} AS snippet,
+                    (SELECT json_group_array(display) FROM
+                        (SELECT display FROM speakers WHERE ref=hit.ref ORDER BY label LIMIT ?)) AS labels
+                FROM ({page}) hit
+            """, (HIT_SPEAKERS, *params, *rank_params, limit)).fetchall()
             hits = []
             for row in rows:
                 try:
                     derived = derive_metadata(loads(row['metadata']))
                 except (ValueError, TypeError, RecursionError):
                     derived = {'created_at': None, 'started_at': None, 'duration_s': None}
-                text = row['snippet']
-                if expression is None and state == 'ready':  # browse has no match to excerpt: the start of the summary or transcript
-                    found = db.execute("SELECT substr(COALESCE(NULLIF(summary,''),transcript),1,320) FROM texts4 WHERE rowid=?", (row['rid'],)).fetchone()
-                    text = found[0] if found else ''
-                labels = [label[0] for label in db.execute('SELECT display FROM speakers WHERE ref=? ORDER BY label LIMIT ?', (row['ref'], HIT_SPEAKERS))]
                 hits.append({'recording_ref': row['ref'], 'provider_recording_id': row['provider_id'], 'revision': row['revision'],
-                             'title': row['title'], 'snippet': text, 'parts': loads(row['evidence']), **derived, 'speakers': labels})
+                             'title': row['title'], 'snippet': row['snippet'], 'parts': loads(row['evidence']), **derived,
+                             'speakers': loads(row['labels'])})
             return hits
 
     def context(self, account, ref):

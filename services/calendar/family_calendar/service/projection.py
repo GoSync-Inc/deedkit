@@ -60,6 +60,21 @@ class ProjectionMixin:
             p, calendar_ref, "event:read", details=True
         )
 
+    def _agenda_links(self, p, details, occurrences):
+        # Only the requested visible targets. _drift separately authorizes the lesson and checks freshness.
+        pairs = {(ref, e["resource_ref"]) for ref in details for e in occurrences[ref]}
+        if not pairs:
+            return {}
+        refs, resources = zip(*pairs)
+        rows = self.store.query(
+            "SELECT l.* FROM projection_links l JOIN guardian_rules r ON r.id=l.rule_id "
+            "JOIN unnest(%s::text[], %s::text[]) target(cal,res) "
+            "ON l.target_calendar_ref=target.cal AND l.target_resource_ref=target.res "
+            "WHERE r.group_id=%s AND l.state<>'removed'",
+            (list(refs), list(resources), p["group_id"]),
+        )
+        return {(row["target_calendar_ref"], row["target_resource_ref"]): row for row in rows}
+
     def _drift(self, p, link):
         """A link's status as p may know it: from fresh coverage only, and about the lesson only through p's own
         details read of its calendar (authorized apart from the drive); anything else is `unknown`."""

@@ -109,28 +109,35 @@ class FamilyService(ProjectionMixin):
         return dict(p, role=m["role"], member_version=m["version"])
 
     def authorize(self, key, calendar_ref, scope, *, principal_id=None):
+        p, calendars = self._authorize_calendars(key, [calendar_ref], scope, principal_id=principal_id)
+        return p, calendars[calendar_ref]
+
+    def _authorize_calendars(self, key, refs, scope, *, principal_id=None):
         p = self.principal(key, principal_id)
-        c = self.store.one(
+        rows = self.store.query(
             "SELECT c.*,cn.provider,cn.enabled AS connection_enabled,cn.version AS connection_version, "
             "g.scopes AS grant_scopes,g.visibility AS grant_visibility,g.version AS grant_version, "
             "a.visibility AS agent_visibility FROM calendars c JOIN connections cn ON cn.id=c.connection_id "
             "JOIN calendar_grants g ON g.calendar_ref=c.ref JOIN agent_calendars a ON a.calendar_ref=c.ref "
-            "WHERE c.ref=%s AND g.group_id=%s AND g.person_id=%s AND a.principal_id=%s",
-            (calendar_ref, p["group_id"], p["person_id"], p["id"]),
+            "WHERE c.ref=ANY(%s) AND g.group_id=%s AND g.person_id=%s AND a.principal_id=%s",
+            (list(refs), p["group_id"], p["person_id"], p["id"]),
         )
-        if not c or scope not in p["scopes"] or scope not in c["grant_scopes"] or not c["connection_enabled"]:
-            raise CalendarError("not_found_or_forbidden")
-        c["visibility"] = (
-            "busy_only" if "busy_only" in (c["agent_visibility"], c["grant_visibility"]) else "details"
-        )
-        if scope in WRITE:
-            if c["visibility"] == "busy_only" or p["role"] in ("dependent", "helper"):
+        calendars = {row["ref"]: row for row in rows}
+        for calendar_ref in refs:
+            c = calendars.get(calendar_ref)
+            if not c or scope not in p["scopes"] or scope not in c["grant_scopes"] or not c["connection_enabled"]:
                 raise CalendarError("not_found_or_forbidden")
-            if c["privilege"] != "write":
-                raise CalendarError("provider_readonly")
-            if not c["write_enabled"]:
-                raise CalendarError("write_not_enabled")
-        return p, c
+            c["visibility"] = (
+                "busy_only" if "busy_only" in (c["agent_visibility"], c["grant_visibility"]) else "details"
+            )
+            if scope in WRITE:
+                if c["visibility"] == "busy_only" or p["role"] in ("dependent", "helper"):
+                    raise CalendarError("not_found_or_forbidden")
+                if c["privilege"] != "write":
+                    raise CalendarError("provider_readonly")
+                if not c["write_enabled"]:
+                    raise CalendarError("write_not_enabled")
+        return p, calendars
 
     def _scope_hash(self, p, calendars, invitations=False, series=False, carried=False):
         return digest(
@@ -363,12 +370,16 @@ class FamilyService(ProjectionMixin):
             raise CalendarError("invalid_calendar_refs")
         coverage = []
         events = []
-        cancelled = []
-        # Before migration 2 and its grants no link exists: agenda never reads the new tables then.
-        projection_status = projection_status and not self.store.guardian_readiness()
-        for calendar_ref in calendar_refs:
-            p, cal = self.authorize(key, calendar_ref, scope)
-            cov = self.store.one("SELECT * FROM coverage WHERE calendar_ref=%s", (calendar_ref,))
+        refs = list(calendar_refs)
+        p, calendars = self._authorize_calendars(key, refs, scope)
+        by_ref, occurrences = self.store.agenda_window(refs, a, b)
+        details = [ref for ref in refs if calendars[ref]["visibility"] == "details"]
+        links = {}
+        if projection_status and self.rule_reader(p) and not self.store.guardian_readiness():
+            links = self._agenda_links(p, details, occurrences)
+        for calendar_ref in refs:
+            cal = calendars[calendar_ref]
+            cov = by_ref.get(calendar_ref)
             complete = bool(
                 cov
                 and cov["status"] == "complete"
@@ -390,11 +401,7 @@ class FamilyService(ProjectionMixin):
                 zone = None  # a bad stored zone must not fail the whole agenda; UTC fields remain
             # The label follows the calendars() visibility rule: busy_only callers never see the real one.
             label = cal["label"] if cal["visibility"] == "details" else "Calendar"
-            for e in self.store.query(
-                "SELECT * FROM occurrences WHERE calendar_ref=%s AND start_at<%s AND end_at>%s "
-                "ORDER BY start_at LIMIT 501",
-                (calendar_ref, b, a),
-            ):
+            for e in occurrences[calendar_ref]:
                 event = {
                     "calendar_ref": calendar_ref,
                     "start": e["start_at"].isoformat(),
@@ -412,14 +419,7 @@ class FamilyService(ProjectionMixin):
                     )
                 if cal["visibility"] == "details":
                     event.update(event_ref=e["ref"], **e["details"])
-                    # Links are rule data: only for a caller that opts in under its rule-read ceiling (ANYM-436).
-                    link = projection_status and self.rule_reader(p) and self.store.one(
-                        # Link only: the lesson is read in _drift, after its own authorization and freshness.
-                        "SELECT l.* FROM projection_links l JOIN guardian_rules r ON r.id=l.rule_id "
-                        "WHERE r.group_id=%s AND l.state<>'removed' AND l.target_calendar_ref=%s "
-                        "AND l.target_resource_ref=%s",
-                        (p["group_id"], calendar_ref, e["resource_ref"]),
-                    )
+                    link = links.get((calendar_ref, e["resource_ref"]))
                     if link:
                         event["projection"] = {
                             "link_id": link["id"],
@@ -428,10 +428,7 @@ class FamilyService(ProjectionMixin):
                             "operation_id": link["operation_id"],
                         }
                 events.append(event)
-            if cal["visibility"] == "details":
-                cancelled.extend(self._cancelled(calendar_ref, a, b, event_refs or None))
-        if len(events) > 500:
-            raise CalendarError("coverage_incomplete")
+        cancelled = self._cancelled(details, a, b, event_refs or None) if details else []
         result = {
             "events": sorted(events, key=lambda x: x["start"]),
             "coverage": coverage,
@@ -444,7 +441,7 @@ class FamilyService(ProjectionMixin):
                 result["cancelled_incomplete"] = True
         return result
 
-    def _cancelled(self, calendar_ref, a, b, event_refs=None):
+    def _cancelled(self, calendar_refs, a, b, event_refs=None):
         """Events of the window cancelled in the last 30 days, from their last stored state (ANYM-565 criterion 5):
         the event_ref a calendar.event.cancelled names stays readable, by its window or by event_refs. Nothing before
         migration 8 and its grants."""
@@ -453,9 +450,9 @@ class FamilyService(ProjectionMixin):
                 "SELECT coalesce(has_table_privilege(to_regclass('event_states'),'SELECT'),false) AS ok"
             ).fetchone()["ok"]:
                 return []
-            rows = journal.cancelled(c, calendar_ref, a, b, event_refs)
+            rows = journal.cancelled(c, calendar_refs, a, b, event_refs)
         return [
-            {"calendar_ref": calendar_ref, "event_ref": r["event_ref"], "status": "cancelled",
+            {"calendar_ref": r["calendar_ref"], "event_ref": r["event_ref"], "status": "cancelled",
              "start": r["start_at"].isoformat(),
              "end": (r["start_at"] if r["details"].get("instant") else r["end_at"]).isoformat(),
              "busy": r["busy"], "cancelled_at": r["cancelled_at"].isoformat(), **r["details"]}

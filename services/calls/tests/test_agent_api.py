@@ -500,3 +500,21 @@ async def test_capabilities_report_enforced_limits(tmp_path):
     }
     assert caps["live_call_verification"] == "not_claimed"
     service.close()
+
+
+# spec: ANYM-392
+def test_owned_brief_page_reads_status_in_one_statement_at_depth(tmp_path):
+    service = VoiceService(tmp_path / 'data')
+    with service.db as db:
+        db.executemany("INSERT INTO briefs VALUES (?,?)", [
+            (str(i), json.dumps(dict(id=str(i), owner_principal='a' if i % 2 else 'b')))
+            for i in range(1000)])
+        db.execute("INSERT INTO calls VALUES('c1','3',?)", (json.dumps({'status': 'done'}),))
+    statements = []
+    service.db.set_trace_callback(statements.append)
+    rows = service.owned_page('briefs', 'a', 20, 480)
+    service.db.close()
+    assert [r['id'] for r in rows] == [str(i) for i in range(39, 0, -2)]
+    assert (rows[-2]['call_id'], rows[-2]['call_status']) == ('c1', 'done')
+    assert rows[-1]['call_id'] is rows[-1]['call_status'] is None
+    assert len(statements) == 1

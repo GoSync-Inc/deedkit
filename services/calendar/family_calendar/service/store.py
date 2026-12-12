@@ -351,6 +351,22 @@ class Store:
         rows = self.query(statement, args)
         return rows[0] if rows else None
 
+    def agenda_window(self, refs, a, b):
+        """Coverage and bounded occurrences for an already authorized set of calendars."""
+        by_ref = {row["calendar_ref"]: row for row in self.query(
+            "SELECT * FROM coverage WHERE calendar_ref=ANY(%s)", (refs,)
+        )}
+        rows = self.query(
+            "SELECT * FROM occurrences WHERE calendar_ref=ANY(%s) AND start_at<%s AND end_at>%s "
+            "ORDER BY start_at LIMIT 501", (refs, b, a)
+        )
+        if len(rows) > 500:
+            raise CalendarError("coverage_incomplete")
+        occurrences = {ref: [] for ref in refs}
+        for row in rows:
+            occurrences[row["calendar_ref"]].append(row)
+        return by_ref, occurrences
+
     def person(self, person_id, label):
         self.query(
             "INSERT INTO people VALUES (%s,%s) ON CONFLICT(id) DO UPDATE SET label=excluded.label",

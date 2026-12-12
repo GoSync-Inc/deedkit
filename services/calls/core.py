@@ -333,16 +333,23 @@ class VoiceService:
 
     def owned_page(self,table,owner_principal,limit,offset):
         """Newest-first bodies of one principal only; events stay in their own table."""
-        path={'briefs':'$.owner_principal','calls':'$.brief.owner_principal'}[table]
+        args = (owner_principal, limit, min(offset, 2**62))
         with self.lock:
-            rows=[json.loads(r[0]) for r in self.db.execute(
-                f"SELECT body FROM {table} WHERE json_extract(body,?)=? ORDER BY rowid DESC LIMIT ? OFFSET ?",
-                (path,owner_principal,limit,min(offset,2**62)))]
-            if table=='briefs':
-                for b in rows:
-                    call=self.db.execute("SELECT id,json_extract(body,'$.status') FROM calls WHERE brief_id=?",(b['id'],)).fetchone()
-                    b['call_id'],b['call_status']=call or (None,None)
-            return rows
+            if table == 'briefs':
+                rows = self.db.execute("""
+                    SELECT page.body,c.id,json_extract(c.body,'$.status')
+                    FROM (SELECT id,body,rowid AS pos FROM briefs
+                          WHERE json_extract(body,'$.owner_principal')=?
+                          ORDER BY rowid DESC LIMIT ? OFFSET ?) page
+                    LEFT JOIN calls c ON c.brief_id=page.id ORDER BY page.pos DESC
+                """, args)
+                return [dict(json.loads(body), call_id=ident, call_status=status)
+                        for body, ident, status in rows]
+            if table != 'calls':
+                raise KeyError(table)
+            return [json.loads(row[0]) for row in self.db.execute(
+                "SELECT body FROM calls WHERE json_extract(body,'$.brief.owner_principal')=? "
+                "ORDER BY rowid DESC LIMIT ? OFFSET ?", args)]
 
     def connecting(self,identity):
         with self.lock:

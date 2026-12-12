@@ -483,3 +483,55 @@ def main(argv=None):
 
 if __name__=='__main__':
     raise SystemExit(main())
+
+
+def _available(files, row):
+    """Fast presence check; the worker verifies the entire digest before index.
+
+    Originals are immutable. This does not promise to detect post-index bit rot;
+    integrity checking belongs to the storage/backup verification path.
+    """
+    if not re.fullmatch('[a-f0-9]{64}', row['sha256']):
+        return False
+    try:
+        fd = os.open(Path(files) / row['sha256'], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            return stat.S_ISREG(info.st_mode) and info.st_size == row['bytes']
+        finally:
+            os.close(fd)
+    except OSError:
+        return False
+
+
+def _absent(files, row):
+    """Confirm an absent CAS entry, excluding an unavailable root or invalid entry."""
+    if not re.fullmatch('[a-f0-9]{64}', row['sha256']):
+        return False
+    try:
+        root = os.open(files, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            try:
+                os.stat(row['sha256'], dir_fd=root, follow_symlinks=False)
+            except FileNotFoundError:
+                return True
+            return False
+        finally:
+            os.close(root)
+    except OSError:
+        return False
+
+
+def original_residency(files, row, connection=None):
+    """Require an accessible CAS root and completed eviction evidence before exposing absent originals' text."""
+    if _available(files, row):
+        return 'resident'
+    if not _absent(files, row):
+        return 'missing'
+    if 'original_residency' in row:
+        evicted = row['original_residency'] == 'evicted'
+    elif connection is not None:
+        evicted = is_managed_evicted(connection, row['sha256'], row['bytes'])
+    else:
+        evicted = False
+    return 'evicted' if evicted else 'missing'
