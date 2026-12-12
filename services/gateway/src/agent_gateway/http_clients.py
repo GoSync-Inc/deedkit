@@ -5,7 +5,9 @@ from collections import deque
 from contextlib import asynccontextmanager
 import hashlib
 import json
+import logging
 import time
+import uuid
 from urllib.parse import urlsplit
 
 import httpx
@@ -131,6 +133,40 @@ class UploadRate:
         times.append(now)
 
 
+READ_FIELDS = ('lock_ms', 'screen_ms', 'tree_ms', 'file_ms', 'encode_ms', 'gzip_ms', 'json_bytes')
+
+
+@asynccontextmanager
+async def backend_slot(budget, module, operation, headers):
+    """Keep device read timing separate from the fixed-format MCP duration line."""
+    if module != 'android' or operation not in ('observe', 'download'):
+        async with budget.slot():
+            yield None
+        return
+    started = time.monotonic()
+    row = {'android_read': operation, 'trace': uuid.uuid4().hex}
+    headers.update({'X-Deedkit-Read': 'timing-v1', 'Accept-Encoding': 'gzip'})
+    try:
+        async with budget.slot():
+            row['queue_ms'] = int((time.monotonic()-started)*1000)
+            yield row
+    finally:
+        try:
+            row['total_ms'] = int((time.monotonic()-started)*1000)
+            logging.getLogger('uvicorn.error').info(json.dumps(row, separators=(',', ':')))
+        except Exception:  # noqa: BLE001 - diagnostics must not change a read or mask a timeout
+            pass
+
+
+def read_timings(row, response):
+    try:
+        values = json.loads(response.headers.get('X-Deedkit-Read-Timing', '{}'))
+        if isinstance(values, dict):
+            row.update({k: values[k] for k in READ_FIELDS if type(values.get(k)) is int and 0 <= values[k] <= 2**31})
+    except (ValueError, RecursionError):
+        pass
+
+
 class Clients:
     def __init__(self, deployment, transports=None, *, messaging_url=None):
         self.deployment, self.transports = deployment, transports or {}
@@ -207,28 +243,39 @@ class Clients:
             if arguments.get("wait_s") == 29:
                 query = {"wait_s": 29}
                 payload = {k: v for k, v in arguments.items() if k != "wait_s"}
-        async with budget.slot():
+        headers = {"Authorization": "Bearer " + key}
+        async with backend_slot(budget, module, operation, headers) as timing:
+            requested = time.monotonic()
             try:
                 async with (
                     asyncio.timeout(10 if uploading else 35),
                     client.stream(
-                        method, path, headers={"Authorization": "Bearer " + key}, params=query, json=payload
+                        method, path, headers=headers, params=query, json=payload
                     ) as response,
                 ):
                     if module == agents.MODULE:
                         return await agents_answer(response, operation, arguments)
+                    if timing is not None:
+                        received = time.monotonic()
+                        timing.update(headers_ms=int((received-requested)*1000), status=response.status_code)
+                        read_timings(timing, response)
                     failed = response.status_code >= 500 or response.status_code in (301, 302, 303, 307, 308)
                     body = bytearray()
                     maximum = 65536 if failed else 8 * 1024 * 1024
                     if not failed and module == "android" and operation == "observe":
                         maximum = 24 * 1024 * 1024  # bounded PNG base64 plus UI hierarchy
-                    async for chunk in response.aiter_bytes(65536):
-                        if len(body) + len(chunk) > maximum:
-                            if failed:
-                                body.clear()
-                                break
-                            raise Denied("backend_response_too_large", 503)
-                        body.extend(chunk)
+                    try:
+                        async for chunk in response.aiter_bytes(65536):
+                            if len(body) + len(chunk) > maximum:
+                                if failed:
+                                    body.clear()
+                                    break
+                                raise Denied("backend_response_too_large", 503)
+                            body.extend(chunk)
+                    finally:
+                        if timing is not None:
+                            timing.update(transfer_ms=int((time.monotonic()-received)*1000),
+                                          wire_bytes=response.num_bytes_downloaded)
                     if failed:
                         try:
                             failure = json.loads(body)
@@ -259,6 +306,8 @@ class Clients:
                         raise error
                     return result
             except (httpx.HTTPError, ValueError, TimeoutError) as failure:
+                if timing is not None:
+                    timing['failed'] = True
                 error = Denied("backend_unavailable", 503)
                 error.detail = {"error": "backend_unavailable", "reason":
                     "gateway_timeout" if isinstance(failure, (TimeoutError, httpx.TimeoutException))

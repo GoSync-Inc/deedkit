@@ -398,3 +398,38 @@ def test_maestro_authoring_requires_no_device_action_and_resolves_only_owned_flo
     assert post(service, 'maestro', {'action': 'validate', 'name': 'search',
                                     'version': saved['version'], 'parameters': {'QUERY': 'hello'}}, key='two').status_code != 200
     assert not (service[1] / 'executions').exists()
+
+
+# spec: ANYM-951
+def test_private_screen_and_file_transport_reduces_wire_bytes_preserving_exact_png(service):
+    import random
+    from PIL import Image
+    original = Image.frombytes('RGB', (540, 1200), random.Random(48).randbytes(540 * 1200 * 3))
+    path = service[1] / 'screenshot.png'
+    original.save(path)
+    token = session(service)
+
+    def read(operation, body, compress=True):
+        headers = {'Authorization': 'Bearer one', 'Accept-Encoding': 'gzip' if compress else 'identity',
+                   'X-Deedkit-Read': 'timing-v1'}
+        response = service[0].post('/v1/' + operation, headers=headers, json=body)
+        assert response.status_code == 200
+        metrics = json.loads(response.headers['X-Deedkit-Read-Timing'])
+        assert all(type(v) is int and v >= 0 for v in metrics.values())
+        assert metrics['json_bytes'] == len(response.content)
+        if compress:
+            assert response.headers['content-encoding'] == 'gzip'
+            assert int(response.headers['content-length']) < len(response.content) * .82
+        else:
+            assert 'content-encoding' not in response.headers
+        return response.json(), metrics
+
+    observed, metrics = read('observe', dict(device_id='home',session_id=token,image_mode='both'))
+    assert {'lock_ms','screen_ms','tree_ms','encode_ms','gzip_ms'} <= metrics.keys()
+    assert base64.b64decode(observed['image']['data']) == path.read_bytes()
+    args = dict(file_id=observed['image_file']['file_id'],length=4194304)
+    body, metrics = read('download', args)
+    assert 'file_ms' in metrics and 'screen_ms' not in metrics
+    assert body == read('download', args, compress=False)[0]
+    assert base64.b64decode(body['data_base64']) == path.read_bytes()
+    assert 'X-Deedkit-Read-Timing' not in post(service, 'download', args).headers

@@ -74,6 +74,40 @@ result includes image size and SHA-256, plus the UI nodes. The REST result carri
 the PNG as base64. Password nodes omit their text and content description.
 Secure Android screens may withhold screenshots or hierarchy information.
 
+### Choosing a small read or a short flow
+
+When the managed hierarchy is available, try `screenshot=false, hierarchy=true`
+to check a text label. For a known visual region, pass `crop` with `x, y, w, h`
+in device pixels. The host captures a full PNG and sends the requested region.
+Use a full frame for an unfamiliar layout or a map. Keep `image_origin` when
+translating a cropped result back to screen coordinates.
+
+With an existing session and `android_run_flow`, group a few predictable
+steps that have verifiable outcomes. For example, select a shop, wait for the
+expected product with `extendedWaitUntil`, then read its price using a named
+`copyTextFrom`. End the group before a choice that needs the owner. On an
+unexpected screen inspect the receipt and current state. Never replay a batch
+whose outcome is unknown. A conversation through `android_task` keeps using
+its own agent and tools. This example requires no change to that conversation.
+
+### Private observation and download timing
+
+The gateway opts in to gzip on these two private JSON reads. The host uses it
+for bodies of at least 64 KiB when smaller. MCP data, image coordinates, file
+offsets and checksums use the original bytes. An older host can reply in plain
+JSON. The gateway's size limit still applies to decoded content.
+
+One gateway diagnostic per read has `android_read`, an ephemeral `trace`,
+and integer timings in milliseconds. `queue_ms` covers gateway admission,
+`headers_ms` includes host work and the network round trip, and `transfer_ms`
+covers reading and decompressing the body. `wire_bytes` counts body bytes
+before decompression, including partial downloads. The host reports lock
+admission (including any worker cleanup), screen and tree branches, file read,
+JSON encoding and compression when applicable. Parallel branches overlap.
+Missing fields mean the phase was unavailable or never reached. The separate
+MCP call duration line is unchanged. No image, argument, owner or device
+identifier is included.
+
 ## Install on the USB host
 
 Install Android SDK Platform Tools from Google's official distribution and

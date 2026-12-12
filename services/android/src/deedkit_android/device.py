@@ -138,15 +138,26 @@ class Devices:
         return [{"device_id": name, "state": states.get(self.config.devices[name], "disconnected")}
                 for name in allowed]
 
-    async def observe(self, owner, device, session, screenshot=True, hierarchy=True, image_mode="inline", crop=None):
+    async def observe(self, owner, device, session, screenshot=True, hierarchy=True, image_mode="inline", crop=None, *, timings=None):
+        async def timed(name, job):
+            started = time.monotonic()
+            try:
+                return await job
+            finally:
+                if timings is not None:
+                    timings[name] = int((time.monotonic()-started)*1000)
+
+        started = time.monotonic()
         async with self.locked(owner, device, session):
+            if timings is not None:
+                timings['lock_ms'] = int((time.monotonic()-started)*1000)
             result = {"device_id": device, "observed_at": time.time(),
                       "coordinate_space": "device_pixels", "resized": False}
             jobs = []
             if screenshot:
-                jobs.append(self.capture_image(owner, device, image_mode, crop))
+                jobs.append(timed("screen_ms", self.capture_image(owner, device, image_mode, crop)))
             if hierarchy:
-                jobs.append(self.capture_hierarchy(device))
+                jobs.append(timed("tree_ms", self.capture_hierarchy(device)))
             tasks = [asyncio.create_task(job) for job in jobs]
             try:
                 for part in await asyncio.gather(*tasks):
