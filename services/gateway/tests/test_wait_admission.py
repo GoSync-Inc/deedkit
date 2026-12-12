@@ -148,3 +148,55 @@ def test_the_wait_pool_has_its_own_connections():
             assert http_clients.WAIT_ADMISSION[("messaging", "search")][0] == "searches"
 
     asyncio.run(run())
+
+
+# spec: ANYM-951
+def test_observation_timings_are_numeric_only_and_transport_local(caplog):
+    import gzip
+    import logging
+    payload = {'elements': [{'text':'synthetic-private-text'}]}
+
+    async def check():
+        async def handle(request):
+            assert request.headers['X-Deedkit-Read'] == 'timing-v1'
+            assert request.headers['Accept-Encoding'] == 'gzip'
+            metrics = {'tree_ms':4, 'lock_ms':'synthetic-private-lock', 'other':3}
+            return httpx.Response(200,content=gzip.compress(json.dumps(payload).encode()),
+                headers={'Content-Encoding':'gzip','X-Deedkit-Read-Timing':json.dumps(metrics)})
+
+        deployment = {'modules':['android'], 'backends':{'android':{'url':'http://android'}}}
+        async with Clients(deployment, {'android':httpx.MockTransport(handle)}) as clients:
+            assert await clients.call('android','observe','synthetic-private-key',{}) == payload
+
+    with caplog.at_level(logging.INFO, logger='uvicorn.error'):
+        asyncio.run(check())
+    row, = [json.loads(r.message) for r in caplog.records if 'android_read' in r.message]
+    assert row['tree_ms']==4 and 'lock_ms' not in row and 'other' not in row
+    assert not any('synthetic-private' in str(v) for v in row.values())
+    assert {'queue_ms','headers_ms','transfer_ms','wire_bytes','trace','total_ms'} <= row.keys()
+
+
+# spec: ANYM-951
+def test_download_timeout_preserves_partial_transfer_measurement_without_file_data(caplog):
+    import logging
+
+    class Partial(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'x' * 70000
+            raise httpx.ReadTimeout("private-test")
+
+    async def check():
+        async def handle(request):
+            return httpx.Response(200, stream=Partial())
+
+        deployment = {'modules':['android'], 'backends':{'android':{'url':'http://android'}}}
+        async with Clients(deployment, {'android':httpx.MockTransport(handle)}) as clients:
+            with pytest.raises(Denied) as denied:
+                await clients.call('android','download','synthetic',{'file_id':'private-test'})
+            assert denied.value.detail['reason'] == 'gateway_timeout'
+
+    with caplog.at_level(logging.INFO, logger='uvicorn.error'):
+        asyncio.run(check())
+    row, = [json.loads(r.message) for r in caplog.records if 'android_read' in r.message]
+    assert row['wire_bytes'] == 70000 and row['transfer_ms'] >= 0 and row['failed']
+    assert 'private-test' not in str(row)

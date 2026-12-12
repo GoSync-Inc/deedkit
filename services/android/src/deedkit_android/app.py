@@ -1,13 +1,16 @@
 """Authenticated HTTP backend for the gateway's reviewed android_* tools."""
 
+import asyncio
 import base64
+import gzip
 from contextlib import asynccontextmanager
 import functools
 import hashlib
 import json
+import time
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import AliasChoices, Field, ValidationError
 from typing import Literal
 
@@ -22,6 +25,23 @@ from .field_errors import entries as field_errors
 from .guard import Rules
 from .store import Store, identifier
 from .uiautomator import reference as ui_reference
+
+
+def read_response(result, timings, compress):
+    """Private transport only. JSON and any PNG or byte range inside it are lossless."""
+    started = time.monotonic()
+    body = JSONResponse(result).body
+    timings.update(json_bytes=len(body), encode_ms=int((time.monotonic()-started)*1000))
+    headers = {'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding, X-Deedkit-Read'}
+    if compress and len(body) >= 65536:
+        started = time.monotonic()
+        smaller = gzip.compress(body, compresslevel=1)
+        timings['gzip_ms'] = int((time.monotonic()-started)*1000)
+        if len(smaller) < len(body):
+            body = smaller
+            headers['Content-Encoding'] = 'gzip'
+    headers['X-Deedkit-Read-Timing'] = json.dumps(timings, separators=(',', ':'))
+    return Response(body, headers=headers, media_type='application/json')
 
 
 class Device(Strict):
@@ -318,8 +338,9 @@ def create_app(config_path, agent_url=None):
             if args['action'] == 'release':
                 await request.app.state.agents.supervision.released(owner, device, args['session_id'])
         elif operation == "observe":
+            timings = {}
             result = await devices.observe(owner, device, args["session_id"], args["screenshot"], args["hierarchy"],
-                                           args["image_mode"], args["crop"])
+                                           args["image_mode"], args["crop"], timings=timings)
         elif operation == "execute":
             if any(len(arg) > 16384 or "\x00" in arg for arg in args["argv"]):
                 raise Refused("invalid_arguments", 422, [{"field": "argv", "reason": "size"}])
@@ -387,6 +408,7 @@ def create_app(config_path, agent_url=None):
                 raise Refused("device_busy")
             result = store.delete_file(owner, identifier(args["file_id"]))
         else:
+            started = time.monotonic()
             path = store.file(owner, identifier(args["file_id"]))
             size = path.stat().st_size
             if args["offset"] > size:
@@ -401,6 +423,9 @@ def create_app(config_path, agent_url=None):
                       "chunk_sha256": hashlib.sha256(content).hexdigest()}
             if not result["eof"]:
                 result.update(next_action="read_next_chunk", max_length=4194304)
+            timings = {'file_ms': int((time.monotonic()-started)*1000)}
+        if operation in {'observe', 'download'} and request.headers.get('x-deedkit-read') == 'timing-v1':
+            return await asyncio.to_thread(read_response, result, timings, request.headers.get('accept-encoding') == 'gzip')
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     return app
