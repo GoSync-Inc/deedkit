@@ -220,10 +220,16 @@ def create_app(config_path, agent_url=None):
             page = control.feed.read_source(principal, principal.id, args.device_id, args.after, args.limit)
             if page['events']:
                 return page
-            changed = await bb_relay.refresh(configuration, request.headers.get('authorization', ''), principal,
-                                             args.device_id, request.app.state.store, control)
-            if not changed:
+            auth = request.headers.get('authorization', '')
+            wait = request.query_params.get('wait_s') == '29'
+            changed = await bb_relay.refresh(configuration, auth, principal, args.device_id,
+                                             request.app.state.store, control, wait=wait)
+            if not wait and not changed:
                 return page
+            current = configuration.authenticate(auth)
+            if current.id != principal.id or 'android:read' not in current.permissions or args.device_id not in current.devices:
+                raise Refused('forbidden', 403)
+            principal = current
             return control.feed.read_source(principal, principal.id, args.device_id, args.after, args.limit)
         except OrderRefused as error:
             raise Refused(str(error)) from None

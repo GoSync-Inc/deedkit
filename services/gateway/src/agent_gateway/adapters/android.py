@@ -64,10 +64,12 @@ def content(name, result):
             ImageContent(type="image", mimeType="image/png", data=encoded)], structured
 
 
-async def wake_step(dispatch):
+async def wake_step(dispatch, *, wait=False):
     """Bounded metadata producer. Root-configured routes/credentials only; no subscription/provider ACK."""
     from ..android_wake_bridge import Route, step
     snapshot = dispatch.policy.load()
+    # A blocked device must never hold up a second route.
+    wait = wait and sum(b['enabled'] for b in snapshot.get('android_wakes', [])) == 1
     statuses = []
     for binding in snapshot.get('android_wakes', []):
         route = Route(**{k: binding[k] for k in ('owner_id', 'device_id', 'source_id', 'auth_epoch', 'enabled')})
@@ -97,10 +99,11 @@ async def wake_step(dispatch):
 
         async def read_source(after, limit):
             return await call('android', 'order_source', {'device_id': route.device_id,
-                'source_id': route.source_id, 'auth_epoch': route.auth_epoch, 'after': after, 'limit': limit})
+                'source_id': route.source_id, 'auth_epoch': route.auth_epoch, 'after': after, 'limit': limit,
+                **({'wait_s': 29} if wait else {})})
 
         try:
-            async with asyncio.timeout(10):
+            async with asyncio.timeout(35 if wait else 10):
                 statuses.append(await step(route,
                     read_cursor=lambda device: call('messaging', 'android-wakes/state', {'device_id': device}),
                     read_source=read_source,
@@ -114,8 +117,13 @@ async def wake_step(dispatch):
 async def wake_loop(dispatch, status):
     """One task owned by the existing gateway lifespan; bounded reads, no native or phone process."""
     while True:
+        started = asyncio.get_running_loop().time()
         try:
-            status[:] = await wake_step(dispatch)
+            status[:] = await wake_step(dispatch, wait=True)
         except (Denied, OSError, ValueError):
             status[:] = [{'status': 'held', 'reason': 'android_wake_policy_unavailable'}]
-        await asyncio.sleep(30)
+        # Old Android hosts ignore the query parameter. Empty reads still run at most once per
+        # period. After a confirmed cursor advance, drain the next page without a 30 s gap.
+        elapsed = asyncio.get_running_loop().time() - started
+        staged = any(row.get('status') == 'staged' for row in status)
+        await asyncio.sleep(0 if staged else max(0, 30 - elapsed))

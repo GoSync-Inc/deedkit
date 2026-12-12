@@ -69,6 +69,8 @@ def admission(tools, module, operation, arguments):
     """The pool of one call: uploads, searches, waits or metadata."""
     if module == "messaging" and operation == "upload_file_chunk":
         return "uploads"
+    if (module, operation) == ("android", "order_source") and arguments.get("wait_s") == 29:
+        return "waits"  # Private relay, never advertised as an MCP tool.
     if (module, operation) not in tools:
         return "metadata"
     pool, waits = WAIT_ADMISSION.get((module, operation), ("waits", lambda a: (a.get("wait_s") or 0) > 0))
@@ -202,6 +204,9 @@ class Clients:
             path = '/internal/v1/bb-conversation-capabilities'
         if module == 'android' and operation == 'order_source':
             path = '/internal/v1/order-source'  # private producer path, never a public catalog operation
+            if arguments.get("wait_s") == 29:
+                query = {"wait_s": 29}
+                payload = {k: v for k, v in arguments.items() if k != "wait_s"}
         async with budget.slot():
             try:
                 async with (
