@@ -23,6 +23,7 @@ class _Admission:
         if not self.semaphore.acquire(blocking=False):
             raise APIError('service_busy', 503)
         self.lock = threading.Lock()
+        self.empty_read = None
         self.closed = False
         self.reading = False
 
@@ -33,10 +34,12 @@ class _Admission:
                 return None
             self.reading = True
         try:
+            READ_SCOPE.admission = self
             READ_SCOPE.version = None
             page = store.fetch_subscription_events(token, subscription_id, limit=limit)
             return page, READ_SCOPE.version
         finally:
+            READ_SCOPE.admission = None
             with self.lock:
                 self.reading = False
                 if self.closed:
@@ -219,6 +222,22 @@ def fetch_subscription_events(store, c, p, subscription_id, *, limit=50):
     page.update(receipt=receipt, receipt_expires_at=issued['expires_at'].isoformat(),
         positions=server_positions(c, row, consumption['acked_through']))
     return page
+
+
+def note_wait_poll(p, page):
+    """Only repeated empty reads of the same authorized wait share its initial audit.
+
+    Run inside the transaction. A failed commit ends this admission, and
+    errors, data and receipt issuance always keep their own audit trail.
+    """
+    wait = getattr(READ_SCOPE, 'admission', None)
+    if wait is None or page['items'] or (page.get('module') or {}).get('items') or page['receipt']:
+        return
+    state = page['subscription']
+    signature = (p['id'], p['key_id'], p['scope_version'], p['key_permission_version'],
+                 state['subscription_id'], state['version'], state['state'], page['ack_version'])
+    p['_repeat_empty_wait'] = wait.empty_read == signature
+    wait.empty_read = signature
 
 
 def ack_subscription_events(store, c, p, subscription_id, receipt, version):

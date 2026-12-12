@@ -449,6 +449,8 @@ def conversation_state(c,p,account,chat,*,titles=None):
             enrich(c,[fallback],p,titles=titles);decorate_messages(c,p,[fallback])
     attention=[]
     if info['chat_type']=='group':
+        # Avoid compiling a large plan for a bounded group read, as list_chats does.
+        c.execute("SET LOCAL jit=off")
         projection=(BASE+", CASE WHEN gs.platform='whatsapp' AND "+group_after_owner_sql('gs.platform',same_time=True)+
             " THEN 'ambiguous' ELSE 'open' END AS attention_status")
         attention=c.execute('''WITH group_scope AS (SELECT %s::text AS account,%s::text AS chat,

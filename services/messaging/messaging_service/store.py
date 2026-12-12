@@ -437,7 +437,8 @@ class Store:
                         # was committed, and the failure is audited on a fresh connection instead of the closed one, so
                         # a known refusal (ANYM-748: chat_guard_unavailable, nothing queued) is never masked.
                         late = c.closed
-                    if operation:
+                    if operation and not (operation == 'fetch_subscription_events' and failure is None
+                                          and p.get('_repeat_empty_wait')):
                         outcome = 'ok' if failure is None else ('denied' if isinstance(failure, APIError) else 'error')
                         entry = (p, operation, outcome,
                                  failure.code if isinstance(failure, APIError) else ('operation_failed' if failure else None))
@@ -1221,12 +1222,12 @@ class Store:
         return project_page(page, *view)
 
     def fetch_subscription_events(self, token, subscription_id, *, limit=50, detail=None, include=None):
-        from .subscription_consumption import COMPACT_READS, READ_SCOPE, fetch_subscription_events, page_detail, project_page
+        from .subscription_consumption import COMPACT_READS, READ_SCOPE, fetch_subscription_events, note_wait_poll, page_detail, project_page
         view = page_detail(detail, include)
         with self.authorized(token, 'fetch_subscription_events') as (c, p):
             page = fetch_subscription_events(self, c, p, subscription_id, limit=limit)
+            note_wait_poll(p, page)
             scope = p['scope_version']
-        # The scope this read used, for wait_for_subscription_events' poll in this thread (its count, ANYM-826).
         READ_SCOPE.version = scope
         if view[0] == 'compact':
             # ANYM-826: counted after the read and its receipt committed, off the request path.

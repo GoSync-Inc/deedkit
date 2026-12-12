@@ -2621,3 +2621,51 @@ def test_post_reads_retry_after_only_from_a_complete_429_or_503_head():
                   b'Wed, 28 Oct 2026 12:10:00 GMT, Wed, 28 Oct 2026 12:20:00 GMT', b'Wed, 28 Oct 2026 12:10:00 GMT \xc3\xa9',
                   b'Wed, 28 Xyz 2026 12:10:00 GMT', b'Wed, 28 Oct 2026 12:10:00 +0000', b'600 seconds'):
         assert retry_after_seconds(b'HTTP/1.1 503 x\r\nRetry-After: ' + value, now) is None
+
+
+# spec: ANYM-217
+def test_one_wait_audits_empty_polls_once_but_keeps_receipts_and_denials(seeded, monkeypatch):
+    from messaging_service import subscription_consumption as consumption
+    store, _, _ = seeded
+    token = identity(store)
+    sid = subscription(store, token)
+    read = store.fetch_subscription_events
+    polls = []
+
+    def audit():
+        with store.pool.connection() as c:
+            return [r['outcome'] for r in c.execute("""SELECT outcome FROM audit_log
+                WHERE operation='fetch_subscription_events' ORDER BY occurred_at,id""")]
+
+    def poll(*args, **kwargs):
+        polls.append(1)
+        if len(polls) == 3:
+            emit(store)
+            match_subscriptions(store)
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'fetch_subscription_events', poll)
+    async def scenario():
+        page = await consumption.wait_for_subscription_events(store, token, sid, timeout=5)
+        assert page['receipt'] and len(polls) == 3
+        assert audit() == ['ok', 'ok']  # first authorized page and issuance
+        empty = subscription(store, token)
+        for _ in range(2):
+            waited = await consumption.wait_for_subscription_events(store, token, empty, timeout=0.6)
+            assert waited['wait_status'] == 'timeout'
+        assert audit() == ['ok'] * 4
+        for _ in range(2):
+            await asyncio.to_thread(read, token, empty)
+        assert audit() == ['ok'] * 6
+        other = identity(store, 'no-access')
+        def deny(*a, **kw):
+            if polls[-1] == 2:
+                return read(other, empty)
+            polls.append(2)
+            return read(*a, **kw)
+        monkeypatch.setattr(store, 'fetch_subscription_events', deny)
+        with pytest.raises(APIError):
+            await consumption.wait_for_subscription_events(store, token, empty, timeout=3)
+        assert audit() == ['ok'] * 7 + ['denied']
+
+    asyncio.run(scenario())

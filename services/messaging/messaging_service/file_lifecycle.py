@@ -404,6 +404,12 @@ def pin_original(c,digest,pinned=True):
     return dict(row)
 
 
+# ANYM-664: is_managed_evicted's rule inside this read, so a pending label adds no query per file.
+RESIDENCY_COLUMN=("CASE WHEN EXISTS(SELECT FROM attachment_residency r JOIN attachment_eviction_journal ej ON ej.id=r.eviction_id"
+    " WHERE r.digest=a.digest AND r.bytes=a.bytes AND r.state='evicted' AND ej.state='completed'"
+    " AND ej.digest=r.digest AND ej.bytes=r.bytes) THEN 'evicted' END AS original_residency")
+
+
 def is_managed_evicted(c,digest,bytes=None):
     _digest(digest)
     return c.execute('''SELECT EXISTS(SELECT FROM attachment_residency r

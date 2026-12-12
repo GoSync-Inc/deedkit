@@ -5,6 +5,7 @@ from contextvars import ContextVar
 
 from .attachment_metadata import attachment_fields, count_media_error, media_fields, media_unavailable
 from .file_extract import ocr_quality
+from .file_lifecycle import RESIDENCY_COLUMN
 from .media_policy import (DESCRIPTION_WAITS, ELIGIBILITY_JOIN, ENRICHMENT_REASON, RECOGNITION_REASON, RECOGNITION_WITHHELD,
     VISIBLE_TEXT_READY)
 
@@ -21,10 +22,6 @@ _TEXT='(CASE WHEN '+_VISIBLE+' THEN e.text_content WHEN '+_EXTRACTED+' THEN f.te
 EXCERPT_COLUMNS=(',CASE WHEN '+_VISIBLE+" THEN 'visible_text' WHEN "+_EXTRACTED+" THEN 'extracted' WHEN "+_TRANSCRIPT+" THEN 'transcript' END AS excerpt_source,"
     'left('+_TEXT+',%s) AS excerpt_head,length('+_TEXT+') AS excerpt_total,'
     'CASE WHEN '+_VISIBLE+' THEN e.truncated WHEN '+_EXTRACTED+' THEN f.truncated WHEN '+_TRANSCRIPT+' THEN e.truncated END AS excerpt_source_truncated,')
-# ANYM-664: is_managed_evicted's rule inside this read, so a pending label adds no query per file.
-RESIDENCY_COLUMN=("CASE WHEN EXISTS(SELECT FROM attachment_residency r JOIN attachment_eviction_journal ej ON ej.id=r.eviction_id"
-    " WHERE r.digest=a.digest AND r.bytes=a.bytes AND r.state='evicted' AND ej.state='completed'"
-    " AND ej.digest=r.digest AND ej.bytes=r.bytes) THEN 'evicted' END AS original_residency")
 EXCERPT_COLUMNS+=RESIDENCY_COLUMN
 
 

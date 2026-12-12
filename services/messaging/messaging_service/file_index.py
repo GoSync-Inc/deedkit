@@ -22,6 +22,7 @@ from psycopg.types.json import Jsonb
 
 from .file_extract import (Extraction, MEASURED_PROCESSOR_VERSION, ocr_quality, MAX_INPUT_BYTES, MAX_TEXT_CHARS, PROCESSOR_VERSION, extract_original,
                           extraction_profile, valid_metadata)
+from .file_lifecycle import RESIDENCY_COLUMN
 from .field_errors import cursor_refusal, date_range_refusal
 from .policy import scope_filter, targets
 from . import resource_admission
@@ -44,7 +45,7 @@ COLUMNS = '''a.id AS attachment_id,a.message AS message_id,a.filename,a.mime,a.b
         WHERE message=m.id AND revision=m.revision) AS media_kind,
     f.state AS status,f.extractor,f.truncated,f.error_code,f.indexed_at,
     f.processor_version,(f.extraction_metadata-'page_spans'-'sheet_spans'-'cell_spans') AS extraction_metadata,
-    length(f.text_content) AS text_chars'''
+    length(f.text_content) AS text_chars,''' + RESIDENCY_COLUMN
 
 
 def display_name(filename):
@@ -223,11 +224,10 @@ ENRICH_COLUMNS += ',coalesce(' + VISIBLE_TEXT_READY + ',false) AS visible_text_r
 SEARCH_JOIN = JOIN + ' ' + ENRICH_JOIN + ' CROSS JOIN search_query q'
 
 
-def _retained_readable(store,c,row):
+def _retained_readable(store,row):
     """A deliberate managed eviction preserves derivatives; unexplained loss does not."""
-    from .file_lifecycle import is_managed_evicted
     present=_available(store.files,row)
-    evicted=not present and _absent(store.files,row) and is_managed_evicted(c,row['sha256'],row['bytes'])
+    evicted=not present and _absent(store.files,row) and row['original_residency']=='evicted'
     row.update(original_available=present,
         original_residency='resident' if present else 'evicted' if evicted else 'missing')
     return present or evicted
@@ -549,7 +549,7 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
         ' AS match_type,left(' + plan.snippet(snippet_text) + ',800) AS excerpt,' + extra_columns + ' ' + search_join +
         ' WHERE ' + ' AND '.join(clauses) + ' ORDER BY ' + ordering + ' LIMIT %s',
         [*plan.params, *candidate_args, *passage_args, *args, limit + 1]).fetchall()
-    kept = [r for r in rows[:limit] if _retained_readable(store,c,r)]
+    kept = [r for r in rows[:limit] if _retained_readable(store,r)]
     visible = [bool(r.get('visible_text_ready')) for r in kept]
     items = [_response(r) for r in kept]
     _annotate(c, p, plan, items, query, visible)
@@ -616,7 +616,7 @@ def get_file_text(store, c, p, attachment_id, offset=0, limit=4000, *, content=N
         targets(p, [pending['id']])
         return serial({**attachment_fields(pending), 'message_id': pending['message'], 'text': '', 'offset': offset,
             'content_chars': 0, 'next_offset': None, 'empty_reason': 'attachment_not_downloaded', **store.dataset(c, p)})
-    if not _retained_readable(store,c,row):
+    if not _retained_readable(store,row):
         raise APIError('attachment_unavailable', 409)
     automatic = content is None
     content = row.pop('resolved_content')
@@ -726,7 +726,7 @@ def get_file_segments(store, c, p, attachment_id, offset=0, limit=100):
         [offset, limit, attachment_id, *args]).fetchone()
     if not row:
         raise APIError('not_found', 404)
-    if not _retained_readable(store,c,row):
+    if not _retained_readable(store,row):
         raise APIError('attachment_unavailable', 409)
     segments = []
     chars = 0
@@ -768,11 +768,11 @@ def get_file_occurrences(store, c, p, attachment_id, after='', limit=20):
         if not isinstance(value, str) or len(value) > 256 or '\x00' in value:
             raise APIError('invalid_filter')
     scope, args = scope_filter(p, 'm')
-    anchor = c.execute('SELECT a.digest AS sha256,a.bytes ' + JOIN + ' WHERE a.id=%s AND ' + CURRENT + ' AND ' + scope,
+    anchor = c.execute('SELECT a.digest AS sha256,a.bytes,' + RESIDENCY_COLUMN + ' ' + JOIN + ' WHERE a.id=%s AND ' + CURRENT + ' AND ' + scope,
                        [attachment_id, *args]).fetchone()
     if not anchor:
         raise APIError('not_found', 404)
-    if not _retained_readable(store,c,anchor):
+    if not _retained_readable(store,anchor):
         raise APIError('attachment_unavailable', 409)
     clauses, params = [CURRENT, scope, 'a.digest=%s'], [*args, anchor['sha256']]
     if after:
@@ -783,7 +783,7 @@ def get_file_occurrences(store, c, p, attachment_id, after='', limit=20):
         clauses.append('(m.sent_at,m.id,a.id)>(%s,%s,%s)'); params.extend([cursor['sent_at'], cursor['message_id'], cursor['id']])
     rows = c.execute('SELECT ' + COLUMNS + ',' + ENRICH_COLUMNS + ' ' + JOIN + ' ' + ENRICH_JOIN +
         ' WHERE ' + ' AND '.join(clauses) + ' ORDER BY m.sent_at,m.id,a.id LIMIT %s', [*params, limit+1]).fetchall()
-    items = [_response(row) for row in rows[:limit] if _retained_readable(store,c,row)]
+    items = [_response(row) for row in rows[:limit] if _retained_readable(store,row)]
     targets(p, [attachment_id, *[row['attachment_id'] for row in items]])
     return serial({'items': items, 'next_cursor': rows[limit-1]['attachment_id'] if len(rows)>limit else None,
         'occurrence_scope': 'current_authorized_messages_only', **store.dataset(c, p)})
