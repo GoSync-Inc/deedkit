@@ -111,28 +111,41 @@ def visible_cte(p):
     observation remains a safety fence; it is never replaced by the last writer.
     """
     where,args=scope_filter(p,'m')
-    return '''visible_whatsapp_identity AS NOT MATERIALIZED (
-        SELECT wi.*,m.chat, messenger_whatsapp_personal_id(wi.identity_id) AS normalized_id,
-          NOT EXISTS(SELECT 1 FROM whatsapp_identity_observations other
-            WHERE other.account=wi.account AND
-              ((other.pn=wi.pn AND other.lid<>wi.lid) OR (other.lid=wi.lid AND other.pn<>wi.pn))) AS verified
+    # Reduce the authorized history once, before joining profiles. The same
+    # sender can have thousands of observations across hundreds of groups.
+    return '''latest_identity AS MATERIALIZED (
+        SELECT DISTINCT ON (wi.account,m.chat,normalized_id)
+          wi.account,m.chat,messenger_whatsapp_personal_id(wi.identity_id) AS normalized_id,
+          wi.observed_at,wi.source_message,wi.pn,wi.lid,wi.provenance
         FROM whatsapp_identity_observations wi JOIN messages m ON m.id=wi.source_message
         JOIN chats ic ON ic.id=m.chat JOIN accounts ia ON ia.id=m.account
         WHERE wi.account=m.account AND ia.platform='whatsapp' AND NOT m.deleted
-          AND (wi.identity_id=m.sender OR wi.identity_id=ic.provider_chat) AND '''+where+')',args
+          AND (wi.identity_id=m.sender OR wi.identity_id=ic.provider_chat) AND '''+where+'''
+        ORDER BY wi.account,m.chat,normalized_id,wi.observed_at DESC,wi.source_message,wi.pn,wi.lid
+    ), numbered AS (
+        SELECT latest_identity.*,row_number() OVER (PARTITION BY account,pn,lid) AS occurrence
+        FROM latest_identity
+    ), checked_identity AS MATERIALIZED (
+        -- Check each pair once and share its verdict without a many-to-many scan
+        -- of two materialized sets when the planner estimates only one identity.
+        SELECT pair.*,bool_and(NOT EXISTS(SELECT 1 FROM whatsapp_identity_observations other
+            WHERE other.account=pair.account AND
+              ((other.pn=pair.pn AND other.lid<>pair.lid) OR (other.lid=pair.lid AND other.pn<>pair.pn))))
+          FILTER (WHERE occurrence=1) OVER (PARTITION BY pair.account,pair.pn,pair.lid) AS verified
+        FROM numbered pair
+    )''',args
 
 
 def people_join():
-    return ''' LEFT JOIN LATERAL (
-        SELECT jsonb_build_object('state',CASE WHEN v.verified THEN 'verified' ELSE 'conflict' END,
+    return ''' LEFT JOIN (
+        SELECT v.account,v.chat,v.normalized_id,jsonb_build_object('state',CASE WHEN v.verified THEN 'verified' ELSE 'conflict' END,
           'confidence','provider_cache_observation','historical_identity_verified',false,
           'pn',CASE WHEN v.verified THEN v.pn END,'lid',CASE WHEN v.verified THEN v.lid END,
           'provenance',v.provenance,'observed_at',v.observed_at,'source_message',v.source_message) AS metadata,
           CASE WHEN v.verified THEN lower(v.pn || ' ' || v.lid) ELSE '' END AS search_text
-        FROM visible_whatsapp_identity v WHERE v.account=sp.account AND v.chat=sp.chat
-          AND v.normalized_id=messenger_whatsapp_personal_id(sp.sender)
-        ORDER BY v.observed_at DESC,v.source_message,v.pn,v.lid LIMIT 1
-        ) identity ON true '''
+        FROM checked_identity v
+        ) identity ON identity.account=sp.account AND identity.chat=sp.chat
+          AND identity.normalized_id=messenger_whatsapp_personal_id(sp.sender) '''
 
 
 def resolve_alias(c,p,account,provider_chat_id):

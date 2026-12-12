@@ -392,7 +392,10 @@ consumer knows, and the server will offer them again.
 
 `wait_for_subscription_events(subscription_id, timeout=25, limit=50)` polls those
 pages for at most 25 seconds. Every read reauthorizes and releases its connection
-before the short sleep. There are at most 32 admitted waits per API process;
+before the short sleep. Repeated empty polls in one wait share its first fetch
+audit entry while authorization and subscription versions stay unchanged.
+Direct fetches, pages with data, receipt issuance and denials keep their own
+entries. There are at most 32 admitted waits per API process;
 client cancellation or a response deadline retains admission until an in-flight
 DB read finishes. `timeout=0` performs one read with a separate five-second
 response deadline. A deadline before any authorized page returns

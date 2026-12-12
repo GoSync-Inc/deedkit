@@ -735,3 +735,103 @@ def test_common_caption_file_query_joins_caption_candidates(seeded):
     assert not [node for node in found if 'message = ANY' in node.get('Filter','')+node.get('Index Cond','')], [scans(plan) for plan in measured.plans]
     caption_scans=[node for node in found if node.get('Alias')=='ca']
     assert caption_scans and all(node.get('Actual Loops')==1 for node in caption_scans), caption_scans
+
+
+# spec: ANYM-201
+def test_single_group_context_disables_compilation_for_attention_only_in_transaction(seeded):
+    from messaging_service.conversation_state import conversation_state
+    s,_,_=seeded
+    seed_attention_groups(s)
+    try:
+        key=s.issue_key('context-jit',['telegram-demo'],chats=['ga-tg'])
+        with s.authorized(key,'get_context') as (c,p):
+            c.execute('SET LOCAL jit=on')
+            conversation_state(c,p,'telegram-demo','ga-tg')
+            assert c.execute('SHOW jit').fetchone()['jit']=='off'
+    finally:forget_attention_groups(s)
+
+
+# spec: ANYM-59
+def test_file_search_keeps_evicted_derivatives_without_one_read_per_original(seeded):
+    from test_file_index import add_file, worker_for, drain
+    from test_file_retention_api import managed_absence
+    s,key,_=seeded
+    originals=[]
+    for n in range(12):
+        data=f'Coldneedle file {n}'.encode()
+        originals.append((add_file(s,f'cold-{n}','demo-tg-1',data),len(data)))
+    drain(worker_for(s))
+
+    class Counted:
+        def __init__(self,c):self.connection=c;self.calls=0
+        def execute(self,*args,**kwargs):
+            self.calls+=1
+            return self.connection.execute(*args,**kwargs)
+        def __getattr__(self,name):return getattr(self.connection,name)
+
+    def page():
+        with s.authorized(key,'search') as (c,p):
+            measured=Counted(c)
+            result=search_files(s,measured,p,'coldneedle',limit=20)
+            return len(result['items']),measured.calls
+
+    count,hot=page()
+    assert count==12
+    for digest,size in originals[:-1]:managed_absence(s,digest,size)
+    (s.files/originals[-1][0]).unlink()
+    count,cold=page()
+    assert count==11
+    assert cold<=hot+1
+
+
+# spec: ANYM-44
+def test_people_search_does_not_rescan_shared_whatsapp_identity_history_per_chat(seeded):
+    """One sender observed repeatedly across groups. Preserve the latest visible evidence per group."""
+    plan=_people_observations(seeded, shared=True)
+    assert visited(plan,{'whatsapp_identity_observations'})<2400*15
+
+
+# spec: ANYM-44
+def test_people_search_many_distinct_whatsapp_pairs_avoids_quadratic_join(seeded):
+    plan=_people_observations(seeded, shared=False)
+    def work(node):
+        rows=node['Actual Rows']+node.get('Rows Removed by Join Filter',0)
+        return max([rows*node['Actual Loops']]+[work(child) for child in node.get('Plans',[])])
+    assert work(plan)<2400*15
+
+
+def _people_observations(seeded, *, shared):
+    from messaging_service.people_candidates import search_people
+    s,key,_=seeded
+    with s.authorized(key,'search_people') as (c,p):
+        c.execute("""INSERT INTO chats(id,account,provider_chat,title,chat_type)
+            SELECT 'who-'||n,'whatsapp-demo-1',n||'@g.us','Synthetic group','group'
+            FROM generate_series(1,120) n""")
+        c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+            SELECT 'who-msg-'||n,'whatsapp-demo-1','who-'||((n-1)%%120+1),n::text,
+                CASE WHEN %s THEN '123456@lid' ELSE n||'@lid' END,'',now()-n*interval '1 second'
+                FROM generate_series(1,2400) n""",[shared])
+        c.execute("""INSERT INTO sender_profiles(id,account,chat,sender,display_name,source_message,source_sent_at)
+            SELECT 'profile-'||id,account,chat,sender,'Sample',id,sent_at FROM messages
+            WHERE id IN (SELECT 'who-msg-'||n FROM generate_series(1,%s) n)""",[120 if shared else 2400])
+        c.execute("""INSERT INTO whatsapp_identity_observations(account,source_message,identity_id,pn,lid,
+                provenance,first_observed_at,observed_at)
+            SELECT account,id,sender,CASE WHEN %s THEN '654321@c.us' ELSE '654321'||provider_id||'@c.us' END,sender,'webjs_contact_cache_v1',sent_at,sent_at
+            FROM messages WHERE id LIKE 'who-msg-%%'""",[shared])
+        for table in ('messages','sender_profiles','whatsapp_identity_observations'):
+            c.execute('ANALYZE '+table)
+        c.execute('SET LOCAL jit=off')
+        plans=[]
+        class Measure:
+            def execute(self,sql,args=None):
+                if 'observed AS MATERIALIZED' in sql:
+                    plan=c.execute('EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) '+sql,args).fetchone()['QUERY PLAN'][0]
+                    plans.append(plan['Plan'])
+                return c.execute(sql,args)
+            def __getattr__(self,name):return getattr(c,name)
+
+        result=search_people(s,Measure(),p,'654321',limit=20)
+        assert len(result['items'])==20
+        assert all(row['identity']['source_message']==row['source_message'] for row in result['items'])
+        assert len(plans)==1
+        return plans[0]
