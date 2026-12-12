@@ -26,6 +26,17 @@ current BB event sequence at cutover. It is the exclusive starting position for 
 Keep the persisted Mini state directory on updates. Removing this setting stops the import.
 The existing Android wake binding, routine verification and gateway route still apply.
 
+With one enabled route the gateway can hold one private source read for up to 29 seconds.
+The Mini waits on the configured loopback BB server for an item completion after the saved
+sequence. This only signals a journal check. The pinned CLI still verifies the thread and
+reads the original events. Tool completions and partial text never become assistant messages.
+The cursor and wakes commit together, up to eight pages per read. After a confirmed stage the
+gateway reads the next page immediately. No delivery attempt is replayed.
+
+An older Mini ignores the optional query parameter. An unavailable BB wait, a stale signal or
+multiple enabled routes retain periodic reconciliation. An empty cycle still starts at most
+once per 30 seconds. No public listener, credential, subscription change or model call is needed.
+
 For a new order from the subscribed chat without the BB relay, use the persistent phone Codex when
 the caller has `android_session` and `android_agent` with `relay_messages`.
 Acquire the phone once and start the task with `relay_messages=true`. Keep the

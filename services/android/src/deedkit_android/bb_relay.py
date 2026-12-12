@@ -1,8 +1,11 @@
 """Import completed public BB messages from the explicitly bound phone conversation."""
 import asyncio
 import hashlib
+import http.client
 import json
+import threading
 import uuid
+from urllib.parse import quote, urlsplit
 
 from . import bb_conversation
 from .config import Refused
@@ -59,7 +62,33 @@ def record(control, principal, target, key, event):
     return True
 
 
-async def refresh(configuration, authorization, principal, device, store, control):
+# Only a hint. The pinned CLI is still the sole source of events, text and sequence.
+# A cancelled HTTP request may leave its bounded blocking read running in a thread.
+_waiting = threading.BoundedSemaphore(1)
+
+
+def wait_for_completion(target, after, wait_ms):
+    """Wait on the configured loopback BB server without forwarding credentials or following redirects."""
+    if not _waiting.acquire(blocking=False):
+        return False
+    try:
+        connection = http.client.HTTPConnection('127.0.0.1', urlsplit(target.server_url).port,
+                                                timeout=wait_ms / 1000 + 0.5)
+        try:
+            thread = quote(target.thread_id, safe='')
+            connection.request('GET', f'/api/v1/threads/{thread}/events/wait'
+                               f'?type=item%2Fcompleted&afterSeq={after}&waitMs={wait_ms}')
+            with connection.getresponse() as response:
+                return response.status == 200
+        finally:
+            connection.close()
+    except (OSError, ValueError, http.client.HTTPException):
+        return False  # Old or unavailable BB server. Keep periodic journal reconciliation.
+    finally:
+        _waiting.release()
+
+
+async def refresh(configuration, authorization, principal, device, store, control, *, wait=False):
     target = configuration.read().bb_conversation
     if (target is None or target.relay_after_seq is None or target.principal_id != principal.id
             or target.device_id != device or 'android:control' not in principal.permissions):
@@ -70,26 +99,44 @@ async def refresh(configuration, authorization, principal, device, store, contro
     db.execute('CREATE TABLE IF NOT EXISTS android_bb_relay_cursor (stream TEXT PRIMARY KEY, seq INTEGER NOT NULL)')
     stored = db.execute('SELECT seq FROM android_bb_relay_cursor WHERE stream=?', (stream,)).fetchone()
     after = max(target.relay_after_seq, stored[0] if stored else 0)
+    deadline = asyncio.get_running_loop().time() + 29 if wait else 0
+    signalled = False
     # Tool output and text deltas can fill a page. Drain a bounded burst before the next gateway tick.
-    for _ in range(8):
+    for page in range(8):
         rows = await asyncio.to_thread(read_page, configuration, authorization, target, store.directory, after)
         store.bb_progress.observe(target, after, rows)
-        if not rows:
-            return False
-        _, current = bb_conversation.binding(configuration, authorization, device)
-        if current != target:
+        principal, current = bb_conversation.binding(configuration, authorization, device)
+        if current != target or 'android:read' not in principal.permissions:
             raise Refused('conversation_binding_changed')
-        with control.events.tx():
-            visible = False
-            for event in rows:
-                if record(control, principal, target, key, event):
-                    visible = True
-            after = rows[-1]['seq']
-            db.execute('''INSERT INTO android_bb_relay_cursor VALUES(?,?) ON CONFLICT(stream) DO UPDATE
-                          SET seq=max(seq,excluded.seq)''', (stream, after))
-        if visible or len(rows) < bb_conversation.LOG_PAGE:
-            return visible
+        if not rows and signalled:
+            return False  # Unsupported cursor or stale hint. Never spin on a historical event.
+        if rows:
+            signalled = False
+            after, visible = commit_page(control, principal, target, key, stream, rows)
+            if visible:
+                return True
+            if len(rows) == bb_conversation.LOG_PAGE:
+                continue
+        remaining = int((deadline - asyncio.get_running_loop().time()) * 1000)
+        if page == 7 or remaining <= 0:
+            return False
+        signalled = await asyncio.to_thread(wait_for_completion, target, after, remaining)
+        if not signalled:
+            return False
     return False
+
+
+def commit_page(control, principal, target, key, stream, rows):
+    db = control.events.db
+    with control.events.tx():
+        visible = False
+        for event in rows:
+            if record(control, principal, target, key, event):
+                visible = True
+        after = rows[-1]['seq']
+        db.execute('''INSERT INTO android_bb_relay_cursor VALUES(?,?) ON CONFLICT(stream) DO UPDATE
+                      SET seq=max(seq,excluded.seq)''', (stream, after))
+    return after, visible
 
 
 def fetched(configuration, principal, control, content):

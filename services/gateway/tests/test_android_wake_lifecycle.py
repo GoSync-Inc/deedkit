@@ -98,3 +98,74 @@ def test_policy_revocation_during_source_wait_refuses_before_ingestion(tmp_path)
     status, = asyncio.run(wake_step(dispatch))
     assert status['status'] == 'held'
     assert not any(op == 'android-wakes/stage' for _, op, _ in calls)
+
+
+# spec: ANYM-997
+def test_relay_rearms_after_staging_and_rechecks_policy_during_a_wait(tmp_path, monkeypatch):
+    from agent_gateway.adapters import android
+    dispatch, calls, _ = bridge(tmp_path)
+    sleeps = []
+    async def stop(delay):
+        sleeps.append(delay)
+        raise asyncio.CancelledError
+    monkeypatch.setattr(android.asyncio,'sleep',stop)
+    status = []
+    try:
+        asyncio.run(android.wake_loop(dispatch,status))
+    except asyncio.CancelledError:
+        pass
+    assert status[0]['status'] == 'staged'
+    assert sleeps == [0]
+    assert next(body for _, op, body in calls if op=='order_source')['wait_s'] == 29
+    dispatch, calls, _ = bridge(tmp_path, revoke_during_read=True)
+    status, = asyncio.run(wake_step(dispatch, wait=True))
+    assert status['status'] == 'held'
+    assert not any(op == 'android-wakes/stage' for _, op, _ in calls)
+
+
+# spec: ANYM-997
+def test_source_wait_uses_a_wait_slot_and_preserves_the_old_android_body():
+    import httpx
+    from agent_gateway.http_clients import Clients
+
+    async def check():
+        async def handle(request):
+            assert request.url.path == '/internal/v1/order-source'
+            assert request.url.params['wait_s'] == '29'
+            assert json.loads(request.content) == {'after': 42}
+            assert clients.wait_budgets['android'].pending == 1
+            assert clients.budgets['android'].pending == 0
+            return httpx.Response(200, json={'events': []})
+        deployment = {'modules': ['android'], 'backends': {'android': {'url':'http://android'}}}
+        async with Clients(deployment, {'android': httpx.MockTransport(handle)}) as clients:
+            result = await clients.call('android','order_source','synthetic',{'after':42,'wait_s':29})
+            assert result == {'events': []}
+    asyncio.run(check())
+
+
+# spec: ANYM-997
+def test_legacy_empty_source_does_not_turn_into_a_busy_loop(tmp_path, monkeypatch):
+    from agent_gateway.adapters import android
+    dispatch, calls, _ = bridge(tmp_path)
+    original = dispatch.clients.call
+    delays = []
+
+    async def legacy(module, op, key, body):
+        if op == 'order_source':
+            return {'journal_id':'original-journal', 'after':0, 'next_after':0, 'events':[], 'gap':False}
+        return await original(module, op, key, body)
+
+    async def stop(delay):
+        delays.append(delay)
+        raise asyncio.CancelledError
+
+    dispatch.clients.call = legacy
+    monkeypatch.setattr(android.asyncio, 'sleep', stop)
+    status = []
+    try:
+        asyncio.run(android.wake_loop(dispatch, status))
+    except asyncio.CancelledError:
+        pass
+    assert len(delays) == 1 and 25 <= delays[0] <= 30
+    assert status == [{'status':'readback', 'items':[]}]
+    assert [op for _, op, _ in calls] == ['android-wakes/state']
