@@ -608,3 +608,15 @@ def test_anchor_name_aid_and_chat_fields_stay_small(tg_names):
     assert size(say('p2',sender='5151',chat_type='private',title='Т'*200,day=3))<=270
     say('g3',sender='6161',username='u'*64,day=2)
     assert size(say('p3',sender='6161',chat_type='private',title='Т'*200,day=3))<=270
+
+
+# spec: ANYM-44
+def test_legacy_people_entry_point_uses_the_same_scoped_search(seeded):
+    from messaging_service import people
+    s, _, key, mid = directory(seeded)
+    for query in ('АННА', '@Anna_Test', ''):
+        expected = s.search_people(key, query)
+        with s.authorized(key, 'search_people') as (c, principal):
+            result = people.search_people(s, c, principal, query)
+        assert result['items'] == expected['items']
+        assert result['next_cursor'] == expected['next_cursor']

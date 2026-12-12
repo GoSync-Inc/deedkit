@@ -22,7 +22,7 @@ from psycopg.types.json import Jsonb
 
 from .file_extract import (Extraction, MEASURED_PROCESSOR_VERSION, ocr_quality, MAX_INPUT_BYTES, MAX_TEXT_CHARS, PROCESSOR_VERSION, extract_original,
                           extraction_profile, valid_metadata)
-from .file_lifecycle import RESIDENCY_COLUMN
+from .file_lifecycle import RESIDENCY_COLUMN, original_residency
 from .field_errors import cursor_refusal, date_range_refusal
 from .policy import scope_filter, targets
 from . import resource_admission
@@ -123,43 +123,6 @@ def file_response_fields(row, *, download_status='ready', extraction_status=None
             **(row.get('extraction_metadata') or {})}}
 
 
-def _available(files, row):
-    """Fast presence check; the worker verifies the entire digest before index.
-
-    Originals are immutable. This does not promise to detect post-index bit rot;
-    integrity checking belongs to the storage/backup verification path.
-    """
-    if not re.fullmatch('[a-f0-9]{64}', row['sha256']):
-        return False
-    try:
-        fd = os.open(Path(files) / row['sha256'], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        try:
-            info = os.fstat(fd)
-            return stat.S_ISREG(info.st_mode) and info.st_size == row['bytes']
-        finally:
-            os.close(fd)
-    except OSError:
-        return False
-
-
-def _absent(files, row):
-    """Confirm an absent CAS entry, excluding an unavailable root or invalid entry."""
-    if not re.fullmatch('[a-f0-9]{64}', row['sha256']):
-        return False
-    try:
-        root = os.open(files, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            try:
-                os.stat(row['sha256'], dir_fd=root, follow_symlinks=False)
-            except FileNotFoundError:
-                return True
-            return False
-        finally:
-            os.close(root)
-    except OSError:
-        return False
-
-
 # A stale/non-ready model row never contributes text, rank or snippets.
 ENRICH_JOIN = """LEFT JOIN attachment_enrichment e ON e.attachment=a.id
     AND e.source_digest=a.digest AND e.source_revision=m.revision AND e.state<>'superseded'"""
@@ -224,13 +187,10 @@ ENRICH_COLUMNS += ',coalesce(' + VISIBLE_TEXT_READY + ',false) AS visible_text_r
 SEARCH_JOIN = JOIN + ' ' + ENRICH_JOIN + ' CROSS JOIN search_query q'
 
 
-def _retained_readable(store,row):
-    """A deliberate managed eviction preserves derivatives; unexplained loss does not."""
-    present=_available(store.files,row)
-    evicted=not present and _absent(store.files,row) and row['original_residency']=='evicted'
-    row.update(original_available=present,
-        original_residency='resident' if present else 'evicted' if evicted else 'missing')
-    return present or evicted
+def _retained_readable(store, row):
+    state = original_residency(store.files, row)
+    row.update(original_available=state == 'resident', original_residency=state)
+    return state != 'missing'
 
 
 # ANYM-669: shown beside the text of an image whose OCR confidence is low; `notice` stays as it was.

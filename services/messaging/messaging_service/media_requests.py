@@ -7,7 +7,6 @@ this path never acquires the collector/capacity lock while holding either one.
 import psycopg
 
 from .attachment_metadata import attachment_fields, processing_phases
-from .file_index import _available,_absent
 from .media_inventory import LIKELY_EXPIRED
 from .media_policy import ELIGIBILITY_JOIN
 from .media_retry import MEDIA_MAX_ATTEMPTS,MEDIA_REQUEST_WAKE_SECONDS
@@ -101,7 +100,7 @@ def request(store,c,p,attachment_id):
 
 
 def _request(store,c,p,attachment_id):
-    from .file_lifecycle import lifecycle_lock,is_managed_evicted,touch_original
+    from .file_lifecycle import lifecycle_lock,original_residency,touch_original
     # Lifecycle precedes demand/job locks and protects presence/touch/requeue.
     lifecycle_lock(c)
     # Quota and idempotency must serialize across HTTP workers and credentials.
@@ -121,8 +120,8 @@ def _request(store,c,p,attachment_id):
     present=None
     managed=False
     if row.get('digest'):
-        present=_available(store.files,{'sha256':row['digest'],'bytes':row['bytes']})
-        managed=not present and _absent(store.files,{'sha256':row['digest']}) and is_managed_evicted(c,row['digest'],row['bytes'])
+        state = original_residency(store.files, {'sha256': row['digest'], 'bytes': row['bytes']}, c)
+        present, managed = state == 'resident', state == 'evicted'
     row.update(processing_phases(c,row))
     if present is False and not managed:
         row['original_residency']='missing'

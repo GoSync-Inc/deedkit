@@ -210,6 +210,7 @@ def annotate(c, plan, items, flags, *, fuzzy_used):
     each row shows: a revision that changed after the page was chosen has no media text here, as it has no attachments
     in decorate. Returns how many rows are hits only through low-quality OCR text."""
     from psycopg.errors import QueryCanceled
+    from .file_lifecycle import RESIDENCY_COLUMN
     from .result_evidence import _readable
     found = {}
     shown = [(i['id'], i['revision']) for i in items if flags.get(i['id'], (0, 0, 0))[2]]
@@ -221,13 +222,13 @@ def annotate(c, plan, items, flags, *, fuzzy_used):
             rows = c.execute(
                 'WITH ' + plan.cte + " SELECT a.message,a.id AS attachment_id,'extracted' AS source," + headline +
                 " AS snippet,hit.start_offset,a.digest,a.bytes,f.extractor,jsonb_strip_nulls(jsonb_build_object('ocr_words',"
-                "f.extraction_metadata->'ocr_words','ocr_confidence',f.extraction_metadata->'ocr_confidence')) AS ocr_metadata"
+                "f.extraction_metadata->'ocr_words','ocr_confidence',f.extraction_metadata->'ocr_confidence')) AS ocr_metadata," + RESIDENCY_COLUMN +
                 ' FROM ' + pairs + ' JOIN messages m ON m.id=a.message AND m.revision=r.revision AND NOT m.deleted'
                 ' JOIN attachment_text f ON f.attachment=a.id AND f.source_digest=a.digest AND f.source_revision=r.revision'
                 ' AND f.source_filename=a.filename AND f.source_mime=a.mime AND f.source_bytes=a.bytes CROSS JOIN search_query q'
                 + _first_passage(plan, 'attachment_text', 'f') +
                 " WHERE f.state='ready' AND NOT " + _vision_of('r.revision') +
-                " UNION ALL SELECT a.message,a.id,CASE WHEN " + AUDIO + " THEN 'transcript' ELSE 'visible_text' END," + headline + ',hit.start_offset,a.digest,a.bytes,NULL,NULL'
+                " UNION ALL SELECT a.message,a.id,CASE WHEN " + AUDIO + " THEN 'transcript' ELSE 'visible_text' END," + headline + ',hit.start_offset,a.digest,a.bytes,NULL,NULL,' + RESIDENCY_COLUMN +
                 ' FROM ' + pairs + ' JOIN messages m ON m.id=a.message AND m.revision=r.revision AND NOT m.deleted'
                 ' JOIN attachment_enrichment e ON e.attachment=a.id AND e.source_digest=a.digest AND e.source_revision=r.revision'
                 ' CROSS JOIN search_query q' + _first_passage(plan, 'attachment_enrichment', 'e') +
@@ -246,7 +247,7 @@ def annotate(c, plan, items, flags, *, fuzzy_used):
             pointer = {'operation': 'get_file_text', 'attachment_id': row['attachment_id'], 'offset': row['start_offset'],
                        'content': 'extracted' if row['source'] == 'extracted' else 'enriched'}
             quality = ocr_quality(row['extractor'], row['ocr_metadata']) if row['source'] == 'extracted' else None
-            if not _readable(c, {'digest': row['digest'], 'bytes': row['bytes']}):
+            if not _readable(c, row):
                 entry['unreadable'] = True
             elif quality == 'low':
                 entry.update(quality='low', read_more=pointer)

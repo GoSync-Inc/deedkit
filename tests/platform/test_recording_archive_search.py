@@ -620,3 +620,39 @@ def test_local_hit_limit_and_namespaces_bound_the_actual_sql_result(tmp_path):
                 assert len(response.json()['items']) == expected
                 assert all(item['account'] == name for item in response.json()['items'])
     asyncio.run(run())
+
+
+# spec: ANYM-725
+def test_search_and_browse_read_excerpt_and_speakers_in_constant_queries(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    async def run():
+        async with seeded(tmp_path) as (app, client, _, doc, refs):
+            archive = app.state.archive
+            account = next(a for a in archive.document().accounts if a.id == 'omi-a')
+            for i in range(10):
+                item = {'id': f'item-{i}', 'title': f'record {i}'}
+                await archive.db('discover', account, [item], None, 100)
+                await archive.db('observe', account, item['id'], item, {
+                    'transcript': ('available', f'Speaker 1 [0.0–30.0]: hummingbird {i}', None),
+                    'summary': ('available', f'hummingbird {i}', None)}, 101)
+            original = archive.store.connection
+            traces = []
+
+            @contextmanager
+            def traced(**kw):
+                with original(**kw) as db:
+                    db.set_trace_callback(traces.append)
+                    yield db
+
+            monkeypatch.setattr(archive.store, 'connection', traced)
+            for query in (None, 'hummingbird'):
+                small = archive.store.search(account, query, 1)
+                count = sum(not sql.lstrip().startswith("--") for sql in traces)
+                traces.clear()
+                page = archive.store.search(account, query, 10)
+                assert small == page[:1] and len(page) == 10
+                assert all(row['snippet'] and 'Hidden title' != row['title'] for row in page)
+                assert sum(not sql.lstrip().startswith("--") for sql in traces) == count
+                traces.clear()
+    asyncio.run(run())

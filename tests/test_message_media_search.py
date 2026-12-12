@@ -607,3 +607,34 @@ def test_transcript_tail_uses_current_audio_only_and_preserves_archive_scope(see
     assert not hits(miss) and miss['search']['media_text_applied']
     assert 'search_files' in miss['search']['media_text_hint']
     assert 'search_files' in render('search', miss, 'compact')['search']['media_text_hint']
+
+
+# spec: ANYM-665
+def test_evicted_media_matches_share_page_residency_evidence(seeded, monkeypatch):
+    s, _, key = seeded
+    files = []
+    for i in range(12):
+        data = f'Invoice {NEEDLE} {i}'.encode()
+        files.append((add_file(s, f'cold-{i}', 'demo-tg-1', data), len(data)))
+    drain(worker_for(s))
+
+    def page():
+        with s.authorized(key, 'search') as (c, p):
+            statements = []
+            original = c.execute
+
+            def counted(sql, *args, **kwargs):
+                statements.append(sql)
+                return original(sql, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(c, 'execute', counted)
+                result = run_search(s, c, p, query=NEEDLE)
+            return result['items'][0]['media_matches'], len(statements)
+
+    hot, initial = page()
+    for digest, size in files:
+        managed_absence(s, digest, size)
+    cold, after = page()
+    assert cold == hot and len(cold) == 12 and all('snippet' in row for row in cold)
+    assert after == initial

@@ -1,9 +1,9 @@
 # Architecture and verification boundaries
 
-DeedKit is one repository with independent gateway, messaging, calendar, calls and recordings
-services. Each service keeps its own lockfile, process, API and durable state. The
-common MCP exposes only explicitly selected tools and never imports provider code.
-See [module runtime contracts](docs/platform-runtime.md).
+The platform gateway exposes the tools selected for each principal. Messaging,
+calendar, calls, recordings, Android and agent tasks use separate backends.
+The gateway routes requests with scoped credentials. Provider sessions and
+domain records stay with the backends. See [module runtime contracts](docs/platform-runtime.md).
 
 The AnyMsg messaging module has a shared PostgreSQL archive, with independently
 invoked workers and two HTTP client packages. Logical components describe
@@ -22,7 +22,7 @@ principal sources.
 | Component | Responsibility and principal sources | Verification boundary |
 | --- | --- | --- |
 | AnyMsg Gateway & Access | `app.py`, `policy.py`, `commands.py`, `outgoing.py`, `send_wait.py`, `messenger_operations.py`, `formatting.py`, `presentation.py`, `security_logging.py`, `error_details.py`, `feedback.py`, shared `store.py`, gateway SQL role | REST/MCP contracts, authorization, redaction, typed arguments, safe error codes, preview and mutation fences, bounded observation of queued sends and private agent feedback |
-| AnyMsg Archive & Search | `archive.py`, shared `store.py`, `envelope.py`, `adapters.py`, `spool.py`, collector state/control and operational modules, query/evidence modules, `conversation.py`, `conversation_state.py`, `people.py`, `reviews.py`, `receipts.py`, `reply_state.py`, `reply_evidence.py`, `incoming_formatting.py`, `history_plan.py`, `deploy/history-policy.example.json`, collector SQL role, `message_purge.py` with the purge SQL role and `deploy/compose.message-purge.yaml` | Transactions, revisions, conflicts, scope, cursors, coverage, normalized conversation views, exact reply proofs, explainable reply hints and the content-free purge of deleted messages |
+| AnyMsg Archive & Search | `archive.py`, shared `store.py`, `envelope.py`, `adapters.py`, `spool.py`, collector state/control and operational modules, query/evidence modules, `conversation.py`, `conversation_state.py`, `people_candidates.py` (compatibility import in `people.py`), `reviews.py`, `receipts.py`, `reply_state.py`, `reply_evidence.py`, `incoming_formatting.py`, `history_plan.py`, `deploy/history-policy.example.json`, collector SQL role, `message_purge.py` with the purge SQL role and `deploy/compose.message-purge.yaml` | Transactions, revisions, conflicts, scope, cursors, coverage, normalized conversation views, exact reply proofs, explainable reply hints and the content-free purge of deleted messages |
 | AnyMsg Telegram Connector | `telegram_collector.py`, pairing, governor, identity, receipts and operations modules, Telegram deployment examples | Synthetic Telethon adapters, durable cursors, FloodWait, session/lease fences and native-operation outcomes |
 | AnyMsg WhatsApp Connector | Primary whatsmeow adapter `whatsapp/whatsmeow/` for new connections; whatsapp-web.js fallback and rollback adapter `whatsapp/*.mjs`; `whatsapp_collector.py`, pairing/identity modules, `whatsapp_capabilities.py`, WhatsApp deployment examples | Synthetic provider/IPC tests for both adapters, command lanes, history bounds, identity evidence, account provider identity, passive receipts and media handling |
 | AnyMsg Media Storage & Index | `blobs.py`, `storage_admission.py`, `media_policy.py`, `media_requests.py`, `attachment_metadata.py`, `uploads.py`, `file_extract.py`, `file_index.py`, `file_lifecycle.py`, indexer and file-lifecycle SQL roles, `deploy/compose.file-lifecycle.yaml` | Original integrity, scoped retrieval, bounded original requests and staged uploads, extraction safety, passages, provenance, derivative invalidation and reuse, operator-only original residency |
@@ -51,9 +51,13 @@ Do not interpret a change in a shared file as coverage of every affected domain.
 
 ```mermaid
 flowchart LR
-    Clients[Agents: MCP / Python / JavaScript] --> Gateway[API gateway]
-    Gateway --> DB[(PostgreSQL archive)]
-    Providers[Telegram / WhatsApp] --> Collectors[One session-owning collector per account]
+    MCP[Agent via MCP] --> Gateway[Platform gateway]
+    Gateway --> Messaging[Messaging API]
+    Gateway --> Other[Calendar / calls / recordings / Android / agent tasks]
+    Clients[Messaging clients] --> Messaging
+    Messaging --> DB[(PostgreSQL archive)]
+    Providers[Telegram / WhatsApp] --> Owner[One session owner per account]
+    Owner --> Collectors[Account collector]
     Collectors --> Spool[Durable account spool]
     Spool --> DB
     Collectors --> Originals[Content-addressed originals]
@@ -69,12 +73,33 @@ flowchart LR
     Originals --> Backup
 ```
 
-This diagram omits the reverse-proxy and database deployment details. Sending
-and native operations are authorized and persisted by the gateway, then claimed
-by the existing account collector; they do not start a second provider client.
-Original, extracted-text and model-result readiness are separate states and
-events. Subscription inspection reads committed matches without provider polling
-or acknowledging another agent's work.
+### What survives a restart
+
+- The [HTTP router](services/release-router/README.md) switches new requests
+  and drains admitted streams. Check the active route and the backend version
+  separately from collector health and the Android installation.
+- In child mode the collector owns the provider connection. A separate holder
+  can keep a connection while a consumer changes. Check the account's actual
+  mode, claim, connection generation and capture continuity. WhatsApp has a
+  [socket server](whatsapp/whatsmeow/serve.go). The
+  [Telegram holder](services/telegram_holder/) supports scoped requests.
+  A consumer replacement test proves only the exercised operations.
+- The messaging API persists authorized sends before the collector claims them.
+  Inspect the original request receipt after a timeout. Original files, extracted
+  passages and model output have independent readiness. A completed managed
+  eviction can preserve readable derivatives. Unexpected loss hides excerpts.
+- A committed subscription match, webhook acceptance and a consumer's
+  authenticated read are separate observations. Passive inspection leaves the
+  cursor alone. See [subscriptions](SUBSCRIPTIONS.md).
+- On the Android host, [BB tasks](services/android/src/deedkit_android/bb_conversation.py)
+  use the configured conversation. [Native Codex](services/android/src/deedkit_android/codex_session.py)
+  manages its own session. Check the original input receipt and thread progress
+  separately from any external outcome on the device.
+- The [agent runner](services/agent-runner/src/deedkit_agent_runner/store.py)
+  keeps replay markers beyond payload cleanup. The optional
+  [inference scheduler](services/inference/src/deedkit_inference/scheduler.py)
+  owns its queue and warm workers. Measure admission, model preparation and
+  execution separately.
 
 ## Implemented behavior versus planned work
 

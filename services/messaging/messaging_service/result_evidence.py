@@ -109,24 +109,18 @@ def delivery_evidence(c,rows):
 
 def original_present(file):
     """The original is resident now; a filesystem check only (ANYM-664: no new SQL on a message read)."""
-    from .file_index import _available
+    from .file_lifecycle import _available
     root=FILES_ROOT.get()
     return root is not None and bool(file.get('digest')) and _available(root,{'sha256':file['digest'],'bytes':file['bytes']})
 
 
 def _readable(c,file):
     """get_file_text's rule: the original is resident, or gone by a completed managed eviction."""
-    from .file_index import _absent,_available
-    from .file_lifecycle import is_managed_evicted
-    root=FILES_ROOT.get()
-    if root is None or not file.get('digest'):return False
-    row={'sha256':file['digest'],'bytes':file['bytes']}
-    if _available(root,row):return True
-    if not _absent(root,row):return False
-    # A decorate row carries is_managed_evicted's answer from its own read (EXCERPT_COLUMNS, original_residency),
-    # so an absent original costs no statement per file (ANYM-889).
-    if 'original_residency' in file:return file['original_residency']=='evicted'
-    return is_managed_evicted(c,file['digest'],file['bytes'])
+    from .file_lifecycle import original_residency
+    root = FILES_ROOT.get()
+    if root is None or not file.get('digest'):
+        return False
+    return original_residency(root, dict(file, sha256=file['digest']), c) != 'missing'
 
 
 def text_excerpt(c,file,budget):
