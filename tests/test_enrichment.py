@@ -2221,3 +2221,31 @@ def test_a_deferral_that_runs_out_of_retries_leaves_the_worker_running_and_the_j
     w.run()
     assert waited==[module.DB_RETRY_SECONDS,10]
     assert_survived_under_lease(s,w,module,monkeypatch)
+
+
+# spec: ANYM-887
+def test_an_idle_image_claim_reads_media_policy_once_for_the_whole_page(seeded,tmp_path):
+    """One job row answers both on-request policies and freshness, even for a large dormant set."""
+    from messaging_service.media_policy import recognition_withheld
+    s,_,_=seeded
+    w=image_worker(s,tmp_path)
+    with s.pool.connection() as c:
+        c.execute("SET LOCAL statement_timeout='90s'")
+        c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+            SELECT 'im-'||n,account,chat,'im-'||n,'42','',now()-interval '60 days'
+            FROM messages CROSS JOIN generate_series(1,3000)n WHERE id='demo-tg-2'""")
+        c.execute("""INSERT INTO media_jobs(id,account,message,descriptor,state)
+            SELECT 'idle-image-'||n,'telegram-demo','im-'||n,'{}'::jsonb,'ready' FROM generate_series(1,3000)n""")
+        c.execute("""INSERT INTO attachments(id,message,digest,filename,mime,bytes)
+            SELECT id,message,md5(id)||md5(id),id||'.png','image/png',100 FROM media_jobs WHERE id LIKE 'idle-image-%'""")
+        for table in ('attachments','attachment_enrichment','messages','media_jobs'):
+            c.execute('ANALYZE '+table)
+    with w.connection() as c:
+        [(*_,query,args)]=list(w._candidate_queries(c,recognition_withheld(c)))
+        plan=c.execute('EXPLAIN (ANALYZE,FORMAT JSON) '+query+'''
+            ORDER BY fresh DESC,last_started_at,m.sent_at DESC,a.id LIMIT 1 FOR UPDATE OF e SKIP LOCKED''',
+            args).fetchone()['QUERY PLAN'][0]['Plan']
+        assert plan['Actual Rows']==0
+        def job_reads(node):
+            return int(node.get('Relation Name')=='media_jobs')+sum(job_reads(child) for child in node.get('Plans',[]))
+        assert job_reads(plan)==1

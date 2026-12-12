@@ -171,9 +171,9 @@ def recognition_withheld(c):
     return RECOGNITION_WITHHELD if readable else 'false'
 
 
-def description_skipped(withheld):
-    """DESCRIPTION_SKIPPED for a worker whose recognition_withheld(c) reads the policy, else 'false' (as before)."""
-    return 'false' if withheld=='false' else DESCRIPTION_SKIPPED
+def recognition_withheld_row(job):
+    """RECOGNITION_WITHHELD over an already left-joined media job."""
+    return "("+ON_REQUEST_CHAT+" AND "+job+".id IS NOT NULL AND "+job+".request_key_digest IS NULL)"
 
 
 # Requires aliases j (media_jobs), m (messages) and ch (chats); adds mp, ecc, ecp, eor and

@@ -896,11 +896,11 @@ class Archive:
                 # messages inside the window (message_scope_date, or message_live_date
                 # without an account, then media_message). Each ARRAY is an InitPlan, so
                 # the job, message and chat joins start from these ids, never a backlog scan.
-                arms=['SELECT r.id FROM media_jobs r WHERE r.requested_until>%(now)s'
+                arms=["SELECT r.id FROM media_jobs r WHERE r.requested_until>%(now)s AND r.state IN ('queued','leased')"
                     +('' if account is None else ' AND r.account=%(account)s')]
                 # An on-request chat's recent messages bring no job into the arm (ANYM-805): its jobs wait
                 # for a request, and the requests arm reaches them.
-                if days>0:arms.append('''SELECT w.id FROM media_jobs w WHERE w.message=ANY(ARRAY(
+                if days>0:arms.append('''SELECT w.id FROM media_jobs w WHERE w.state IN ('queued','leased') AND w.message=ANY(ARRAY(
                     SELECT wm.id FROM messages wm WHERE wm.sent_at<=%(now)s+interval '5 minutes'
                     AND wm.sent_at>=greatest(%(now)s-%(days)s::integer*interval '1 day',
                         coalesce(%(since)s::timestamptz,'-infinity'))'''

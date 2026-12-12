@@ -320,9 +320,15 @@ class EnrichmentWorker:
 
         The SELECT has no ORDER BY, LIMIT or lock: claim() adds them under its locks; due() reads it with none."""
         from .file_lifecycle import PROCESSABLE_ORIGINAL
-        from .media_policy import description_skipped
-        # Owner 11-09: an old image or a sticker is described when an agent asks (media_policy.DESCRIPTION_SKIPPED).
-        skipped=description_skipped(withheld)
+        from .media_policy import recognition_withheld_row, description_skipped_row
+        # One lookup for chat policy, description policy and explicit demand.
+        # Originals without a job remain eligible. Older grants cannot read jobs.
+        job_join=''
+        skipped='false'
+        if withheld!='false':
+            job_join=' LEFT JOIN media_jobs dj ON dj.id=a.id'
+            withheld=recognition_withheld_row('dj')
+            skipped=description_skipped_row('dj')
         account_used={r['account']:r['n'] for r in c.execute('''SELECT account,sum(attempts) n
             FROM processing_budget WHERE day=current_date GROUP BY account''').fetchall()}
         share=self.config.get('backlog_share',BACKLOG_SHARE)
@@ -353,17 +359,20 @@ class EnrichmentWorker:
             # An image or audio file an agent asked for is as fresh as a new one (owner 11-09: skipped ones wait for that
             # request; ANYM-887, ANYM-890).
             if kind in ('image','audio') and skipped!='false':
-                fresh+=' OR EXISTS(SELECT FROM media_jobs fj WHERE fj.id=a.id AND fj.request_key_digest IS NOT NULL)'
+                fresh+=' OR dj.request_key_digest IS NOT NULL'
             residency=' LEFT JOIN attachment_residency r ON r.digest=a.digest' if kind=='audio' else ''
+            # The digest verifies the already unique attachment join. As a second
+            # independent equality its selectivity estimate collapses to one row,
+            # inducing thousands of nested-loop probes on an idle image queue.
             yield kind,profile,ph,'''SELECT e.*,a.message,a.mime,a.bytes,m.account,m.sent_at,coalesce(f.text_content,'') AS source_text,
                 coalesce(f.truncated,false) AS source_truncated,
                 '''+fresh+''' AS fresh,
                 coalesce(pc.last_started_at,'epoch'::timestamptz) AS last_started_at
                 FROM attachment_enrichment e
                 JOIN attachments a ON a.id=e.attachment JOIN messages m ON m.id=a.message
-                LEFT JOIN attachment_text f ON f.attachment=a.id'''+residency+'''
+                LEFT JOIN attachment_text f ON f.attachment=a.id'''+residency+job_join+'''
                 LEFT JOIN processing_control pc ON pc.account=m.account AND pc.kind=%s AND pc.profile_hash=%s
-                WHERE '''+PROCESSABLE_ORIGINAL+''' AND NOT '''+withheld+''' AND (pc.pause_reason IS NULL OR pc.paused_until<=clock_timestamp()) AND a.active AND NOT m.deleted AND e.source_digest=a.digest AND e.source_revision=m.revision
+                WHERE '''+PROCESSABLE_ORIGINAL+''' AND NOT '''+withheld+''' AND (pc.pause_reason IS NULL OR pc.paused_until<=clock_timestamp()) AND a.active AND NOT m.deleted AND coalesce(e.source_digest=a.digest,false) AND e.source_revision=m.revision
                 AND m.account=ANY(%s) AND (('''+fresh+''') OR m.account=ANY(%s)) AND '''+condition+''' AND e.next_due<=clock_timestamp()
                 AND ((e.state IN ('unconfigured','queued','failed') AND (e.attempts<3 OR e.profile_hash IS DISTINCT FROM %s)
                         AND NOT (e.state='failed' AND coalesce(e.error_code,'')=ANY(%s) AND e.profile_hash IS NOT DISTINCT FROM %s))

@@ -697,3 +697,26 @@ def test_exhausted_lease_is_marked_within_one_interval_and_one_claim_cycle(backl
         assert clock[0]-expired_at<60
     # The card's bound, independent of the implementation constant.
     assert clock[0]-expired_at<=60+cycle
+
+
+# spec: ANYM-839
+def test_ready_window_jobs_do_not_enter_the_lock_free_pick_array(backlog):
+    ar,s,claim,_=backlog
+    grow_dormant(s,30_000)
+    grow_recent_group(s,3_000,'private')
+    with s.pool.connection() as c:
+        c.execute("UPDATE media_jobs SET state='ready' WHERE id LIKE 'group-job-%'")
+        analyze(c,'messages','media_jobs')
+    assert claim() is None
+    plans=[]
+    with explained(ar,plans):assert claim() is None
+    plan=next(p for q,p in plans if archive_module.MEDIA_PICK_MARK in q)
+    def output(node):
+        return ((node['Actual Rows']*node['Actual Loops'] if node.get('Alias')=='w' else 0)
+                +sum(output(child) for child in node.get('Plans',[])))
+    assert output(plan)==0,outline(plan)
+    # A new request on a queued job still wins immediately.
+    with s.pool.connection() as c:
+        c.execute("""UPDATE media_jobs SET state='queued',requested_until=now()+interval '1 hour'
+                     WHERE id='group-job-5'""")
+    assert claim()['id']=='group-job-5'
