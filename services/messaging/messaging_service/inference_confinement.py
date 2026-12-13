@@ -111,7 +111,7 @@ def required(config):
 
 
 def mini_hosts(config):
-    return sorted({urlsplit(profile['base_url']).hostname for profile in _mini_profiles(config)})
+    return sorted({host for profile in _mini_profiles(config) if (host:=urlsplit(profile['base_url']).hostname)})
 
 
 def blocked_targets(config):

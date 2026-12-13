@@ -5,7 +5,7 @@ size and sha256 of every file. The server never downloads and never gives a load
 path. Before every child load the files are re-hashed in full (no cache keyed on size or mtime: bytes changed in
 place with a restored mtime must still be caught). Hashes establish identity, not safety, so model material that
 runs code is refused as well: only safetensors, ONNX, NPZ (read by MLX, which has no pickle path, and scanned
-for object arrays here) and plain text/JSON files are allowed, and a configuration naming custom code is refused."""
+for object arrays here) and plain text/JSON files plus the two exact CPU CTranslate2 binaries are allowed, and a configuration naming custom code is refused."""
 
 import ast
 import hashlib
@@ -59,7 +59,20 @@ def check_file_name(name):
         raise ModelError("artifact_not_allowed", str(name)[:60])
 
 
-def parse_models(raw):
+def _cpu_pins():
+    return resources.files("deedkit_inference").joinpath("cpu-models.json").read_bytes()
+
+
+def cpu_models():
+    pins = parse_models(_cpu_pins(), cpu=True)
+    key = "audio-default/gigaam"
+    pins["phases"][key] = load_models()["phases"][key]
+    return pins
+
+
+def parse_models(raw, *, cpu=False):
+    # Never allow arbitrary .bin files. Only the two packaged CTranslate2 descriptors qualify.
+    ct2 = json.loads(_cpu_pins())["phases"] if cpu else {}
     try:
         doc = json.loads(raw, object_pairs_hook=_unique)
         packages, phases = doc["packages"], doc["phases"]
@@ -91,7 +104,8 @@ def parse_models(raw):
             if not isinstance(files, dict) or not files:
                 raise ModelError("models_invalid", key)
             for file_name, info in files.items():
-                check_file_name(file_name)
+                if not (file_name == "model.bin" and name == "model" and ct2.get(key) == artifacts):
+                    check_file_name(file_name)
                 ok = (isinstance(info, dict) and set(info) == {"size", "sha256"} and type(info["size"]) is int
                       and 0 <= info["size"] <= MAX_FILE_BYTES and isinstance(info["sha256"], str)
                       and SHA256.fullmatch(info["sha256"]))

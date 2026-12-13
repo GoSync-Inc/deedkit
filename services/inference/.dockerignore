@@ -1,0 +1,8 @@
+*
+!pyproject.toml
+!src/
+!cpu/
+cpu/*
+!cpu/pyproject.toml
+!cpu/uv.lock
+!cpu/Dockerfile

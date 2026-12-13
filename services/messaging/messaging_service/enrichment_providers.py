@@ -58,6 +58,11 @@ def private_text(path,maximum=8192):
         return f.read(maximum+1)
 
 
+RYZEN_AUDIO_SOCKET='/run/secrets/inference/ryzen/audio.sock'
+RYZEN_AUDIO_URL='unix://'+RYZEN_AUDIO_SOCKET
+RYZEN_AUDIO_KEY='/run/secrets/inference/ryzen.key'
+
+
 def validate_profile(raw,kind):
     if not isinstance(raw,dict) or set(raw)-{'provider','model','base_url','api_key_file','allow_cloud',
             'max_input_bytes','max_text_chars','max_output_tokens','timeout_seconds','max_audio_seconds',
@@ -89,7 +94,10 @@ def validate_profile(raw,kind):
                 raise ValueError('invalid_codex_path')
     elif any(k in p for k in ('codex_home','codex_binary','isolated_runtime')):
         raise ValueError('invalid_model_profile')
-    if provider not in ('faster_whisper','codex_cli'):
+    ryzen=mini and kind=='audio' and p.get('base_url')==RYZEN_AUDIO_URL
+    if ryzen != (p.get('api_key_file')==RYZEN_AUDIO_KEY):
+        raise ValueError('dedicated_audio_key_required')
+    if not ryzen and provider not in ('faster_whisper','codex_cli'):
         endpoint=p.get('base_url',DEFAULT_URLS.get(provider,''));u=urlsplit(endpoint)
         if (not u.hostname or u.username or u.password or u.query or u.fragment or
                 (u.scheme!='https' and not (u.scheme=='http' and u.hostname in ('127.0.0.1','localhost','::1')))):
@@ -225,10 +233,10 @@ def error_body(response,limit=65536):
     return bytes(body)
 
 
-def request_json(client,url,*,local=False,**kwargs):
+def request_json(client,url,*,local=False,tunnel=False,**kwargs):
     """`local`: the owner's inference service. A request that cannot be taken now is ModelBackpressure (a connect
     failure, 429, the service's busy codes, and a proxy's 502/503/504 that carries no service envelope: Tailscale Serve
-    answers those when the service process is down); anything after the request was accepted is a failed attempt."""
+    answers those when the service process is down); a broken audio tunnel also defers the read-only job."""
     # Bound response memory; exception strings/HTTP bodies never leave this module.
     try:
         with client.stream('POST',url,**kwargs) as response:
@@ -249,6 +257,9 @@ def request_json(client,url,*,local=False,**kwargs):
             return json.loads(data)
     except (httpx.ConnectError,httpx.ConnectTimeout):
         if local:raise ModelBackpressure() from None  # unreachable, DNS or TLS failure: the mini is off or not yet up
+        raise ModelError('model_request_failed') from None
+    except (httpx.TimeoutException,httpx.NetworkError,httpx.RemoteProtocolError):
+        if tunnel:raise ModelBackpressure() from None
         raise ModelError('model_request_failed') from None
     except (httpx.HTTPError,ValueError):raise ModelError('model_request_failed') from None
 
@@ -369,11 +380,17 @@ def infer_audio(profile,path,mime,*,transport=None):
         suffix=AUDIO_SUFFIX.get(upload_mime)
         if not suffix:raise ModelError('provider_audio_format_unsupported')
         if not 0<upload.stat().st_size<=upload_limit(profile):raise ModelError('original_size_limit')
+        endpoint=profile['base_url']
+        tunnel=mini and endpoint==RYZEN_AUDIO_URL
+        if tunnel:
+            # Only an HTTP authority. UDS transport never resolves or connects to a TCP host.
+            endpoint='http://localhost/v1'
+            transport=httpx.HTTPTransport(uds=RYZEN_AUDIO_SOCKET,trust_env=False,retries=0)
         with httpx.Client(timeout=httpx.Timeout(profile['timeout_seconds'],connect=10),
                 follow_redirects=False,trust_env=False,transport=transport) as client,upload.open('rb') as stream:
             fields={'model':profile['model'],'response_format':profile.get('audio_response_format','json')}
             if mini and profile.get('language'):fields['language']=profile['language']
-            value=request_json(client,profile['base_url']+'/audio/transcriptions',local=mini,headers=headers,
+            value=request_json(client,endpoint+'/audio/transcriptions',local=mini,tunnel=tunnel,headers=headers,
                 data=fields,files={'file':('recording'+suffix,stream,upload_mime)})
         result=normalize_result(value,audio=True)
         result['metadata'].update(duration_seconds=duration,transcoded=transcoded,

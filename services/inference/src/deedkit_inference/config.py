@@ -83,6 +83,7 @@ def absolute(value):
 class Config(Strict):
     version: Literal[1]
     mode: Literal["production", "test"] = "production"
+    cpu_audio_socket: str | None = None
     bind: str = "127.0.0.1"
     port: Annotated[int, Field(ge=1, le=65535)] = 8090
     policy_file: str
@@ -137,14 +138,20 @@ class Config(Strict):
     def paths(cls, value):
         return absolute(value)
 
-    @field_validator("usage_file", "models_file")
+    @field_validator("usage_file", "models_file", "cpu_audio_socket")
     @classmethod
     def usage_path(cls, value):
         return None if value is None else absolute(value)
 
     @model_validator(mode="after")
     def consistent(self):
-        if not self.aliases:
+        if self.cpu_audio_socket:
+            from .aliases import cpu_audio_aliases
+
+            if self.aliases or self.models_file:
+                raise ValueError("fixed_cpu_audio_profile")
+            self.aliases = {name: AliasSpec.model_validate(spec) for name, spec in cpu_audio_aliases().items()}
+        elif not self.aliases:
             from .aliases import shipped_aliases
 
             self.aliases = {name: AliasSpec.model_validate(spec) for name, spec in shipped_aliases().items()}

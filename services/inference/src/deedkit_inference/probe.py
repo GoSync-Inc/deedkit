@@ -129,3 +129,17 @@ class StaticProbe(SystemProbe):
 
     def rss_gb(self, pgid):
         return 0.0
+
+
+class LinuxAudioProbe(SystemProbe):
+    """Read the kernel's memory pressure directly on each admission instead of a macOS busy file."""
+
+    def read_busy(self):
+        try:
+            with open(self.busy_file, "rb") as handle:
+                match = re.match(rb"some avg10=([0-9]+[.][0-9]+) ", handle.read(256))
+            if match and 0 <= (pressure := float(match[1])) <= 100:
+                return BusyState(ts=time.time(), problem="pressure" if pressure >= 1 else None)
+        except OSError:
+            pass
+        return BusyState(problem="invalid")

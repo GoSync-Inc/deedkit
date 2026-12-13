@@ -1,5 +1,9 @@
 # deedkit-inference
 
+For the optional Linux CPU speech worker see [Ryzen audio](../../docs/operations/ryzen-audio.md).
+It uses the same authenticated API and queue with a dedicated model lock and a private Unix socket.
+The Mac installation below remains the default.
+
 A small shared inference service for the Mac mini. Every DeedKit service calls it with its own key; it
 never takes the mini away from Between or from the remote tests. This package is the shell: the API,
 per-service keys, a bounded queue, admission, upload bounds, a graceful drain and temp-file hygiene. The real

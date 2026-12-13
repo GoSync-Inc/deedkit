@@ -48,3 +48,11 @@ SHIPPED = {
 
 def shipped_aliases():
     return copy.deepcopy(SHIPPED)
+
+
+def cpu_audio_aliases():
+    audio = copy.deepcopy(SHIPPED["audio-default"])
+    audio["engine_options"] = {"cpu": True}
+    for phase in audio["phases"]:
+        phase.update(slot="cpu", resident_gb={"langid": 0.65, "gigaam": 2.4, "whisper": 2.8}[phase["name"]])
+    return {"audio-default": audio}

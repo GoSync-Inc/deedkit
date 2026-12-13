@@ -15,7 +15,7 @@ See [COLLECTOR_STATES.md](COLLECTOR_STATES.md).
 
 | Profile | Local | API |
 | --- | --- | --- |
-| Audio transcription | faster-whisper, preinstalled model directory; `deedkit_inference` (the owner's Mac mini) | OpenAI or compatible transcription endpoint |
+| Audio transcription | faster-whisper, preinstalled model directory; `deedkit_inference` (the owner's Mac mini or optional Ryzen speech worker) | OpenAI or compatible transcription endpoint |
 | Image descriptions and visible text | Ollama vision model; `deedkit_inference` | OpenAI-compatible chat, Anthropic Messages, Gemini |
 | Document title and summary | Ollama text model; `deedkit_inference` | Same text/vision API connectors |
 | Optional document analysis/image description | — | Codex CLI with private ChatGPT subscription auth |
@@ -24,7 +24,15 @@ The Codex connector is implemented locally but not deployed or enabled. Read
 [its isolation and rollout requirements](CODEX_ENRICHMENT.md) before using it;
 it is cloud inference and shares subscription usage with other Codex work.
 
-### deedkit_inference: the owner's Mac mini (ANYM-685)
+### deedkit_inference on the owner's machines (ANYM-685, ANYM-1010)
+
+Only the audio profile can use `unix:///run/secrets/inference/ryzen/audio.sock` with the
+dedicated `/run/secrets/inference/ryzen.key`. The socket carries the same transcription
+request over SSH to the Linux CPU worker. A disconnected socket, timeout or transport
+interruption defers the job. Authentication and invalid responses remain failures.
+There is no fallback. [Deployment and rollback](docs/operations/ryzen-audio.md).
+
+#### Default Mac profile
 
 `deedkit_inference` sends audio, photos and document text to the inference service on the owner's Mac mini
 (`services/inference`, over the tailnet) instead of a cloud provider or the worker's own CPU. It is not cloud:
@@ -79,7 +87,7 @@ claim and one refund per scope per cooldown, and no attempt or daily budget.
 Readiness events for old attachments carry no message age. While a backlog drains, an agent that needs it looks
 up the message's `sent_at`.
 
-Data leaves the worker for the owner's mini only, over WireGuard and TLS: the audio (the original, or Opus when
+The default Mac route uses WireGuard and TLS for the audio (the original, or Opus when
 transcoded), the image bytes (the original, or a scaled jpeg), up to `max_text_chars` of extracted text for a document, and the bearer key. Derived text comes
 back; the mini keeps nothing after the job. Nothing leaves the tailnet, and no cloud provider is involved.
 
@@ -392,7 +400,7 @@ the operator.
 The optional Compose overlay is `deploy/compose.enrichment.yaml`.
 Select only one intended profile (`enrichment-local`, `enrichment-cloud` or
 `enrichment-mini`); ordinary startup leaves all off. `enrichment-mini` runs
-`enricher-mini` for `deedkit_inference` (the owner's Mac mini) on its own
+`enricher-mini` for `deedkit_inference` (the owner's Mac mini or optional Ryzen speech worker) on its own
 networks, with no route to the API or the host and egress only to the mini on
 443 (ANYM-688); its config (`deploy/enrichment-mini.example.json`) holds only
 `deedkit_inference` profiles, its key is the directory `private/inference/`, and

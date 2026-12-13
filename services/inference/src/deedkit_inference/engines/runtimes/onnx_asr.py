@@ -1,6 +1,6 @@
 """GigaAM v3 e2e-RNNT through onnx-asr 0.12.0 on the CPU, with the package's own Silero VAD for audio over 60 s.
 Loaded from verified local directories (`load_model(name, path=...)`, `load_vad("silero", path=...)`, onnx_asr/loader.py
-at v0.12.0). It reads PCM WAV only, which the ffmpeg windows are. Only runs on the Mac mini; CI uses the fake runtime."""
+at v0.12.0). It reads PCM WAV only, which the ffmpeg windows are. CPU on Mac and Linux."""
 
 import gc
 
@@ -34,6 +34,18 @@ class Runtime:
 def load(paths, options):
     import onnx_asr
 
-    model = onnx_asr.load_model("gigaam-v3-e2e-rnnt", path=require_dir(paths["model"]), providers=PROVIDERS)
-    vad = onnx_asr.load_vad("silero", path=require_dir(paths["vad"]), providers=PROVIDERS)
+    def settings():
+        if "threads" not in options:
+            return {}
+        import onnxruntime
+
+        session = onnxruntime.SessionOptions()
+        session.intra_op_num_threads = options["threads"]
+        session.inter_op_num_threads = 1
+        for kind in ("intra", "inter"):
+            session.add_session_config_entry(f"session.{kind}_op.allow_spinning", "0")
+        return {"sess_options": session}
+
+    model = onnx_asr.load_model("gigaam-v3-e2e-rnnt", path=require_dir(paths["model"]), providers=PROVIDERS, **settings())
+    vad = onnx_asr.load_vad("silero", path=require_dir(paths["vad"]), providers=PROVIDERS, **settings())
     return Runtime(options, model, model.with_vad(vad))
