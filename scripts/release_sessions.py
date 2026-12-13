@@ -12,10 +12,21 @@ if p is None:
 def check_cutover_inputs(settings, receipt, documents, state, release):
     for project, item in zip(settings["projects"], receipt["projects"], strict=True):
         p.check_inputs(project, item, documents[project["name"]])
-        if (state / "current.json").exists():
-            for holder in p.holder_fresh(item, project.get("sessions") or {}):
-                if project["services"][holder] == "whatsapp-holder":
-                    p.prior_child(project, item, release, holder, receipt, documents)
+        pairs = project.get("sessions") or {}
+        if not pairs or not (state / "current.json").exists():
+            continue
+        recorded = p.recorded_inputs(state, project["name"])
+        fresh = p.holder_fresh(item, pairs)
+        for holder, pair in pairs.items():
+            if project["services"][holder] != "whatsapp-holder":
+                continue
+            if holder in fresh:
+                p.prior_child(project, item, release, holder, receipt, documents)
+            elif pair["collector"] in recorded and holder not in recorded:
+                # A failed first cutover can leave an exited holder beside a restored child.
+                # Its mere presence is not evidence of a previously connected pair.
+                raise p.Refused("unconfirmed first cutover: restore the child configuration, remove the stopped "
+                                "holder and verify the applied child baseline before create-holder")
 
 
 def holder_fresh(item, holders):

@@ -1030,3 +1030,23 @@ def test_unreadable_terminal_marker_blocks_return_to_previous_session(tmp_path, 
     with pytest.raises(p.Refused, match="session directory"):
         p.apply(host.settings, SHAS[1])
     assert host.order == []
+
+
+# spec: ANYM-937
+@pytest.mark.parametrize("replaced", [False, True])
+def test_exited_holder_from_failed_cutover_is_not_an_established_pair(tmp_path, monkeypatch, replaced):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+    if not replaced:
+        host.broken.add(host.image_of("holder", SHAS[1]))
+    with pytest.raises(p.Refused, match="rollback --sha"):
+        p.apply(host.settings, SHAS[1])
+    p.rollback(host.settings, SHAS[1])
+    host.order = []
+    host.broken.clear()
+    host.main = SHAS[2]
+    monkeypatch.setattr(p, "holder_log", lambda *args: ['{"event":"holder.attached"}'])
+    with pytest.raises(p.Refused, match="unconfirmed first cutover"):
+        p.prepare(host.settings, SHAS[2])
+        p.apply(host.settings, SHAS[2])
+    assert host.order == []
+    assert not (host.state / SHAS[2] / "attempted.json").exists()

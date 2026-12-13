@@ -130,7 +130,12 @@ Then per account, `whatsapp1` first and `whatsapp2` only after `whatsapp1` verif
      On ordinary attach failure it verifies the attempted images, waits for no calls, stops the pair and confirms both exited.
      It rechecks the original configuration and session, scans for other openers and starts only the previous
      child on its original image. Verify that the child is receiving and the holder stopped. The resulting
-     `unhealthy` rollback keeps both members as above. If the evidence fails, `first_cutover_unrestored`
+     `unhealthy` rollback keeps both members as above. Keep the pause. Remove the stopped holder with the
+     overlay still available and restore the previous files and marks. Compare the live child ID against
+     the applied release. A replacement gets a new ID. In that case use a fresh green child-only release
+     under the usual idle and reconnect gates to record the running child before another cutover.
+     Verify no drift. Never edit an old receipt or reuse an exited first holder as an established pair.
+     If the evidence fails, `first_cutover_unrestored`
      requires inspection of both actual states and interrupted-apply recovery below.
 7. Verify: source status shows `operations.provider.name = whatsmeow` and `operations.holder` `state=attached`,
    `generation=1`; the holder logs `holder.claimed` and one `holder.provider_connected` with generation 1; one live
