@@ -212,9 +212,11 @@ def config(path):
     if cfg.get('profile')=='calls':return calls_config(cfg)
     if cfg.get('profile')=='calendar':return calendar_config(cfg)
     if cfg.get('profile')=='recordings':return recordings_config(cfg)
-    if set(cfg)-{'profile','delivery_mode','busy_wait_seconds','dump_timeout_seconds'}!={'directory','project','network','image','files_volume','dsn_file','recipient_file',
+    if set(cfg)-{'profile','delivery_mode','busy_wait_seconds','dump_timeout_seconds','online_sqlite'}!={'directory','project','network','image','files_volume','dsn_file','recipient_file',
                   'mounts','recovery','transfer','timeout_seconds','keep_local'}:raise ValueError('invalid_backup_config')
     if cfg.get('delivery_mode','staged_v1') not in ('staged_v1','stream_v2'):raise ValueError('invalid_backup_config')
+    if 'online_sqlite' in cfg and (cfg['online_sqlite'] is not True or cfg.get('delivery_mode')!='stream_v2'):
+        raise ValueError('invalid_backup_config')
     for key in ('project','network','files_volume'):
         if not isinstance(cfg[key],str) or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,128}',cfg[key]):raise ValueError('invalid_backup_config')
     if not re.fullmatch(r'[a-zA-Z0-9_./:@-]{1,256}',cfg['image']):raise ValueError('invalid_backup_config')
@@ -561,6 +563,9 @@ class Runner(_profiles.StagedProfile):
     def load(self):
         self.journal=read_json(self.journal_path)
         if not ID.fullmatch(self.journal['id']):raise ValueError('invalid_backup_journal')
+        if self.journal.get('online_sqlite',False) is not self.cfg.get('online_sqlite',False) or (
+                self.cfg.get('online_sqlite') and self.journal['stopped']):
+            raise ValueError('invalid_backup_journal')
         # A calendar job names only its own worker: never an application container to stop, start or remove.
         if self.hostless and (self.journal['stopped'] or self.journal['container']!=self.worker_prefix+self.journal['id'].lower()):
             raise ValueError('invalid_backup_journal')
@@ -618,9 +623,10 @@ class Runner(_profiles.StagedProfile):
             return
         backup_id=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+secrets.token_hex(8)
         work=self.root/backup_id;work.mkdir(mode=0o700)
-        stopped=[] if self.hostless else self.docker.running_collectors(self.cfg['project'])
+        stopped=[] if self.hostless or self.cfg.get("online_sqlite") else self.docker.running_collectors(self.cfg['project'])
         self.journal={'id':backup_id,'phase':'stopping','stopped':stopped,'created':self.clock(),
                       'container':(self.worker_prefix if self.hostless else 'pos-backup-')+backup_id.lower()}
+        if self.cfg.get('online_sqlite'):self.journal['online_sqlite']=True
         self.save();self.status('capturing')
         if self.staged_profile:
             # Plaintext left by a crashed earlier job goes first; this job's directory is then staged into.
@@ -670,6 +676,7 @@ class Runner(_profiles.StagedProfile):
         write_json(work/'worker.json',{'id':self.journal['id'],'dsn_file':'/run/secrets/database_url',
             'files_directory':'/data/files','recovery_config_file':'/work/recovery.json',
             'recipient_file':'/run/secrets/recipient','work_directory':'/work','dump_timeout_seconds':dump_timeout(self.cfg),
+            **({'online_sqlite':True} if self.cfg.get('online_sqlite') else {}),
             **({'mode':'stream_v2'} if streaming else {})})
         args=['create','--name',self.journal['container'],'--label','personal-os.backup.id='+self.journal['id'],
             '--label','personal-os.backup.project='+self.cfg['project'],'--network',self.cfg['network'],
@@ -757,7 +764,8 @@ class Runner(_profiles.StagedProfile):
                 # before a reboot lost the uncommitted capture. Record and stop
                 # the currently running owned collectors before starting anew.
                 saved={item['id']:item for item in self.journal['stopped']}
-                saved.update({item['id']:item for item in self.docker.running_collectors(self.cfg['project'])})
+                if not self.cfg.get('online_sqlite'):
+                    saved.update({item['id']:item for item in self.docker.running_collectors(self.cfg['project'])})
                 self.journal['stopped']=list(saved.values());self.save()
                 for item in self.journal['stopped']:
                     current=self.docker.inspect(item['id'])

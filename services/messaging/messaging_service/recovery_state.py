@@ -1,7 +1,7 @@
-"""Operator-only cold snapshots of sessions/settings/spools, never live activation.
+"""Operator-only snapshots of sessions/settings/spools, never live activation.
 
-The caller stops its collectors first. The same session flocks and an expired
-database lease are required throughout the snapshot. Arbitrary outside clients
+The cold caller stops its collectors first and holds session flocks with expired
+leases. Online capture supplies sealed SQLite copies from online_recovery. Arbitrary outside clients
 that ignore the ownership protocol are not made safe by this module.
 """
 from contextlib import ExitStack,contextmanager
@@ -71,8 +71,7 @@ def cold_session_lock(session):
     finally:os.close(fd)
 
 
-@contextmanager
-def recovery_guard(store,config,destination):
+def recovery_sources(config,destination):
     """Only an operator config can name sources. No command or network endpoint."""
     if not isinstance(config,dict) or set(config)!={'accounts','sources'}:
         raise ValueError('invalid_recovery_config')
@@ -107,6 +106,12 @@ def recovery_guard(store,config,destination):
             raise ValueError('recovery_session_scope')
         if not any(s['account']==account and s['kind']=='spool' for s in sources.values()):
             raise ValueError('recovery_spool_required')
+    return accounts,sources
+
+
+@contextmanager
+def recovery_guard(store,config,destination):
+    accounts,sources=recovery_sources(config,destination)
     with ExitStack() as stack:
         for account in sorted(accounts): stack.enter_context(cold_session_lock(accounts[account]))
         with store.pool.connection() as c:
@@ -114,7 +119,7 @@ def recovery_guard(store,config,destination):
         yield sources
 
 
-def snapshot_sources(sources,destination,max_bytes=MAX_BYTES,max_files=MAX_FILES):
+def snapshot_sources(sources,destination,max_bytes=MAX_BYTES,max_files=MAX_FILES,*,sealed=None):
     """Copy through no-follow descriptors, verify stable stats, and hash all bytes."""
     destination=Path(destination); destination.mkdir(mode=0o700)
     entries=[]; total=0
@@ -148,6 +153,18 @@ def snapshot_sources(sources,destination,max_bytes=MAX_BYTES,max_files=MAX_FILES
                 try: record(source,name+'/'+child,child_fd)
                 finally: os.close(child_fd)
         elif stat.S_ISREG(before.st_mode) and before.st_nlink==1:
+            if sealed:
+                path=sources[source]['path'].joinpath(*PurePosixPath(name).parts[1:])
+                if path in sealed:
+                    copy,size,digest=sealed[path]
+                    if size>max_bytes-total:raise ValueError('recovery_size_limit')
+                    target=destination/digest
+                    try:os.link(copy,target)
+                    except FileExistsError:
+                        if target.stat().st_size!=size:raise RuntimeError('recovery_digest_conflict')
+                    entries.append({'source':source,'path':name,'type':'file','bytes':size,'sha256':digest})
+                    total+=size
+                    return
             if before.st_size>max_bytes-total: raise ValueError('recovery_size_limit')
             if shutil.disk_usage(destination).free-before.st_size<1024**3:
                 raise RuntimeError('backup_disk_reserve')
