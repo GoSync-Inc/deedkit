@@ -9,6 +9,7 @@ stay empty: channel names and payloads are visible to every database role. LISTE
 """
 from __future__ import annotations
 
+import asyncio
 from contextlib import contextmanager
 import json
 import threading
@@ -17,7 +18,9 @@ from psycopg_pool import ConnectionPool
 
 EVENTS = 'anymsg_events'
 OUTBOX = 'anymsg_outbox'
-CHANNELS = (EVENTS, OUTBOX)
+MATCHES = 'anymsg_matches'
+CHANNELS = (EVENTS, OUTBOX, MATCHES)
+_listener_lock = threading.Lock()
 _ATTRIBUTE = '_anymsg_wake'
 # The notifier's NOTIFY step: bounded on the server, and it waits at most this long for a pool connection.
 NOTIFY_TIMEOUT = '500ms'
@@ -149,7 +152,19 @@ class WakingPool(ConnectionPool):
             notifier = self.__dict__.setdefault('_anymsg_notifier', Notifier(self))
         return notifier
 
+    def match_listener(self, store):
+        """One lazy LISTEN connection shared by all long polls, including across event loops."""
+        with _listener_lock:
+            if not hasattr(self, '_matches'):
+                self._matches = listen(store, MATCHES, threading.Event())
+            return self._matches
+
     def close(self, timeout=5.0):
+        with _listener_lock:
+            listener = getattr(self, '_matches', None)
+            self._matches = None
+        if listener is not None:
+            listener.close(timeout)
         notifier = self.__dict__.get('_anymsg_notifier')
         if notifier is not None:
             notifier.close()
@@ -170,6 +185,7 @@ class Listener:
         self.slice_s, self.retry_s = slice_s, retry_s
         self._cond = threading.Condition()
         self._rings = 0
+        self._waiters = set()
         self._closed = threading.Event()
         self.listening = False
         self.failures = 0
@@ -191,6 +207,29 @@ class Listener:
         with self._cond:
             self._rings += 1
             self._cond.notify_all()
+            pending, self._waiters = self._waiters, set()
+        for loop, event in pending:
+            try:
+                loop.call_soon_threadsafe(event.set)
+            except RuntimeError:  # The waiting request's event loop has already closed.
+                pass
+
+    async def wait_async(self, timeout, token):
+        """Register atomically with the token check. No executor thread is held during sleep."""
+        waiter = asyncio.get_running_loop(), asyncio.Event()
+        with self._cond:
+            if self._rings != token:
+                return True
+            self._waiters.add(waiter)
+        try:
+            async with asyncio.timeout(timeout):
+                await waiter[1].wait()
+            return True
+        except TimeoutError:
+            return False
+        finally:
+            with self._cond:
+                self._waiters.discard(waiter)
 
     def wait(self, timeout, token):
         """True when woken (a notification, a reconnect or stop), False after the full timeout."""

@@ -15,7 +15,7 @@ from uuid import UUID
 
 from psycopg.types.json import Jsonb
 
-from . import subscription_text
+from . import subscription_text, wake
 from .feedback_events import maintainer_only
 from .policy import effective_permissions, lock_principal, targets
 
@@ -951,9 +951,11 @@ def match_subscriptions(store, *, batch_size=250, max_subscriptions=32):
             ORDER BY last_matched_at NULLS FIRST,created_at,id LIMIT %s''', (max_subscriptions,)).fetchall()
     for candidate in candidates:
         with store.pool.connection() as c:
-            # ConnectionPool exits commit. Locks cover exactly one bounded
-            # subscription batch, not the whole pass or any provider operation.
+            # One transaction per subscription. Pull-only subscribers need a wake even without an outbox.
+            before = stats['matched'] + stats['module_matched']
             _match_batch(c, candidate, batch_size, maximum, modules, stats)
+            if stats['matched'] + stats['module_matched'] > before:
+                wake.mark(c, wake.MATCHES)
     return stats
 
 
@@ -1169,8 +1171,7 @@ def _scan_batch(c, row, p, events, head, count, maximum, scope, stats):
 def _record_batch(c, row, p, events, batch_size, head, scan, stats):
     """Store the batch's frontier, gap and counts, record its activity, then the delivery hint for new matches."""
     position, reason, gap, missing, activity, newly_matched = scan
-    # If the retained range ends below a known committed frontier, the
-    # tail was removed. Never convert that absence into a complete page.
+    # A missing tail below a committed frontier is a gap.
     if reason is None and len(events) < batch_size and position < head:
         reason = 'journal_gap'
         gap = {'reason': reason, 'after': position, 'through': head,
@@ -1186,8 +1187,7 @@ def _record_batch(c, row, p, events, batch_size, head, scan, stats):
     if newly_matched:
         from .delivery_policy import after_match
         try:
-            # The hint step cannot undo or block the matches and frontier above:
-            # a failure rolls back only the savepoint and a later tick reopens the range.
+            # Only the hint rolls back on failure. A later tick reopens the range.
             with c.transaction():
                 after_match(c, row, position, p)
         except Exception as error:

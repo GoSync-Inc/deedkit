@@ -1429,3 +1429,34 @@ def _release_source(tmp_path, commit):
 def _outbox(store):
     with store.pool.connection() as c:
         return c.execute('SELECT kind,state,error_code,through_position,attempts FROM subscription_outbox').fetchall()
+
+
+# spec: ANYM-841
+def test_pull_only_wait_wakes_on_committed_matches_in_either_stream(modules, monkeypatch):
+    import asyncio
+    from messaging_service import subscription_consumption as consumption
+    store = modules[0]
+    token = subscriber(store)
+    listener = store.pool.match_listener(store)
+    monkeypatch.setattr(consumption, '_SAFETY_POLL_S', 20)
+
+    async def scenario():
+        async with asyncio.timeout(8):
+            while not listener.listening:
+                await asyncio.sleep(0.01)
+            for stream in ('message', 'module'):
+                sid = mixed(store, token)
+                task = asyncio.create_task(consumption.wait_for_subscription_events(store, token, sid))
+                while not listener._waiters and not task.done():
+                    await asyncio.sleep(0.01)
+                if stream == 'message':
+                    with store.pool.connection() as c:
+                        store.append_event(c, 'telegram-demo', 'demo-tg-1', origin='live')
+                else:
+                    publish(store, call_event(1))
+                match_subscriptions(store)
+                page = await task
+                assert page['receipt'] and page['wait_status'] == 'events_available'
+                assert (page if stream == 'message' else page['module'])['items']
+
+    asyncio.run(scenario())
