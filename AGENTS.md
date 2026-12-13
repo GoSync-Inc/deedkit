@@ -48,17 +48,17 @@ docs/operations/parallel-development.md.
 
 ## 2. What the owner keeps
 
-Authority: D25 (harness, 2026-10-27, «1) да 2)да 3)да»): only the five harness items remain
-owner-kept. Production, rollback, restore, destructive SQL, keys/access follow harness section 2.
-Item 2 covers only gaps in docs/DATA-POLICY.md; item 3 uses Budget above.
-For live actions (items 4–5), section 1's scoped overrides apply.
-In a ready card the agent applies its migration under
-production.md "Migration releases"; enabling a feature never includes send, call, pairing,
-session or allowlist changes, and none of it runs during an active call.
+D25 (2026-10-27, «1) да 2)да 3)да») retains harness section 2's five items.
+Item 2 covers gaps in docs/DATA-POLICY.md. Item 3 uses Budget above.
 
-Releases/migrations: harness section 2 (owner 11-04: «давай все делать не ждать ничего»).
-production.md "Migration risk tiers" defines critical data rewrites/deletions; "Migration releases"
-item 4 gives the hand route.
+Override: process.md §2.4 (owner 12-14, «правило публикации изменим, чтобы оно не мешало»).
+Publish branches and PRs for authorized work in public GoSync-Inc/deedkit without
+per-PR confirmation. Apply RELEASING.md privacy rules before pushing. Other §2 decisions stand.
+
+Releases/migrations follow harness §2 (owner 11-04, «давай все делать не ждать ничего»)
+and production.md “Migration risk tiers” and “Migration releases” (manual path 4).
+Apply ready migrations and enable features only outside active calls. Enabling excludes sends, calls, pairing,
+sessions and allowlist changes. Section 1 overrides apply.
 
 Override: harness process.md sections 1–5, incident recovery only
 (owner 10-30, Telegram sends: «это быстрый hotfix», «И только после этого уже продолжаем работу
