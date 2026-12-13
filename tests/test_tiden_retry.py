@@ -168,3 +168,48 @@ def test_a_first_attempt_that_used_the_budget_is_not_retried(monkeypatch, reader
     with pytest.raises((error, subprocess.TimeoutExpired)):
         function()
     assert len(fake.calls) == 1
+
+
+# spec: ANYM-508
+def test_pilot_repeats_only_the_interrupted_main_read(monkeypatch):
+    import test_tiden_pilot_receipt as pilot
+
+    monkeypatch.setenv("TIDEN_PRODUCT_ID", "product")
+    monkeypatch.setattr(time, "sleep", lambda delay: None)
+    case = {"id": "t1", "signature": "sample"}
+    reply = json.dumps({"readOnly": False, "links": [{"requirementId": "s1"}]})
+    monkeypatch.setitem(globals(), "GOOD", reply)
+    fake = Cli("timeout")
+    monkeypatch.setattr(subprocess, "run", fake)
+    assert pilot.main_links(case) == {"s1"}
+    assert len(fake.calls) == 2 and fake.calls[0] == fake.calls[1]
+    assert fake.calls[0][:6] == ["tiden", "test", "links", "t1", "--branch", "main"]
+    assert fake.calls[0][-2:] == ["--product-id", "product"]
+    monkeypatch.setitem(globals(), "GOOD", '{"readOnly":false,"links":[]}')
+    assert pilot.main_links(case) == set()
+    assert len(fake.calls) == 3
+
+
+# spec: ANYM-508
+def test_pilot_stops_on_denial_incomplete_evidence_or_persistent_failure(monkeypatch):
+    import test_tiden_pilot_receipt as pilot
+
+    monkeypatch.setattr(time, "sleep", lambda delay: None)
+    case = {"id": "t1", "signature": "sample"}
+    for status, stdout, stderr, expected in [
+        (1, "", "error: permission denied", 1),
+        (0, '{"readOnly":true,"links":[]}', "", 1),
+        (0, '{"readOnly":false}', "", 1),
+        (1, "", "error: server error after retries: HTTP 503", 2),
+    ]:
+        calls = []
+
+        def fail(command, **kwargs):
+            calls.append(command)
+            return subprocess.CompletedProcess(command, status, stdout, stderr + " private_detail")
+
+        monkeypatch.setattr(subprocess, "run", fail)
+        with pytest.raises(AssertionError, match="sample") as error:
+            pilot.main_links(case)
+        assert "private_detail" not in str(error.value)
+        assert len(calls) == expected
