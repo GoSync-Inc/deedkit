@@ -3185,6 +3185,10 @@ def holder_collectors(project, services):
             if holder in services and mark["collector"] in services]
 
 
+class TerminalSession(Refused):
+    """A terminal provider error forbids starting another client on this session."""
+
+
 def holder_apply(settings, documents, project, item, release, services, command, receipt, failed):
     """apply's stop and `up` of one project's replacements. Without a session service among them: one stop and one
     `up`, as before ANYM-896. With one: a paired collector stops first and starts only after its holder passed its
@@ -3226,8 +3230,10 @@ def holder_apply(settings, documents, project, item, release, services, command,
         if later:
             since = holder_since()
             run(up + later)
-            if failure := holder_attached(command, project, pairs, since):
+            if failure := holder_attached(command, project, pairs, since, fresh=holder_fresh(item, pairs)):
                 raise Refused(failure)
+    except TerminalSession:
+        raise
     except Exception as exc:
         fail(exc if isinstance(exc, Refused) else Refused(f"a session check failed: {type(exc).__name__}"))
 
@@ -3287,6 +3293,8 @@ def prior_child(project, item, release, holder, receipt, documents):
             or child["image"] != identity["image"] or child["labels"].get(INPUT_LABEL) != recorded["digest"]
             or digest(service_definition(child)) != recorded["parts"]["compose"]):
         raise Refused("previous child does not match its image, inputs or session")
+    if os.path.lexists(Path(mounts['/sessions']) / ".holder-terminal"):
+        raise Refused("terminal session requires operator recovery")
     check_inputs(project, {"inputs": {collector: recorded}}, document)
     if json.loads(run(["docker", "image", "inspect", identity["image"]]))[0]["Id"] != identity["image"]:
         raise Refused("previous child image missing")
@@ -3345,6 +3353,9 @@ def holder_restore(settings, documents, project, item, release, pairs, later, fa
             restore_replaced_child(settings, documents, project, item, release, fresh[0], receipt, before, up)
         else:
             run(before + ["stop", *later, *pairs])
+            for holder in fresh:
+                if project["services"][holder] == "whatsapp-holder" and (release.parent / "current.json").exists():
+                    prior_child(project, item, release, holder, receipt, documents)
         for members in ([holder for holder in pairs if holder not in fresh], [service for service in later
                                                                               if service not in children]):
             if members:
@@ -3403,21 +3414,41 @@ def holder_log(container, since):
     return (result.stdout + result.stderr).splitlines() if result.returncode == 0 else []
 
 
-def holder_attached(command, project, holders, since):
-    """Why a recreated holder saw no collector attach (its `holder.attached` event since `since`) within
-    HOLDER_ATTACH_S, or None."""
-    def seen(container):
+def holder_attached(command, project, holders, since, *, fresh=()):
+    """A first WhatsApp attachment authenticates the socket before starting the provider. Wait for both."""
+    def seen(container, first):
+        attached = connected = False
         for line in holder_log(container, since):
             with suppress(ValueError, RecursionError):
-                if isinstance(event := json.loads(line), dict) and event.get("event") == "holder.attached":
-                    return True
-        return False
+                event = json.loads(line)
+                if not isinstance(event, dict):
+                    continue
+                name = event.get("event")
+                if not first:
+                    if name == "holder.attached":
+                        return True
+                    continue
+                if name == "holder.attached":
+                    attached = True
+                elif name == "holder.provider_connected":
+                    connected = type(event.get("generation")) is int and event["generation"] > 0
+                elif name == "holder.detached":
+                    attached = False
+                elif name == "holder.provider_disconnected":
+                    connected = False
+                elif name == "holder.session_terminal":
+                    raise TerminalSession("first_cutover_unrestored: terminal session requires operator recovery")
+                elif name == "holder.claimed":
+                    attached = connected = False
+        return attached and connected
     deadline = time.monotonic() + HOLDER_ATTACH_S
     for holder in holders:
         ids = run(command + ["ps", "-q", holder]).split()
-        while not (len(ids) == 1 and seen(ids[0])):
+        first = holder in fresh and project["services"][holder] == "whatsapp-holder"
+        while not (len(ids) == 1 and seen(ids[0], first)):
             if len(ids) != 1 or time.monotonic() >= deadline:
-                return f"no collector attached to the recreated {project['name']}/{holder} within {HOLDER_ATTACH_S} s"
+                reason = "no connected provider and collector" if first else "no collector attached"
+                return f"{reason} to the recreated {project['name']}/{holder} within {HOLDER_ATTACH_S} s"
             time.sleep(HOLDER_ATTACH_POLL)
     return None
 

@@ -95,7 +95,9 @@ class HolderHost(KeepHost):
 
     def log(self, container, since):
         holder = next(name for name, value in self.containers.items() if value["Id"] == container)
-        return [] if holder in self.silent else ['{"event": "holder.claimed"}', '{"event": "holder.attached"}']
+        return [] if holder in self.silent else [
+            '{"event": "holder.claimed"}', '{"event": "holder.attached"}',
+            '{"event": "holder.provider_connected", "generation": 1}']
 
     def run(self, argv, **kwargs):
         if argv[:2] == ["docker", "ps"] and next(word.partition("service=")[2] for word in argv
@@ -952,3 +954,33 @@ def test_first_cutover_checks_child_recovery_inputs_before_stopping_any_service(
         p.apply(host.settings, SHAS[1])
     assert host.order == []
     assert not (host.state / SHAS[1] / "attempted.json").exists()
+
+
+# spec: ANYM-937
+@pytest.mark.parametrize("events", [
+    ["attached"],
+    ["attached", "provider_connected", "provider_disconnected"],
+    ["attached", "provider_connected", "detached"],
+])
+def test_first_cutover_needs_a_live_provider_in_addition_to_socket_attach(tmp_path, monkeypatch, events):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+    monkeypatch.setattr(p, "holder_log", lambda *args: [json.dumps({"event": "holder." + event, "generation": 1})
+                                                       for event in events])
+    with pytest.raises(p.Refused, match="rollback --sha"):
+        p.apply(host.settings, SHAS[1])
+    assert not host.containers[HOLDER]["State"]["Running"]
+    assert host.containers[COLLECTOR]["Image"] == host.image_of("collector", SHAS[0])
+
+
+# spec: ANYM-937
+def test_terminal_session_at_first_attach_never_restarts_the_child(tmp_path, monkeypatch):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+
+    def terminal(*args):
+        (host.session / ".holder-terminal").touch()
+        return ['{"event":"holder.attached"}', '{"event":"holder.session_terminal"}']
+
+    monkeypatch.setattr(p, "holder_log", terminal)
+    with pytest.raises(p.Refused, match="first_cutover_unrestored: .*terminal session"):
+        p.apply(host.settings, SHAS[1])
+    assert host.ups().count(COLLECTOR) == 1 and ("start", COLLECTOR) not in host.order
