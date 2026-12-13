@@ -2268,8 +2268,7 @@ def apply(settings, sha, *, backup_waited=0, pre_claim=None):
     # Last remote gate immediately before the first mutation, under the host lock.
     evidence = promotable(sha)
     wait_for_calls(settings, deadline)
-    for project, item in zip(settings["projects"], receipt["projects"], strict=True):
-        check_inputs(project, item, documents[project["name"]])
+    check_cutover_inputs(settings, receipt, documents, state, release)
     # ANYM-896: which changed session services go now and which stay until the window, decided after the call waits
     # and admitted again right before each project's stop (holder_admit).
     decisions = holder_decide(settings, state, receipt)
@@ -2292,7 +2291,7 @@ def apply(settings, sha, *, backup_waited=0, pre_claim=None):
             check_inputs(project, item, documents[project["name"]])
         touched.append((project, item))
         if services:
-            holder_apply(project, item, release, services, command, receipt,
+            holder_apply(settings, documents, project, item, release, services, command, receipt,
                          lambda exc: unhealthy(release, sha, receipt, evidence, touched, exc))
         unproven = []
         for service, target in project["services"].items():
@@ -3181,7 +3180,11 @@ def holder_collectors(project, services):
             if holder in services and mark["collector"] in services]
 
 
-def holder_apply(project, item, release, services, command, receipt, failed):
+class TerminalSession(Refused):
+    """A terminal provider error forbids starting another client on this session."""
+
+
+def holder_apply(settings, documents, project, item, release, services, command, receipt, failed):
     """apply's stop and `up` of one project's replacements. Without a session service among them: one stop and one
     `up`, as before ANYM-896. With one: a paired collector stops first and starts only after its holder passed its
     post-up check, and each recreated holder sees its collector attach (criterion 7). A failure once a collector
@@ -3193,7 +3196,7 @@ def holder_apply(project, item, release, services, command, receipt, failed):
     up = command + ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--wait", "--wait-timeout", "180"]
     def fail(exc):
         if later:
-            holder_restore(project, item, release, pairs, later, exc)
+            holder_restore(settings, documents, project, item, release, pairs, later, exc, receipt)
         failed(exc)
     def failing(exc):  # without a paired collector stopped, exactly what apply did before ANYM-896
         if not isinstance(exc, Refused) and not later:
@@ -3222,84 +3225,12 @@ def holder_apply(project, item, release, services, command, receipt, failed):
         if later:
             since = holder_since()
             run(up + later)
-            if failure := holder_attached(command, project, pairs, since):
+            if failure := holder_attached(command, project, pairs, since, fresh=holder_fresh(item, pairs)):
                 raise Refused(failure)
+    except TerminalSession:
+        raise
     except Exception as exc:
         fail(exc if isinstance(exc, Refused) else Refused(f"a session check failed: {type(exc).__name__}"))
-
-
-def holder_fresh(item, holders):
-    """The holders among `holders` a release starts for the first time: prepare found the container `create-holder`
-    created and nothing ever started (condition `created`), so there is no previous holder to go back to."""
-    return [holder for holder in holders if ((item.get("session") or {}).get(holder) or {}).get("precedence") == "created"]
-
-
-def holder_child(project, item, collector):
-    """Why a first cutover's collector cannot go back on its container from before the release, or None: that container
-    is gone (Compose replaced it with the attach-mode one), no longer has the recorded image and settings, or is not
-    the service's only container. Never started on a doubt."""
-    identity = item["running"][collector]
-    try:
-        actual = json.loads(run(["docker", "inspect", identity["container"]]))[0]
-    except Exception:
-        return "its container from before the release is gone (the attach-mode collector replaced it)"
-    if actual.get("Image") != identity["image"] or container_settings(actual) != identity["settings"]:
-        return "its container from before the release no longer has the recorded image and settings"
-    ids = run(["docker", "ps", "--all", "--filter", "label=com.docker.compose.oneoff=False",
-               "--filter", "label=com.docker.compose.project=" + project["name"],
-               "--filter", "label=com.docker.compose.service=" + collector, "--format", "{{.ID}}"]).split()
-    if [other for other in ids if not (other.startswith(identity["container"]) or identity["container"].startswith(other))]:
-        return "another container of the service exists beside its container from before the release"
-    return None
-
-
-def holder_restore(project, item, release, pairs, later, failure):
-    """In apply, criterion 7: the pairs of a failed project back on their previous images (the release's before-file),
-    holders first, then kept, so the release's rollback leaves them as they are. A failed restore leaves the attempt
-    unresolved. A first cutover's pair (holder_fresh) has no previous holder: the holder stays stopped and its collector
-    starts again on its own child-mode container, checked first (holder_child). When that container cannot be used,
-    nothing more is stopped or started and the attempt ends `first_cutover_unrestored`, unresolved, for the hand undo."""
-    before = ["docker", "compose", "--profile", "*", "--project-name", project["name"], "-f",
-              str(release / (project["name"] + ".before.json"))]
-    up = ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "180"]
-    fresh = holder_fresh(item, pairs)
-    children = [project["sessions"][holder]["collector"] for holder in fresh]
-    code = "first_cutover_unrestored: " if fresh else ""
-    undo = "undo it by hand (docs/whatsapp-native.md, Session holder cutover, Undo of one account)"
-    try:
-        lost = [(collector, holder_child(project, item, collector)) for collector in children]
-    except Exception as exc:
-        lost = [(", ".join(children), f"it could not be read ({type(exc).__name__})")]
-    if lost := [f"{project['name']}/{collector}: {why}" for collector, why in lost if why]:
-        raise Refused(f"{code}{failure}; the first cutover cannot go back to child mode ({'; '.join(lost)}); nothing more "
-                      f"was stopped or started: {undo}")
-    try:
-        run(before + ["stop", *later, *pairs])
-        for members in ([holder for holder in pairs if holder not in fresh], [service for service in later
-                                                                              if service not in children]):
-            if members:
-                run(before + up + members)
-                holder_steady(before, project, item["running"], {service: item["running"][service]["image"]
-                                                                 for service in members})
-        for collector in children:  # the holder stays stopped: no session runs without its collector
-            identity = item["running"][collector]
-            if why := holder_child(project, item, collector):
-                raise Refused(f"{project['name']}/{collector}: {why}")
-            run(["docker", "start", identity["container"]])
-            actual = json.loads(run(["docker", "inspect", identity["container"]]))[0]
-            if actual.get("Image") != identity["image"] or not steady(actual):
-                raise Refused(f"{project['name']}/{collector} is not running steadily on its container from before the release")
-            if settle := restart_loop(project, item, [(collector, identity["container"], actual)]):
-                raise Refused(settle)
-        for service in (*pairs, *later):
-            image = item["running"][service]["image"]
-            labels = (json.loads(run(["docker", "image", "inspect", image]))[0].get("Config") or {}).get("Labels") or {}
-            item.setdefault("kept", {})[service] = {"container": item["running"][service]["container"], "image": image,
-                                                    "revision": labels.get(REVISION_LABEL)}
-    except Exception as exc:
-        raise Refused(f"{code}{failure}; restoring the previous {project['name']} pair failed too "
-                      f"({exc if isinstance(exc, Refused) else type(exc).__name__}); inspect it before any recovery"
-                      + (f", then {undo}" if fresh else "")) from exc
 
 
 def holder_steady(command, project, running, images):
@@ -3331,25 +3262,6 @@ def holder_log(container, since):
     except (subprocess.TimeoutExpired, OSError):  # a failed read is no attach seen; the deadline decides
         return []
     return (result.stdout + result.stderr).splitlines() if result.returncode == 0 else []
-
-
-def holder_attached(command, project, holders, since):
-    """Why a recreated holder saw no collector attach (its `holder.attached` event since `since`) within
-    HOLDER_ATTACH_S, or None."""
-    def seen(container):
-        for line in holder_log(container, since):
-            with suppress(ValueError, RecursionError):
-                if isinstance(event := json.loads(line), dict) and event.get("event") == "holder.attached":
-                    return True
-        return False
-    deadline = time.monotonic() + HOLDER_ATTACH_S
-    for holder in holders:
-        ids = run(command + ["ps", "-q", holder]).split()
-        while not (len(ids) == 1 and seen(ids[0])):
-            if len(ids) != 1 or time.monotonic() >= deadline:
-                return f"no collector attached to the recreated {project['name']}/{holder} within {HOLDER_ATTACH_S} s"
-            time.sleep(HOLDER_ATTACH_POLL)
-    return None
 
 
 def holder_marker(document, holder, planned_end):
@@ -4244,6 +4156,13 @@ def tool_module(name):
     return module
 
 
+tool_module("release_sessions")
+from release_sessions import (  # noqa: E402, F401  callers and tests use production.<name>
+    check_cutover_inputs, holder_fresh, holder_child, check_child_session, prior_child, restore_replaced_child,
+    holder_restore, holder_attached,
+)
+
+
 # Database copies (ANYM-588, production.md "Database copies") live in release_copies.py, a file of this tool (W5-1c).
 tool_module("release_copies")
 from release_copies import (  # noqa: E402, F401  every name, re-exported: the patch point stays `production`
@@ -4545,7 +4464,7 @@ TOOL_ROOT = Path("/usr/local/lib/deedkit")
 # documented paths stay the only compatibility links, whatever the list holds.
 TOOL_FILES = {"scripts/production.py": "production.py", "scripts/seamless_release.py": "seamless_release.py",
               "scripts/release_enroll.py": "release_enroll.py", "scripts/release_copies.py": "release_copies.py",
-              "scripts/release_migrations.py": "release_migrations.py"}
+              "scripts/release_migrations.py": "release_migrations.py", "scripts/release_sessions.py": "release_sessions.py"}
 TOOL_LINKS = ("production.py", "seamless_release.py")
 TOOL_FILE = re.compile(r"scripts/([a-z_][a-z0-9_]*\.py)")
 TOOL_PYTHON = "/usr/bin/python3"

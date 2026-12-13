@@ -75,7 +75,7 @@ orchestrator (AGENTS.md section 1), asked once for both accounts, never during a
 marks, pair rule, night window) and ANYM-936's hand release (the holder logins) are live. The plan gets its own plan
 review before it runs. Each step is read back and has its undo. `S` is a green `main` SHA this host has not prepared
 yet: `prepare` refuses a SHA whose state directory exists, so the serving release (`production.py status`) cannot be
-prepared again. Each account's cutover and each undo takes its own new `S`. Its other changes ride along as in any
+prepared again. Each account's cutover and each later return release takes its own new `S`. Its other changes ride along as in any
 release and are named when the candidate is reviewed.
 
 0. Preconditions, read-only: the installed host tool comes from a release that contains ANYM-937 part 2 (its
@@ -90,7 +90,11 @@ Then per account, `whatsapp1` first and `whatsapp2` only after `whatsapp1` verif
 
 3. Back up `whatsapp<n>.json` and `/etc/deedkit/production.json` (a per-account copy, `.before-holder<n>`). Add
    `"holder_socket_directory": "/run/deedkit/holder"` and `"holder_dsn_file": "/run/secrets/holder_dsn"` to
-   `whatsapp<n>.json`; append `/srv/deedkit/deploy/compose.whatsapp<n>-holder.yaml` after the native overlay in the
+   a separate private copy of `whatsapp<n>.json`. Leave the original and its inode unchanged. Bind the new copy
+   into both members of this pair at the same config target. Match the existing session, lock and spool sources,
+   data, uploads, permit and monitoring mounts by rendered path. If the host uses bind mounts, preserve them
+   instead of introducing empty named volumes. Save the applied release's project JSON and prepared digest,
+   child image ID and input digests privately for return. Read back the two configurations. Then append `/srv/deedkit/deploy/compose.whatsapp<n>-holder.yaml` after the native overlay in the
    project's `files` and add `"whatsapp<n>-holder": {"target": "whatsapp-holder", "session": true, "collector":
    "whatsapp<n>"}` (ANYM-896's marks, production.md "Session holders") to `services`. Read back with `jq`.
 4. Read-only: no active call (production.md, the active-call check).
@@ -117,20 +121,44 @@ Then per account, `whatsapp1` first and `whatsapp2` only after `whatsapp1` verif
      After that rollback, restore the account's two `.before-holder<n>` copies and run `docker compose $F rm --stop
      whatsapp<n>-holder` ($F still naming the overlay). The collector keeps running its old container, so no
      prepare/apply is needed.
-   - After the collector was recreated (no attach), or when the old container differs from the record: nothing more
-     is stopped or started. The apply ends `first_cutover_unrestored`, unresolved, and the undo below is done by hand.
+   - After Compose replaces the child, its container can be gone. For one fresh WhatsApp pair on an applied
+     release, `apply` verifies the previous release's child snapshot and inputs before the first stop. It requires
+     both an attached collector and a connected provider with a positive generation. A terminal session blocks
+     automatic return to child mode. The old and new configs must agree on the account and session directory
+     under the same bind. The tool checks for `.holder-terminal` in that directory (usually
+     `/sessions/whatsapp`), even if the log is missing. An unreadable path or symlink blocks recovery.
+     On ordinary attach failure it verifies the attempted images, waits for no calls, stops the pair and confirms both exited.
+     It rechecks the original configuration and session, scans for other openers and starts only the previous
+     child on its original image. Verify that the child is receiving and the holder stopped. The resulting
+     `unhealthy` rollback keeps both members as above. Keep the pause. Remove the stopped holder with the
+     overlay still available and restore the previous files and marks. Compare the live child ID against
+     the applied release. A replacement gets a new ID. In that case use a fresh green child-only release
+     under the usual idle and reconnect gates to record the running child before another cutover.
+     Verify no drift. Never edit an old receipt or reuse an exited first holder as an established pair.
+     If the evidence fails, `first_cutover_unrestored`
+     requires inspection of both actual states and interrupted-apply recovery below.
 7. Verify: source status shows `operations.provider.name = whatsmeow` and `operations.holder` `state=attached`,
    `generation=1`; the holder logs `holder.claimed` and one `holder.provider_connected` with generation 1; one live
    event is captured (`last_ingest_at` moves). Receipt: times, those log lines and the generation (criterion 10).
 
 Last: remove the autodeploy pause.
 
-Undo of one account (also after the cutover; the other account's holder and configuration stay): `docker compose $F
-stop whatsapp<n> whatsapp<n>-holder` ($F: the current file list); restore that account's two `.before-holder<n>`
-copies (for `whatsapp2` this keeps `whatsapp1`'s holder entries, taken after its cutover); `production.py prepare
---sha S` and `apply --sha S` with a new `S` recreate `whatsapp<n>` in child mode (one WhatsApp reconnect); then `docker compose
-$F rm --stop whatsapp<n>-holder` ($F as before the restore, so it still names the overlay). The session store is never copied or converted; it stays in
-`whatsapp<n>-session`.
+Undo of one account (under pause and the production and calls locks). If an attempt is unresolved, follow
+production.md “Apply and verify” for interrupted recovery. Reconcile the actual images, claims and service state
+first. Keep the receipts intact. Never repeat an attempted apply. If the child is already restored, use step 6.
+For a later planned return, take a new green, unprepared release. Keep the other account's current configuration.
+
+- Check the saved child snapshot from **before** this account's cutover against its prepared digest and the
+  child image and host input digests. Verify the same session and lock mounts, current schema compatibility and
+  no calls or outgoing work. Do not substitute the cutover's `.before.json`, which already uses the new mounts.
+- Stop both members via the current Compose file list, confirm both exited and verify the claim was released,
+  the lock free and no other opener. Restore this account's original configuration. Under the same gates, use
+  the checked previous project file and project name to restore just `whatsapp<n>` with `up -d --no-deps
+  --no-build --pull never --force-recreate --wait`. Verify image, sole ownership, heartbeat and receiving.
+  Keep the holder stopped. Remove its stopped container with the saved overlay only after verification.
+- Only with the child running and no unfinished attempt can a later return release use `production.py prepare`
+  and `apply`. Verify the proposed replacements before apply and both serving generations and drift before
+  unpausing. No session is copied or converted. If the baseline is stale, retain the pause for reconciliation.
 
 Measurement (criterion 11, 7 days after the cutover, read-only): every `whatsapp1`/`whatsapp2` recreate in the
 release receipts leaves the holder's generation unchanged (`.holder-generation` and `operations.holder.generation`);

@@ -95,7 +95,9 @@ class HolderHost(KeepHost):
 
     def log(self, container, since):
         holder = next(name for name, value in self.containers.items() if value["Id"] == container)
-        return [] if holder in self.silent else ['{"event": "holder.claimed"}', '{"event": "holder.attached"}']
+        return [] if holder in self.silent else [
+            '{"event": "holder.claimed"}', '{"event": "holder.attached"}',
+            '{"event": "holder.provider_connected", "generation": 1}']
 
     def run(self, argv, **kwargs):
         if argv[:2] == ["docker", "ps"] and next(word.partition("service=")[2] for word in argv
@@ -872,3 +874,179 @@ def test_rollback_of_a_pair_release_restores_both_holder_first(tmp_path, monkeyp
     assert {service: host.containers[service]["Image"] for service in (HOLDER, COLLECTOR)} == previous
     assert host.order.index(("stop", COLLECTOR)) < host.order.index(("stop", HOLDER))
     assert host.ups().index(HOLDER) < host.ups().index(COLLECTOR)
+
+
+def cutover_from_applied_child(tmp_path, monkeypatch, *, attach_directory="/sessions/whatsapp"):
+    """A real previous release with child-only mounts and a separate attach configuration."""
+    host = FirstCutoverHost(tmp_path, monkeypatch)
+    holder = host.units.pop(HOLDER)
+    mark = host.project.pop("sessions")
+    target = host.project["services"].pop(HOLDER)
+    child = host.units[COLLECTOR]
+    host.child_config = tmp_path / "private" / "child.json"
+    host.child_config.write_text('{"account":"one","session_directory":"/sessions/whatsapp"}')
+    (host.session / "whatsapp").mkdir()
+    attach = tmp_path / "private" / "attach.json"
+    attach.write_text(json.dumps({"account": "one", "session_directory": attach_directory}))
+    child["volumes"] = [*holder["volumes"][1:],
+                        {"type": "bind", "source": str(host.child_config), "target": "/run/secrets/whatsapp_config",
+                         "read_only": True}]
+    child["stop_grace_period"] = "25s"
+    host.write_compose()
+    released(host, SHAS[0], wita(10, 12))
+    host.units[HOLDER] = holder
+    host.project["sessions"] = mark
+    host.project["services"][HOLDER] = target
+    config = {"type": "bind", "source": str(attach), "target": "/run/secrets/whatsapp_config", "read_only": True}
+    holder["volumes"].append(config)
+    child["volumes"] = [holder["volumes"][0], config]
+    host.write_compose()
+    host.order = []
+    host.main = SHAS[1]
+    p.create_holder(host.settings, HOLDER, SHAS[1])
+    p.prepare(host.settings, SHAS[1])
+    host.silent.add(HOLDER)
+    monkeypatch.setattr(p, "HOLDER_ATTACH_S", 0)
+    return host
+
+
+# spec: ANYM-937
+def test_failed_attach_recreates_child_from_bound_previous_release_before_rollback(tmp_path, monkeypatch):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+    previous = host.containers[COLLECTOR]
+    with pytest.raises(p.Refused, match="rollback --sha"):
+        p.apply(host.settings, SHAS[1])
+    assert host.order[-3:] == [("stop", COLLECTOR), ("stop", HOLDER), ("up", COLLECTOR)]
+    assert not host.containers[HOLDER]["State"]["Running"]
+    child = host.containers[COLLECTOR]
+    assert child["State"]["Running"] and child["Id"] != previous["Id"] and child["Image"] == previous["Image"]
+    command = next(call for call in reversed(host.calls) if "up" in call)
+    assert Path(command[command.index("-f")+1]) == host.state / SHAS[0] / "synthetic.json"
+    assert "--no-deps" in command and command[command.index("180")+1:] == [COLLECTOR]
+    host.order = []
+    p.rollback(host.settings, SHAS[1])
+    assert not [entry for entry in host.order if entry[1] in (HOLDER, COLLECTOR)]
+    assert host.containers[COLLECTOR]["Id"] == child["Id"]
+
+
+# spec: ANYM-937
+@pytest.mark.parametrize("drift", ["child_config", "snapshot", "foreign"])
+def test_failed_attach_never_rebuilds_from_unverified_child_or_with_foreign_opener(tmp_path, monkeypatch, drift):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+
+    def silent(*args):
+        if drift == "child_config":
+            host.child_config.write_text('{"changed":true}')
+        elif drift == "snapshot":
+            p.write(host.state / SHAS[0] / "synthetic.json", {"services": {}})
+        else:
+            host.others.append({"Id": "other", "Name": "/other", "State": {"Running": True},
+                                "Mounts": [{"Type": "bind", "Source": str(host.session)}]})
+        return []
+
+    monkeypatch.setattr(p, "holder_log", silent)
+    with pytest.raises(p.Refused, match="first_cutover_unrestored"):
+        p.apply(host.settings, SHAS[1])
+    assert host.ups().count(COLLECTOR) == 1
+    assert not (host.state / SHAS[1] / "result.json").exists()
+
+
+# spec: ANYM-937
+def test_first_cutover_checks_child_recovery_inputs_before_stopping_any_service(tmp_path, monkeypatch):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+    host.child_config.write_text('{"drift":true}')
+    with pytest.raises(p.Refused, match="inputs_changed_since_prepare"):
+        p.apply(host.settings, SHAS[1])
+    assert host.order == []
+    assert not (host.state / SHAS[1] / "attempted.json").exists()
+
+
+# spec: ANYM-937
+@pytest.mark.parametrize("events", [
+    ["attached"],
+    ["attached", "provider_connected", "provider_disconnected"],
+    ["attached", "provider_connected", "detached"],
+])
+def test_first_cutover_needs_a_live_provider_in_addition_to_socket_attach(tmp_path, monkeypatch, events):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+    monkeypatch.setattr(p, "holder_log", lambda *args: [json.dumps({"event": "holder." + event, "generation": 1})
+                                                       for event in events])
+    with pytest.raises(p.Refused, match="rollback --sha"):
+        p.apply(host.settings, SHAS[1])
+    assert not host.containers[HOLDER]["State"]["Running"]
+    assert host.containers[COLLECTOR]["Image"] == host.image_of("collector", SHAS[0])
+
+
+# spec: ANYM-937
+def test_terminal_session_at_first_attach_never_restarts_the_child(tmp_path, monkeypatch):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+
+    def terminal(*args):
+        (host.session / "whatsapp" / ".holder-terminal").touch()
+        return ['{"event":"holder.attached"}', '{"event":"holder.session_terminal"}']
+
+    monkeypatch.setattr(p, "holder_log", terminal)
+    with pytest.raises(p.Refused, match="first_cutover_unrestored: .*terminal session"):
+        p.apply(host.settings, SHAS[1])
+    assert host.ups().count(COLLECTOR) == 1 and ("start", COLLECTOR) not in host.order
+
+
+# spec: ANYM-937
+def test_nested_terminal_marker_without_log_blocks_return_to_previous_session(tmp_path, monkeypatch):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+
+    def silent(*args):
+        (host.session / "whatsapp" / ".holder-terminal").touch()
+        return []
+
+    monkeypatch.setattr(p, "holder_log", silent)
+    with pytest.raises(p.Refused, match="first_cutover_unrestored: .*terminal session"):
+        p.apply(host.settings, SHAS[1])
+    assert host.ups().count(COLLECTOR) == 1 and ("start", COLLECTOR) not in host.order
+
+
+# spec: ANYM-937
+@pytest.mark.parametrize("path", ["/sessions/elsewhere", "/sessions/../whatsapp", "whatsapp", "/sessions/whatsapp"])
+def test_previous_session_requires_identical_real_directories_before_stop(tmp_path, monkeypatch, path):
+    host = cutover_from_applied_child(tmp_path, monkeypatch, attach_directory=path)
+    if path == "/sessions/whatsapp":
+        directory = host.session / "whatsapp"
+        directory.rename(host.session / "original")
+        directory.symlink_to("original", target_is_directory=True)
+    with pytest.raises(p.Refused, match="session directory"):
+        p.apply(host.settings, SHAS[1])
+    assert host.order == []
+
+
+# spec: ANYM-937
+def test_unreadable_terminal_marker_blocks_return_to_previous_session(tmp_path, monkeypatch):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+    original = Path.lstat
+    def denied(path, *args, **kwargs):
+        if path.name == ".holder-terminal":
+            raise PermissionError
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "lstat", denied)
+    with pytest.raises(p.Refused, match="session directory"):
+        p.apply(host.settings, SHAS[1])
+    assert host.order == []
+
+
+# spec: ANYM-937
+@pytest.mark.parametrize("replaced", [False, True])
+def test_exited_holder_from_failed_cutover_is_not_an_established_pair(tmp_path, monkeypatch, replaced):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+    if not replaced:
+        host.broken.add(host.image_of("holder", SHAS[1]))
+    with pytest.raises(p.Refused, match="rollback --sha"):
+        p.apply(host.settings, SHAS[1])
+    p.rollback(host.settings, SHAS[1])
+    host.order = []
+    host.broken.clear()
+    host.main = SHAS[2]
+    monkeypatch.setattr(p, "holder_log", lambda *args: ['{"event":"holder.attached"}'])
+    with pytest.raises(p.Refused, match="unconfirmed first cutover"):
+        p.prepare(host.settings, SHAS[2])
+        p.apply(host.settings, SHAS[2])
+    assert host.order == []
+    assert not (host.state / SHAS[2] / "attempted.json").exists()
