@@ -1,8 +1,8 @@
 """Consistent online cut of native session files, queues and the exported PG snapshot.
 
-SQLite backup() makes a private, committed copy. Keep its read-only connection
-open so data_version can invalidate that copy on the next commit. Reuse stable
-copies while retrying a busy spool. No provider client or service lifecycle here.
+Bracket the PG export with file inventory and SQLite commit counters. Pin the
+matching SQLite views only for the local copy, never during checksum, dump or
+delivery. No provider client or service lifecycle here.
 """
 from contextlib import ExitStack, closing
 import hashlib
@@ -14,10 +14,12 @@ import stat
 import tempfile
 import time
 
+from .spool import fsync_dir
 from .recovery_state import MAX_BYTES, MAX_FILES, private_path, recovery_sources, snapshot_sources
 
 ATTEMPTS = 8
 MAX_SECONDS = 120
+READ_WINDOW = 0.75
 
 
 class Changed(Exception):
@@ -75,25 +77,52 @@ def version(db):
     return db.execute('PRAGMA data_version').fetchone()[0]
 
 
-def copy_database(source, db, target, deadline):
+def copy_views(readers, versions, cache, deadline):
+    """A DELETE-mode SQLite reader may briefly delay commits. Never wait on PG with it held."""
+    until = min(deadline, time.monotonic() + READ_WINDOW)
+
     def progress(status, remaining, pages):
-        if time.monotonic() >= deadline:
-            raise RuntimeError('online_capture_timeout')
-    size = source.stat().st_size
-    if not 0 < size <= MAX_BYTES:
-        raise ValueError('invalid_online_database')
-    target.unlink(missing_ok=True)
-    if shutil.disk_usage(target.parent).free - size < 1024**3:
-        raise RuntimeError('backup_disk_reserve')
-    with closing(sqlite3.connect(target)) as out:
-        out.execute('PRAGMA trusted_schema=OFF')
-        db.backup(out, pages=128, progress=progress, sleep=0.01)
-        if out.execute('PRAGMA quick_check(1)').fetchone() != ('ok',):
-            raise ValueError('invalid_online_database')
-    with target.open('rb') as stream:
-        os.fsync(stream.fileno())
-        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-    return target, target.stat().st_size, digest
+        if time.monotonic() >= until:
+            raise Changed()
+
+    with ExitStack() as views:
+        for path, db in readers.items():
+            db.execute('BEGIN')
+            views.callback(db.rollback)
+            db.execute('SELECT count(*) FROM sqlite_schema').fetchone()
+            if version(db) != versions[path]:
+                raise Changed()
+        for index, db in enumerate(readers.values()):
+            target = cache / str(index)
+            with closing(sqlite3.connect(target)) as out:
+                db.backup(out, pages=128, progress=progress, sleep=0.005)
+            db.rollback()
+
+
+def seal(recovery, deferred, cache, destination):
+    for index, entry in enumerate(deferred.values()):
+        if entry is None:
+            raise ValueError('online_database_missing')
+        target = cache / str(index)
+        with closing(sqlite3.connect(target.as_uri() + '?mode=ro', uri=True)) as db:
+            db.execute('PRAGMA trusted_schema=OFF')
+            if db.execute('PRAGMA quick_check(1)').fetchone() != ('ok',):
+                raise ValueError('invalid_online_database')
+        size = target.stat().st_size
+        recovery['logical_bytes'] += size
+        if recovery['logical_bytes'] > MAX_BYTES:
+            raise ValueError('recovery_size_limit')
+        with target.open('rb') as stream:
+            os.fsync(stream.fileno())
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        obj = destination / digest
+        if obj.exists():
+            if obj.stat().st_size != size:
+                raise RuntimeError('recovery_digest_conflict')
+        else:
+            target.rename(obj)
+        entry.update(bytes=size, sha256=digest)
+    fsync_dir(destination)
 
 
 def online_capture(connection, config, temporary, export):
@@ -101,44 +130,41 @@ def online_capture(connection, config, temporary, export):
     platforms, paths = databases(accounts)
     destination = temporary / 'recovery'
     deadline = time.monotonic() + MAX_SECONDS
-    if sum(fingerprint(path)[2] for path in paths) > MAX_BYTES:
-        raise ValueError('recovery_size_limit')
     with ExitStack() as stack:
-        cache = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=temporary)))
-        readers, copies, versions, identities = {}, {}, {}, {}
+        readers, identities = {}, {}
         for path in paths:
             private_path(path)
             identities[path] = fingerprint(path)[:2]
-            if not path.is_file():
+            if not path.is_file() or not path.stat().st_size:
                 raise ValueError('invalid_online_database')
-            db = stack.enter_context(closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=0.25)))
+            db = stack.enter_context(closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=0.025)))
             db.execute('PRAGMA trusted_schema=OFF')
             readers[path] = db
         for attempt in range(ATTEMPTS):
             if time.monotonic() >= deadline:
                 break
             try:
-                for index, (path, db) in enumerate(readers.items()):
-                    current = version(db)
-                    if versions.get(path) != current:
-                        if db.execute('PRAGMA journal_mode').fetchone() != ('delete',):
-                            raise ValueError('unsupported_online_database')
-                        copies[path] = copy_database(path, db, cache / str(index), deadline)
-                        versions[path] = current
+                versions = {path: version(db) for path, db in readers.items()}
+                if any(db.execute('PRAGMA journal_mode').fetchone() != ('delete',) for db in readers.values()):
+                    raise ValueError('unsupported_online_database')
                 before = inventory(sources)
                 if any(before.get(path, ())[:2] != identity for path, identity in identities.items()):
                     raise ValueError('online_database_replaced')
-                if any(path.suffix in ('.sqlite', '.session', '.db') and path not in copies for path in before):
+                if any(path.suffix in ('.sqlite', '.session', '.db') and path not in readers for path in before):
                     raise ValueError('unsupported_online_database')
-                # The immutable recovery objects have to agree with the same instant.
-                # Check the tree again after PG establishes its repeatable-read view.
-                recovery = snapshot_sources(sources, destination, sealed=copies)
+                deferred = dict.fromkeys(paths)
+                recovery = snapshot_sources(sources, destination, deferred=deferred)
+                if shutil.disk_usage(temporary).free - sum(before[p][2] for p in paths) < 1024**3:
+                    raise RuntimeError('backup_disk_reserve')
                 cut = export(connection)
-                if before != inventory(sources) or any(version(db) != versions[p] for p, db in readers.items()):
+                if before != inventory(sources):
                     raise Changed()
                 rows = connection.execute('SELECT id,platform FROM accounts WHERE NOT synthetic').fetchall()
                 if {r['id']:r['platform'] for r in rows} != platforms:
                     raise ValueError('recovery_account_coverage')
+                with tempfile.TemporaryDirectory(dir=temporary) as cache:
+                    copy_views(readers, versions, Path(cache), deadline)
+                    seal(recovery, deferred, Path(cache), destination)
                 return recovery, cut
             except (Changed, FileNotFoundError, ValueError, sqlite3.OperationalError) as exc:
                 if isinstance(exc, ValueError) and str(exc) != 'recovery_source_changed':

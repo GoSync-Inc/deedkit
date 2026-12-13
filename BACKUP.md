@@ -46,9 +46,12 @@ collectors running, including on retry after an interrupted capture.
 For Telegram, `session_path` names the .session file. For each native WhatsApp it
 names the directory containing auth.sqlite and capture.sqlite. Unsupported formats,
 extra databases, unsafe paths and incomplete account coverage fail the capture.
-The worker seals each SQLite copy, checks its integrity, copies the queues and
-settings, exports the [PostgreSQL snapshot](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION)
-and checks the source tree and SQLite data versions again. A change discards the
+The worker records SQLite versions and file metadata, copies queues and settings,
+exports the [PostgreSQL snapshot](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION)
+and checks the source tree again. It pins matching SQLite read transactions for
+the local copy only. These can briefly delay commits. Copy progress checks a
+750 ms deadline. The worker releases readers before checking integrity, hashing
+the copies and dumping PostgreSQL. A change across the snapshot discards the
 cut before the dump. Up to eight attempts share a 120-second admission budget.
 Exhaustion fails the job with no automatic stop of a collector. Format 2's
 `quiesced` describes the stable recovery set at the cut. The original processes

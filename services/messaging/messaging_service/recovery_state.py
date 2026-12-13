@@ -119,7 +119,7 @@ def recovery_guard(store,config,destination):
         yield sources
 
 
-def snapshot_sources(sources,destination,max_bytes=MAX_BYTES,max_files=MAX_FILES,*,sealed=None):
+def snapshot_sources(sources,destination,max_bytes=MAX_BYTES,max_files=MAX_FILES,*,deferred=None):
     """Copy through no-follow descriptors, verify stable stats, and hash all bytes."""
     destination=Path(destination); destination.mkdir(mode=0o700)
     entries=[]; total=0
@@ -153,17 +153,13 @@ def snapshot_sources(sources,destination,max_bytes=MAX_BYTES,max_files=MAX_FILES
                 try: record(source,name+'/'+child,child_fd)
                 finally: os.close(child_fd)
         elif stat.S_ISREG(before.st_mode) and before.st_nlink==1:
-            if sealed:
+            if deferred is not None:
                 path=sources[source]['path'].joinpath(*PurePosixPath(name).parts[1:])
-                if path in sealed:
-                    copy,size,digest=sealed[path]
-                    if size>max_bytes-total:raise ValueError('recovery_size_limit')
-                    target=destination/digest
-                    try:os.link(copy,target)
-                    except FileExistsError:
-                        if target.stat().st_size!=size:raise RuntimeError('recovery_digest_conflict')
-                    entries.append({'source':source,'path':name,'type':'file','bytes':size,'sha256':digest})
-                    total+=size
+                if path in deferred:
+                    # The online worker fills this entry from the committed SQLite view.
+                    entry={'source':source,'path':name,'type':'file'}
+                    deferred[path]=entry
+                    entries.append(entry)
                     return
             if before.st_size>max_bytes-total: raise ValueError('recovery_size_limit')
             if shutil.disk_usage(destination).free-before.st_size<1024**3:

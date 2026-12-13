@@ -162,3 +162,32 @@ def test_online_mode_is_explicit_and_cannot_change_mid_capture(tmp_path):
     with pytest.raises(ValueError, match='invalid_backup_worker_config'):
         run(dict.fromkeys(('id', 'dsn_file', 'files_directory', 'recovery_config_file',
                            'recipient_file', 'work_directory'), 'unused') | {'online_sqlite': True})
+
+
+# spec: ANYM-1009
+def test_active_writer_can_commit_during_copy_verification_without_invalidating_the_cut(seeded, tmp_path, monkeypatch):
+    """A steady writer used to starve all attempts while hashing the copied database."""
+    from messaging_service import online_recovery
+    store, *_ = seeded
+    config = recovery_fixture(store, tmp_path)
+    path = tmp_path / 'session/example.session'
+    path.unlink()
+    database_file(path)
+    original = online_recovery.hashlib.file_digest
+    commits = []
+
+    def commit_while_hashing(stream, *args, **kwargs):
+        if str(stream.name).endswith('/0'):
+            with closing(sqlite3.connect(path, timeout=0)) as db:
+                db.executescript('INSERT INTO example VALUES(2);')
+            commits.append(True)
+        return original(stream, *args, **kwargs)
+
+    monkeypatch.setattr(online_recovery.hashlib, 'file_digest', commit_while_hashing)
+    monkeypatch.setattr(online_recovery, 'ATTEMPTS', 2)
+    with session_lock(path):
+        backup.create_snapshot(store, tmp_path / 'snap', DUMP, config, online_sqlite=True)
+        materialize_recovery(tmp_path / 'snap', tmp_path / 'restore')
+    assert commits == [True]
+    with closing(sqlite3.connect(tmp_path / 'restore/telegram-session/root/example.session')) as db:
+        assert db.execute('SELECT seq FROM example').fetchall() == [(1,)]
