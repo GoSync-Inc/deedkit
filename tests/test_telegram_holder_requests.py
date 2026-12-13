@@ -165,3 +165,69 @@ def test_holder_serves_a_read_while_the_media_lane_is_busy(socket_dir):
                     assert unpack(await first).bytes == b'synthetic'
 
     asyncio.run(scenario())
+
+
+# spec: ANYM-938
+def test_flood_wait_follows_the_request_and_dc_across_socket_and_collector_replacement(socket_dir, monkeypatch):
+    import time
+
+    now = 1800000000.25
+    monkeypatch.setattr(time, 'time', lambda: now)
+    connections = []
+    media = functions.upload.GetFileRequest(types.InputDocumentFileLocation(11, 22, b'ref', ''), 0, 4096)
+
+    @asynccontextmanager
+    async def exported(dc):
+        connections.append(dc)
+
+        async def read_part(req):
+            if len(connections) == 1:
+                raise errors.FloodWaitError(request=req, capture=19)
+            return upload.File(storage.FileUnknown(), 0, b'synthetic')
+
+        yield read_part
+
+    async def scenario():
+        nonlocal now
+        path = socket_dir / 'holder.sock'
+        for index in range(2):
+            key = ('a', 'b')[index] * 32
+            server = await serve(path, key, authorize=AsyncMock(return_value=True),
+                                 main=AsyncMock(), exported=exported)
+            async with server:
+                for remaining in ((19, 18) if not index else (17,)):
+                    client = RemoteTelegramClient(lambda lane, frame, dc: request(path, key, lane, frame, dc))
+                    with pytest.raises(errors.FloodWaitError) as err:
+                        await client._call(await client._borrow_exported_sender(3), media)
+                    assert err.value.seconds == remaining
+                    now += 1.1
+                assert connections == [3]
+                if index:
+                    await client._call(await client._borrow_exported_sender(4), media)
+                    now += 16
+                    await client._call(await client._borrow_exported_sender(3), media)
+                    assert connections == [3, 4, 3]
+            path.unlink(missing_ok=True)
+
+    asyncio.run(scenario())
+
+
+# spec: ANYM-938
+def test_wait_is_specific_to_rpc_even_on_the_same_main_dc(tmp_path):
+    from services.telegram_holder.storage import FloodWaits
+
+    async def scenario():
+        users = functions.users.GetUsersRequest([types.InputUserSelf()])
+        history = functions.messages.GetHistoryRequest(types.InputPeerSelf(), 0, None, 0, 1, 0, 0, 0)
+        provider = AsyncMock(side_effect=[errors.FloodWaitError(request=users, capture=60), True])
+        provider.session.dc_id = 2
+        waits = FloodWaits(tmp_path)
+        assert await invoke(provider, None, 'read', pack(users), waits=waits) == {
+            'rpc_error': 'flood_wait', 'seconds': 60}
+        assert (tmp_path/'.holder-flood-waits').stat().st_mode & 0o777 == 0o600
+        fresh = FloodWaits(tmp_path)
+        assert unpack(await invoke(provider, None, 'read', pack(history), waits=fresh)) is True
+        assert (await invoke(provider, None, 'read', pack(users), waits=fresh))['rpc_error'] == 'flood_wait'
+        assert provider.await_count == 2
+
+    asyncio.run(scenario())

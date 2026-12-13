@@ -1,6 +1,6 @@
 """Dispatch verified read requests on an already authenticated Telegram connection.
 
-Only the future holder lifecycle supplies the main and exported senders.
+The holder lifecycle supplies the main and exported senders.
 """
 
 import asyncio
@@ -34,7 +34,7 @@ def request_lane(request):
     return None
 
 
-async def invoke(main, exported, lane, frame, *, dc_id=None, timeout=20):
+async def invoke(main, exported, lane, frame, *, dc_id=None, timeout=20, waits=None):
     request = unpack(frame)
     allowed_lane = request_lane(request)
     if (allowed_lane is None or lane != allowed_lane
@@ -42,6 +42,10 @@ async def invoke(main, exported, lane, frame, *, dc_id=None, timeout=20):
         raise RequestRefused('telegram_holder_request_refused')
     if type(timeout) not in (int, float) or not 0 < timeout <= 30:
         raise RequestRefused('telegram_holder_timeout_invalid')
+    if waits is not None:
+        key = waits.key(main, request, dc_id)
+        if remaining := waits.remaining(key):
+            return {'rpc_error': 'flood_wait', 'seconds': remaining}
     try:
         async with asyncio.timeout(timeout):
             if dc_id is None:
@@ -50,6 +54,8 @@ async def invoke(main, exported, lane, frame, *, dc_id=None, timeout=20):
                 async with exported(dc_id) as sender:
                     result = await sender(request)
     except errors.FloodWaitError as error:
+        if waits is not None and error.seconds > 0:
+            waits.record(key, error.seconds)
         return {'rpc_error': 'flood_wait', 'seconds': error.seconds}
     except errors.FileMigrateError as error:
         return {'rpc_error': 'file_migrate', 'dc_id': error.new_dc}

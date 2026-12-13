@@ -300,3 +300,27 @@ def test_a_failed_disconnect_keeps_the_durable_claim(fixture_home):
     asyncio.run(scenario())
     assert session_claim.row(store.pool, ACCOUNT)['released_at'] is None
     assert [line.split()[1] for line in (root/'events').read_text().splitlines()] == ['connect', 'disconnect_uncertain']
+
+
+# spec: ANYM-938
+def test_holder_restart_respects_identity_flood_wait_before_telethon_connect(tmp_path):
+    from telethon import errors
+    from services.telegram_holder.lifecycle import Holder
+
+    class Limited(SyntheticClient):
+        async def get_me(self):
+            raise errors.FloodWaitError(request=functions.users.GetUsersRequest([types.InputUserSelf()]), capture=60)
+
+    session = tmp_path/'test.session'
+    session.touch()
+    events = tmp_path/'events'
+
+    def start():
+        holder = Holder(ACCOUNT, session, tmp_path, None, 17, lambda: Limited(events))
+        asyncio.run(holder.start())
+
+    for _ in range(2):
+        with pytest.raises(RequestRefused, match='^flood_wait$'):
+            start()
+    assert [line.split()[1] for line in events.read_text().splitlines()].count('connect') == 1
+    assert not (tmp_path/'.holder-terminal').exists()

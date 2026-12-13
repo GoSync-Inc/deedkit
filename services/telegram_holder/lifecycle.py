@@ -16,7 +16,7 @@ import time
 
 from psycopg import Error as DatabaseError
 from psycopg_pool import PoolTimeout
-from telethon import errors
+from telethon import errors, functions
 
 from messaging_service import session_claim
 from messaging_service.session_files import private_session_directory, session_lock
@@ -24,6 +24,7 @@ from messaging_service.session_files import private_session_directory, session_l
 from .attachment import METHODS, POLICY_EPOCH_BITS, POLICY_TTL, compatible
 from .local_socket import (WIRE, close, read_frame, require_peer, require_private_directory, serve,
                            write_frame)
+from .storage import FloodWaits, private_write
 from .wire import RequestRefused
 
 log = logging.getLogger(__name__)
@@ -36,20 +37,6 @@ def lease_remaining(pool, account, owner, epoch):
                            FROM collector_leases WHERE account=%s AND owner=%s AND epoch=%s""",
                         (account, owner, epoch)).fetchone()
         return float(row['remaining']) if row else 0
-
-
-def private_write(path, value):
-    tmp = path.with_name('.' + path.name + '.' + secrets.token_hex(8))
-    with os.fdopen(os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as output:
-        output.write(value)
-        output.flush()
-        os.fsync(output.fileno())
-    os.replace(tmp, path)
-    fd = os.open(path.parent, os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def clear_stale_socket(path):
@@ -127,18 +114,28 @@ class Holder:
         if marker.exists() and marker.read_text() == identity:
             raise RequestRefused('provider_auth_failed')
         terminal = None
+        self.waits = FloodWaits(self.session.parent)
         self.client = self.make_client()
         try:
             try:
                 if self.client.session.auth_key is None:
                     terminal = 'telegram_pairing_required'
                 else:
+                    # Telethon may call get_me inside connect when its update state is empty.
+                    identity_key = self.waits.key(self.client, functions.users.GetUsersRequest)
+                    if self.waits.remaining(identity_key) or self.waits.remaining('connect'):
+                        raise RequestRefused('flood_wait')
                     await self.client.connect()
                     me = await self.client.get_me()
                     if me is None:
                         terminal = 'telegram_pairing_required'
                     elif me.id != self.expected_user_id:
                         terminal = 'telegram_identity_mismatch'
+            except errors.FloodWaitError as exc:
+                if exc.seconds > 0:
+                    key = identity_key if isinstance(exc.request, functions.users.GetUsersRequest) else 'connect'
+                    self.waits.record(key, exc.seconds)
+                raise RequestRefused('flood_wait') from None
             except (errors.UnauthorizedError, errors.AuthKeyDuplicatedError):
                 terminal = 'provider_auth_failed'
             if terminal:
@@ -190,7 +187,7 @@ class Holder:
         key = secrets.token_hex(32)
         handlers = set()
         data = await serve(self.directory/'read.sock', key, authorize=admitted, main=self.client,
-                           exported=self.exported, handlers=handlers)
+                           exported=self.exported, handlers=handlers, waits=self.waits)
         try:
             await write_frame(writer, {'generation': self.generation, 'attachment': key})
             while True:
