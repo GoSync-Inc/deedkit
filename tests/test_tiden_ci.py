@@ -193,6 +193,41 @@ def test_publisher_waits_for_slow_branch_sync_within_the_existing_step(monkeypat
 
 
 # spec: ANYM-154
+def test_publication_can_finish_after_both_a_slow_upload_and_slow_sync(monkeypatch, tmp_path):
+    import subprocess
+    import yaml
+    from scripts import tiden_ci
+
+    calls, manifest = cli_fixture(monkeypatch, tmp_path)
+    invoke = subprocess.run
+    elapsed = [0.]
+
+    def advance(seconds):
+        elapsed[0] += seconds
+
+    def main_run(args, **kwargs):
+        reply = invoke(args, **kwargs)
+        if args[1:3] == ["run", "complete"]:
+            advance(65)  # Time spent publishing evidence before run 1677 started branch sync.
+        if args[1:3] == ["run", "get"] and elapsed[0] < 65 + 108:
+            reply.stdout = json.dumps({"status": "passed", "liveDocStatus": "pending"})
+        return reply
+
+    monkeypatch.setattr(subprocess, "run", main_run)
+    monkeypatch.setattr(tiden_ci.time, "sleep", advance)
+    monkeypatch.setattr(tiden_ci.time, "monotonic", lambda: elapsed[0])
+    result = publish(tmp_path, manifest, "intent/feature", "product")
+    assert result["branchId"] == "branch-id"
+    assert sum(args[1:3] == ["run", "get"] for args in calls) <= 20
+    assert sum(args[1:3] == ["run", "complete"] for args in calls) == 1
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/checks.yml"
+    steps = yaml.safe_load(workflow.read_text())["jobs"]["tiden"]["steps"]
+    minutes = next(step["timeout-minutes"] for step in steps if step.get("id") == "publish")
+    assert 173 <= elapsed[0] <= tiden_ci.PUBLISH_STEP_LIMIT - 10
+    assert tiden_ci.PUBLISH_STEP_LIMIT == minutes * 60
+
+
+# spec: ANYM-154
 def test_pending_sync_cannot_overrun_the_budget_or_pass_as_verified(monkeypatch):
     from scripts import tiden_ci
 

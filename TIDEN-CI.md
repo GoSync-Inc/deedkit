@@ -200,8 +200,8 @@ The publisher reads the result back and accepts only that same-named branch or a
 (uppercase, dots) still need a mapping. The `tiden-route.json` receipt records the
 chosen branch and why.
 After completing the run, the publisher checks branch association immediately
-and then every six seconds while synchronization is pending. It makes at most
-20 reads and reserves the last ten seconds of the three-minute step for the
+and then every ten seconds while synchronization is pending. It makes at most
+20 reads and reserves the last ten seconds of the five-minute step for the
 final checks and receipt. A pending result never counts as a verified branch.
 Do not label a feature run as `main` just to make the main gate green. Failed
 evidence association fails the publication step. Without a token the job clearly
@@ -216,8 +216,8 @@ summary line per group: `Tiden triage: <count> × <first exemplar test>:
 [{count, exemplar}]}`. A group shares a normalized message; that is a lead, not
 a proven common cause. Exit 0 of `run triage` means a triage was produced, not
 that the run passed. The call starts after the publication result and receipts
-are saved; its timeout is the lesser of 60 s and the publish step's 180 s minus
-a 30 s margin, counted from the script's start, and with under 10 s left it is
+are saved; its timeout is the lesser of 60 s and the time remaining in the first
+150 s from script start. With under 10 s left in that window it is
 skipped. A skipped, failed, slow or malformed triage writes one line `Tiden
 triage: not available (<reason>)` (`no time`, `timeout`, `exit <n>`,
 `malformed`, `CLI not started`, `unexpected error`) and changes neither the
@@ -231,7 +231,7 @@ publication is a failed CLI install or publication step, and the reporting job
 still succeeds. That covers a Tiden error, a refused route or association, a
 contradicting verdict or count and a hang past the step timeout. Every step of
 the reporting job has its own timeout, and together they stay below the job's
-26 minutes, so a hung Tiden call ends as a step failure and never as a cancelled
+28 minutes, so a hung Tiden call ends as a step failure and never as a cancelled
 job. The job then logs a `Tiden evidence not published` warning naming the
 failed step and writes `tiden-publication.json` (`published: false`: the
 publication was not verified). It retains that file with any Tiden response in

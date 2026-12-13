@@ -1421,7 +1421,7 @@ jobs:
     runs-on: ubuntu-latest
     # Every step has a timeout and together they stay below the job's, so a hung Tiden call ends as a step
     # failure, which only warns, and never as a cancelled job.
-    timeout-minutes: 26
+    timeout-minutes: 28
     outputs:
       published: ${{ steps.publish.outcome == 'success' && steps.publish.outputs.verified == 'true' }}
     steps:
@@ -1527,7 +1527,7 @@ jobs:
         id: publish
         if: steps.config.outputs.enabled == 'true'
         continue-on-error: true
-        timeout-minutes: 3
+        timeout-minutes: 5
         env:
           TIDEN_GITHUB_READ_TOKEN: ${{ github.token }}
           TIDEN_API_TOKEN: ${{ secrets.TIDEN_API_TOKEN }}
