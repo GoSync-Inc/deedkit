@@ -964,9 +964,9 @@ class Store:
         snapshot=None
         if conversation:
             from .message_queries import history_snapshot
+            c.execute('SET LOCAL jit=off')  # Both full-chat fingerprints can cross the compilation threshold.
             snapshot=history_snapshot(c,p,anchor['chat'],include_system=include_system)
-            # Authorization remains READ COMMITTED. Re-read source evidence
-            # after pinning the view, then reject changes around all scans.
+            # READ COMMITTED: re-read the anchor inside the two consistency checks.
             anchor=self.message(c,p,message_id)
             enrich(c,[anchor],p,with_body=bool(body_format),media=True)
         return anchor,snapshot

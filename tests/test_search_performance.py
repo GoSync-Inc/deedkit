@@ -835,3 +835,32 @@ def _people_observations(seeded, *, shared):
         assert all(row['identity']['source_message']==row['source_message'] for row in result['items'])
         assert len(plans)==1
         return plans[0]
+
+
+# spec: ANYM-199
+def test_both_context_snapshots_bound_account_lookups_and_skip_compilation(seeded, monkeypatch):
+    import psycopg
+    store, _, key = seeded
+    with store.pool.connection() as c:
+        c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+            SELECT 'history-'||n,'telegram-demo','telegram-demo-chat',n::text,'peer','hello',
+                now()+n*interval '1 second' FROM generate_series(1,2000) n""")
+        c.execute('ANALYZE messages')
+        c.execute('ANALYZE accounts')
+    snapshots = []
+    execute = psycopg.Connection.execute
+
+    def inspect(conn, sql, *args, **kwargs):
+        if str(sql).startswith('WITH matches AS'):
+            setting = execute(conn, 'SHOW jit').fetchone()['jit']
+            plan = execute(conn, 'EXPLAIN (ANALYZE, FORMAT JSON) ' + sql, *args, **kwargs).fetchone()
+            snapshots.append((setting, plan['QUERY PLAN'][0]['Plan']))
+        return execute(conn, sql, *args, **kwargs)
+
+    monkeypatch.setattr(psycopg.Connection, 'execute', inspect)
+    page = store.get_context(key, 'history-1000', view='conversation', before_count=2, after_count=2)
+    assert [r['id'] for r in page['context']] == ['history-' + str(i) for i in range(998, 1003)]
+    assert len(snapshots) == 2
+    for setting, plan in snapshots:
+        assert visited(plan, {'accounts'}) < 100, scans(plan)
+        assert setting == 'off'
