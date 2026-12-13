@@ -1209,7 +1209,7 @@ def install_backup_runner(settings, candidate, release):
                     timeout=60)
             except p.Refused as exc:
                 raise MigrationRefused(f"the new backup runner's --check of {path} with image {image[:19]} failed: "
-                                       f"{exc} (exit 3: an unfinished journal, production.md Backup runner)") from exc
+                                       f"{exc} (see production.md Backup runner)") from exc
         record = {"sha": candidate, "status": "installing", "at": p.now(), "image": image,
                   "files": [{"path": str(path), "before": old, "after": new,
                              "undo": f"{path}.before-{candidate}" if old else None} for path, _, old, new in staged]}

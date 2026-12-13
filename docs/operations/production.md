@@ -1413,15 +1413,18 @@ blob ids): install it with the script below. A host without the file runs no bac
 checked.
 A release whose `services/messaging/messaging_service/backup_profiles.py` exists (W5-9: the recordings and calls
 profiles in a module beside the runner) ships that file too, as `/opt/personal-os-probe/ops/backup_profiles.py`
-(root `0600`, like the runner): `deploy` stages it beside the runner, the staged runner's `--check` loads the staged
-module, and it is renamed before every `runner.json` and the runner (a first install writes it new, with no
-`.before-<sha>` copy: its undo removes it); `apply` refuses while it is not the release's either. The runner loads
-it from its own directory, so a runner of such a release never runs without it; an older runner never reads it.
+(root `0600`, like the runner). The staged runner loads `.backup_profiles.py.<sha>.tmp`
+from its own directory during `--check`, even when only the runner changed.
+If the installed module already matches the release, the temporary copy is for checks only.
+The installed file and any earlier undo stay in place. Otherwise the module moves before
+every `runner.json` and the runner. A first install has no earlier copy and its undo removes
+the module. `apply` verifies both installed files.
 The install is one step under the runner's own lock, so no messaging or calendar backup and no
 deploy can start between the check and the hash (a backup started meanwhile refuses
 `backup_job_already_running`, then follows its unit's retry behaviour under "Continuous deployment"; a deploy
 waits or exits 75), so it needs no clock window (owner 11-04). No active call. The new runner's read-only `--check` must exit 0 against
-messaging's `runner.json`: exit 3 means an unfinished journal, whose recovery stays under the
+messaging's `runner.json`. On exit 1, check that both release files load together and
+validate the configuration. Exit 3 means an unfinished journal, whose recovery stays under the
 existing rules (`--recover-stop` restarts the collectors it stopped), and the step stops. Any
 failed command stops it (`sh -e`). From the prepared release: when the backup worker changed
 in the same range since the pinned image (`org.opencontainers.image.revision` of
