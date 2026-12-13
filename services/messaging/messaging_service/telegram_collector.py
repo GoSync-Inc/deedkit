@@ -944,14 +944,26 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
     async def drain_loop(self):
         import psycopg
         from psycopg_pool import PoolTimeout
+        backoff=DbBackoff(self)
         while True:
             try:
                 await self.drain_captures([self.spool],[self.history_spool])
                 await self.sweep_tombstones()
+            except psycopg.errors.QueryCanceled:
+                # Progress in the database can be stale until the next committed drain.
+                print(json.dumps({'event':'telegram_drain_query_canceled','retry_s':backoff.delay,
+                    'live':await asyncio.to_thread(self.spool.backlog),
+                    'edits':await asyncio.to_thread(self.edit_spool.backlog),
+                    'history':await asyncio.to_thread(self.history_spool.backlog)}),flush=True)
+                await backoff.wait()
+                continue
             except (psycopg.OperationalError,PoolTimeout):
                 # Capture remains durable; the independent heartbeat stops the
                 # provider if database ownership cannot be renewed in time.
                 await asyncio.sleep(1)
+            else:
+                if backoff.delay!=self.database_retry:print(json.dumps({'event':'telegram_drain_recovered'}),flush=True)
+                backoff.reset()
             await asyncio.sleep(.25)
 
     async def sweep_tombstones(self):
