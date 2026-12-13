@@ -144,13 +144,16 @@ A pull request that adds a test location or a CI module adds its `suite()` rule 
 Test files CI never publishes to Tiden are listed there by prefix with the reason (`UNPUBLISHED`).
 
 The separate reporting job receives no database or messenger credentials. It
-uses Tiden CLI 0.41.0 from the official release with a pinned SHA-256 checksum.
+uses the official Tiden CLI version and SHA-256 pinned in `docs/harness/tiden.md`.
 Fork pull requests do not receive the Tiden secret or publish evidence. Package
 release workflows that do not pass this optional secret still verify packages.
 
 On a main push, the reporting job runs the ANYM-508 pilot receipt test even
 when the push reuses queue or pull request evidence. The test reads the 86
-recorded links on Tiden main, using only `tiden test links`. Its fixture contains
+recorded links on Tiden main, using only `tiden test links`. After a timeout
+or transient transport error it waits one second and repeats only that read once.
+An access refusal, invalid response or missing link still fails the pilot.
+Its fixture contains
 case and spec identifiers and test signatures from the October 26 write receipt.
 The root shards skip this test without the opt-in, and the publisher omits those
 skips. It requires one fresh executed JUnit case from the main push and publishes

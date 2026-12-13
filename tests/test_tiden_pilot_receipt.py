@@ -4,10 +4,35 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 
 import pytest
 
 RECEIPT = Path(__file__).with_name("fixtures") / "tiden-anym-508-links.json"
+
+
+def read_links(command: list[str]) -> dict:
+    """Repeat only a transient failure of this read. Keep raw CLI output out of JUnit."""
+    for attempt in range(2):
+        if attempt:
+            time.sleep(1)
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        except subprocess.TimeoutExpired:
+            reason = "process timeout"
+            continue
+        if not result.returncode:
+            return json.loads(result.stdout)
+        error = result.stderr.lower()
+        if error.startswith(("error: permission denied", "error: authentication failed")):
+            raise AssertionError("access denied")
+        if not any(marker in error for marker in (
+            "rate limited after retries", "server error after retries", "deadline exceeded",
+            "connection reset", "timeout", "unexpected eof",
+        )):
+            raise AssertionError(f"CLI exit {result.returncode}")
+        reason = f"transport failure (CLI exit {result.returncode})"
+    raise AssertionError(f"{reason} after two reads")
 
 
 def main_links(case: dict) -> set[str]:
@@ -16,15 +41,13 @@ def main_links(case: dict) -> set[str]:
     if env.get("TIDEN_PRODUCT_ID"):
         command.extend(["--product-id", env["TIDEN_PRODUCT_ID"]])
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=15)
-        if result.returncode:
-            raise ValueError(f"Tiden CLI exited {result.returncode}")
-        response = json.loads(result.stdout)
+        response = read_links(command)
         if response["readOnly"] is not False or not isinstance(response["links"], list):
             raise ValueError("expected main links")
         return {link["requirementId"] for link in response["links"]}
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        raise AssertionError(f"Could not read Tiden main links for {case['signature']} ({case['id']})") from None
+    except (OSError, AssertionError, ValueError, KeyError, TypeError) as exc:
+        reason = str(exc) if isinstance(exc, AssertionError) else type(exc).__name__
+        raise AssertionError(f"Could not read Tiden main links for {case['signature']} ({case['id']}): {reason}") from None
 
 
 # spec: ANYM-508
