@@ -413,3 +413,32 @@ def test_the_matcher_skips_the_birthday_hint_until_schema_87_and_never_raises(bd
     with store.pool.connection() as c:
         assert c.execute('SELECT value FROM feed_counter WHERE id=1').fetchone()['value'] == head
         assert c.execute("SELECT count(*) AS n FROM events WHERE kind='contact.birthday'").fetchone()['n'] == 0
+
+
+# spec: ANYM-919
+def test_contact_birthday_attempt_survives_a_collector_restart_and_expires(bd, tmp_path):
+    worker, store = bd
+    archive = worker.state.archive
+
+    class Limited(BirthdayFake):
+        async def contact_birthdays(self):
+            self.contact_reads += 1
+            raise ProviderRateLimited(30)
+
+    worker.provider = Limited()
+    assert asyncio.run(worker.birthdays_pass()) == 30
+    assert worker.provider.contact_reads == 1
+    archive.release(ACCOUNT, *worker.state.lease)
+    restarted = TelegramCollector(archive, ACCOUNT, BirthdayFake(), CaptureSpool(tmp_path / 'again', reserve_bytes=0),
+        writer=BlobWriter(store.files, reserve_bytes=0), owner='new-owner')
+    epoch = archive.acquire(ACCOUNT, restarted.owner)
+    restarted.state = CollectorState(archive, ACCOUNT, (restarted.owner, epoch))
+    restarted.policy = restarted.state.policy()
+    assert asyncio.run(restarted.birthdays_pass()) == 0
+    assert restarted.provider.contact_reads == 0
+
+    with store.pool.connection() as c:
+        c.execute("""UPDATE collector_health SET operations=jsonb_set(operations,'{contact_birthdays_at}',
+            to_jsonb(clock_timestamp()-interval '6 hours 1 minute')) WHERE account=%s""", (ACCOUNT,))
+    assert asyncio.run(restarted.birthdays_pass()) == 0
+    assert restarted.provider.contact_reads == 1

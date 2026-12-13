@@ -159,6 +159,17 @@ class CollectorState:
         return c.execute('SELECT '+identity_safe('operations')+' AS operations,clock_timestamp() AS observed '
             'FROM collector_health WHERE account=%s FOR UPDATE',(self.account,)).fetchone()
 
+    def claim_contact_birthdays(self,c,interval):
+        """Reserve the account-wide read before the RPC, including failed attempts and restarts."""
+        row=self._operations(c)
+        value,now=row['operations'],row['observed']
+        last=value.get('contact_birthdays_at')
+        if last is not None and (now-datetime.fromisoformat(last)).total_seconds()<interval:
+            return False
+        value['contact_birthdays_at']=now.isoformat()
+        self._save_operations(c,value)
+        return True
+
     def _save_operations(self,c,value):
         if 'identity' in value:
             # The optional verified ID never costs a phase write its 16 KiB budget
@@ -635,12 +646,19 @@ class CollectorState:
 
     def apply_tombstones(self,limit=100):
         with self.archive.store.pool.connection() as c:
-            rows=c.execute('''SELECT r.snapshot,max(t.observed_at) AS deleted_at FROM messages m
-                JOIN message_revisions r ON r.message=m.id AND r.revision=m.revision
-                JOIN collector_chats cc ON cc.account=m.account AND cc.provider_chat=r.snapshot->>'provider_chat'
-                JOIN provider_tombstones t ON t.account=m.account AND t.provider_id=m.provider_id
-                    AND (t.provider_chat=cc.provider_chat OR (t.provider_chat='' AND cc.peer_kind IN ('user','chat')))
-                WHERE m.account=%s AND NOT m.deleted GROUP BY m.id,r.snapshot LIMIT %s''',
+            # Keep both lookups correlated (OFFSET 0). Flattening the first can walk the
+            # whole archive for LIMIT; flattening the second can scan revisions per ID.
+            rows=c.execute('''SELECT r.snapshot,max(t.observed_at) AS deleted_at FROM provider_tombstones t
+                CROSS JOIN LATERAL (
+                    SELECT id,revision FROM messages
+                    WHERE account=t.account AND provider_id=t.provider_id AND NOT deleted OFFSET 0
+                ) m
+                CROSS JOIN LATERAL (
+                    SELECT snapshot FROM message_revisions WHERE message=m.id AND revision=m.revision OFFSET 0
+                ) r
+                JOIN collector_chats cc ON cc.account=t.account AND cc.provider_chat=r.snapshot->>'provider_chat'
+                WHERE t.account=%s AND (t.provider_chat=cc.provider_chat OR (t.provider_chat='' AND cc.peer_kind IN ('user','chat')))
+                GROUP BY m.id,r.snapshot LIMIT %s''',
                 (self.account,limit)).fetchall()
         self.tombstones_page_full=len(rows)>=limit # Read, not applied: the drain loops' next sweep (ANYM-789).
         applied=0

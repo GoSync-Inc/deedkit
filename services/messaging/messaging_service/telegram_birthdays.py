@@ -14,7 +14,6 @@ from contextlib import suppress
 import json
 import logging
 import os
-import time
 
 from . import birthdays
 from .telegram_governor import BACKGROUND, ProviderRateLimited
@@ -104,7 +103,7 @@ class BirthdayCollector:
         return read() if callable(read) else None
 
     def birthday_plan(self, self_id):
-        """(active users, users due for a read, rows deleted); the deletion is fenced by the lease."""
+        """Return active users, due users, prune count and the lease-fenced contact read reservation."""
         st = self.state
         with st.archive.store.pool.connection() as c:
             active = [r['provider_user'] for r in birthdays.active_contacts(c, st.account, self_id=self_id)
@@ -112,7 +111,10 @@ class BirthdayCollector:
         with st.archive.store.pool.connection() as c:
             st.archive.fence(c, st.account, st.lease)
             pruned = birthdays.prune(c, st.account, active)
-            return set(active), birthdays.due(c, st.account, active), pruned
+            due = birthdays.due(c, st.account, active)
+            contacts_due = hasattr(self.provider, 'contact_birthdays') and st.claim_contact_birthdays(
+                c, CONTACT_BIRTHDAYS_EVERY)
+            return set(active), due, pruned, contacts_due
 
     def birthday_write(self, results):
         st = self.state
@@ -125,13 +127,10 @@ class BirthdayCollector:
         """One pass; returns the FloodWait seconds that stopped it, else 0."""
         if not telegram_birthdays():
             return 0
-        active, users, pruned = await asyncio.to_thread(self.birthday_plan, self.birthday_self_id())
+        active, users, pruned, contacts_due = await asyncio.to_thread(self.birthday_plan, self.birthday_self_id())
         counts = {'active': len(active), 'pruned': pruned, 'read': 0, 'known': 0, 'hidden': 0}
         try:
-            last = self.__dict__.get('_contact_birthdays_at')
-            if hasattr(self.provider, 'contact_birthdays') and (
-                    last is None or time.monotonic() - last >= CONTACT_BIRTHDAYS_EVERY):
-                self._contact_birthdays_at = time.monotonic()
+            if contacts_due:
                 try:
                     found = await self.provider.contact_birthdays()
                 except (ProviderRateLimited, TimeoutError):

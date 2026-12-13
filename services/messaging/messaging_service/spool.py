@@ -100,6 +100,23 @@ class DurableSpool:
         if not re.fullmatch(r'[0-9]{20}-[0-9a-f]{64}\.json',name):raise ValueError('invalid_spool_name')
         (self.path/name).unlink(missing_ok=True); fsync_dir(self.path)
 
+    def backlog(self):
+        """Physical queue at failure, without opening payloads or taking the writer lock."""
+        count=0
+        oldest=None
+        try:
+            with os.scandir(self.path) as entries:
+                for entry in entries:
+                    if not entry.name.endswith('.json'):continue
+                    try:info=entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:continue
+                    if not stat.S_ISREG(info.st_mode):continue
+                    count+=1
+                    oldest=info.st_mtime if oldest is None else min(oldest,info.st_mtime)
+        except OSError:
+            return None  # Unknown, not empty. Diagnostics must not stop the retry.
+        return {'pending':count,'oldest_age_s':None if oldest is None else max(0,int(time.time()-oldest))}
+
     def quarantined(self):
         try:
             with os.scandir(self.quarantine_path) as entries:

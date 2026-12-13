@@ -1203,3 +1203,51 @@ def test_forwarding_source_policy_is_checked_before_provider_lookup():
     with pytest.raises(Exception, match='operation_access_changed'):
         run(client, 'forward_message', source_provider_chat='200', source_provider_message='23', _policy=policy)
     assert client.calls == []
+
+
+# spec: ANYM-97
+def test_cancelled_drain_retains_bytes_reports_physical_lag_and_recovers(monkeypatch, tmp_path, capsys):
+    import time
+    import psycopg
+    from messaging_service.spool import DurableSpool
+
+    collector = TelegramCollector.__new__(TelegramCollector)
+    collector.spool = DurableSpool(tmp_path / 'live', validator=lambda item: item, reserve_bytes=0)
+    collector.invalid_messages = 0
+    collector._tombstones_due = 0
+    pending = collector.spool.path / collector.spool.put({'value': 'private-item'})
+    old = time.time() - 120
+    os.utime(pending, (old, old))
+    collector.edit_spool.put({'value': 'edit'})
+    collector.history_spool.put({'value': 'history'})
+    attempts, committed, sleeps = [], [], []
+
+    def apply(item):
+        attempts.append(item['value'])
+        if len(attempts) <= 7:
+            raise psycopg.errors.QueryCanceled('private-error')
+        committed.append(item['value'])
+
+    collector.state = NS(apply=apply, capture_progress=lambda *args, **kwargs: None,
+                         apply_tombstones=lambda: None)
+    async def sleep(delay):
+        if delay == .25:
+            if committed:
+                raise asyncio.CancelledError
+            return
+        assert pending.exists()
+        sleeps.append(delay)
+        assert len(sleeps) <= 7
+
+    monkeypatch.setattr(asyncio, 'sleep', sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(collector.drain_loop())
+    assert not pending.exists() and committed == ['private-item', 'edit', 'history']
+    assert sleeps == [2, 4, 8, 16, 32, 60, 60]
+    output = capsys.readouterr().out
+    assert 'private' not in output and str(tmp_path) not in output
+    reports = [json.loads(line) for line in output.splitlines()]
+    assert reports[0]['event'] == 'telegram_drain_query_canceled'
+    assert reports[0]['live']['pending'] == 1 and reports[0]['live']['oldest_age_s'] >= 119
+    assert reports[0]['edits']['pending'] == reports[0]['history']['pending'] == 1
+    assert reports[-1]['event'] == 'telegram_drain_recovered'
