@@ -1,6 +1,6 @@
 """Bounded, request-scoped tool discovery from the effective catalog."""
 
-from .catalog import CATALOG, public, routed
+from .catalog import CATALOG, caller_tool, public, routed
 
 # Words an agent uses for operations whose names do not say it (ANYM-982): the buttons are a bot's inline keyboard.
 OPERATION_TERMS = {
@@ -45,7 +45,7 @@ def search_tools(visible, details, args):
         priority = {}
         matches = []
         for name in names:
-            tool = CATALOG[name]
+            tool = caller_tool(name, visible)
             text = (name + " " + tool["description"] + " " + tool.get("guidance", "")).casefold()
             # The words must all sit in one operation's text: words of two operations never add up to a match.
             found = [op for op, op_text in operation_texts(tool, details["actions"]).items()
@@ -65,7 +65,7 @@ def search_tools(visible, details, args):
     start, end = args["offset"], args["offset"] + args["limit"]
     rows = []
     for name in matches[start:end]:
-        tool = CATALOG[name]
+        tool = caller_tool(name, visible)
         published = public(tool, details["actions"])
         row = {"name": name, "module": tool["module"], "description": published["description"],
                "read_only": tool.get("annotations", {}).get("readOnlyHint", False)}

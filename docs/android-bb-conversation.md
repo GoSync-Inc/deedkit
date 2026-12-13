@@ -8,7 +8,20 @@ the returned `task_id` for goals, clarifications and results. BB's existing atom
 queue remains the only conversation manager. No new agent, queue, public listener,
 native session, model selection or authentication is created.
 
-## Orders with webhook updates
+## One conversation with webhook updates
+
+Set `task_only: true` on the dedicated Android principal for this conversation.
+The phone host then allows only tasks, capability discovery and wake reads/receipts.
+This ceiling still applies if the conversation is unconfigured or the caller cached
+older tools. It leaves other principals unchanged. Enable it after active work and
+leases finish. Keep the state directory and the same binding when upgrading.
+On the gateway expose only `android_task`, `android_capabilities`
+and `android_agent` in the Android part of its gateway profile. Keep the existing BB
+relay and wake binding enabled. With `android_task` and no `android_session`, the gateway
+restricts `android_agent` to `fetch` and `read_receipt`, including calls from cached schemas.
+Use the same task conversation for every goal and clarification. If the conversation
+is unavailable, report that interruption and keep the original request ID.
+
 
 When `bb_conversation.relay_messages` is true, keep the owner's orders in the configured BB
 conversation. The phone exports completed public BB assistant messages, including questions and
@@ -36,6 +49,8 @@ gateway reads the next page immediately. No delivery attempt is replayed.
 An older Mini ignores the optional query parameter. An unavailable BB wait, a stale signal or
 multiple enabled routes retain periodic reconciliation. An empty cycle still starts at most
 once per 30 seconds. No public listener, credential, subscription change or model call is needed.
+
+## Other profiles with native sessions
 
 For a new order from the subscribed chat without the BB relay, use the persistent phone Codex when
 the caller has `android_session` and `android_agent` with `relay_messages`.

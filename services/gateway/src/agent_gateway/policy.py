@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from .catalog import CATALOG, ACTIONS, routed, scopes_met
+from .catalog import caller_tool, CATALOG, ACTIONS, routed, scopes_met
 
 
 # The deployable modules. ANYM-820: a build that knows `agents` must serve before a policy names it, and on a
@@ -255,6 +255,7 @@ class Policy:
         return self.authorize_agent(*self.authenticate_digest(hashed), name)
 
     def authorize_agent(self, snapshot, agent, name):
-        if name not in self.visible(snapshot, agent):
+        visible = self.visible(snapshot, agent)
+        if name not in visible:
             raise Denied()
-        return snapshot, agent, CATALOG[name]
+        return snapshot, agent, caller_tool(name, visible)

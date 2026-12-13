@@ -19,6 +19,18 @@ from .config import Refused, Strict
 LIMIT = 131072
 
 
+class WakeCall(Strict):
+    # Actual validation and receipt handling still use AgentCall.
+    action: Literal['fetch', 'read_receipt']
+    wake_id: str = Field(min_length=1)
+    wake_digest: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
+    model_config = {**Strict.model_config, 'json_schema_extra': {
+        'if': {'properties': {'action': {'const': 'read_receipt'}}},
+        'then': {'required': ['wake_digest'], 'properties': {'wake_digest': {'type': 'string'}}},
+        'else': {'not': {'required': ['wake_digest']}},
+    }}
+
+
 class TaskCall(Strict):
     model_config = {**Strict.model_config, 'json_schema_extra': {'allOf': [
         {'if': {'properties': {'action': {'enum': ['message', 'receipt']}}},
@@ -413,6 +425,9 @@ def capabilities(configuration, authorization, schemas):
     target = _target(configuration)
     enabled = bool(target and target.principal_id == principal.id and target.device_id in principal.devices
                    and 'android:control' in principal.permissions)
+    if principal.task_only:
+        schemas = {k: WakeCall if k == 'agent' else v for k, v in schemas.items()
+                   if k in ('agent', 'capabilities', 'task')}
     return {'service': 'deedkit-android', 'permissions': principal.permissions,
             'devices': [{'device_id': name} for name in principal.devices],
             'device_status_observed': False,

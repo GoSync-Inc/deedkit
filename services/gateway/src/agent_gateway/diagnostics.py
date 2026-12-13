@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from platform_contracts.field_errors import MATCHING, validated
 
-from .catalog import CATALOG, public
+from .catalog import CATALOG, caller_tool, public
 
 
 NEXT_DISCOVERY_ACTION = "refresh_connection_if_tools_list_differs"
@@ -34,7 +34,7 @@ def digest(value):
 
 def discovery(visible, actions, revision):
     """Fingerprint the effective reviewed schemas, including narrowed action enums."""
-    tools_sha256 = digest([public(CATALOG[name], actions) for name in sorted(visible)])
+    tools_sha256 = digest([public(caller_tool(name, visible), actions) for name in sorted(visible)])
     return {
         "tool_count": len(visible),
         "tools_sha256": tools_sha256,

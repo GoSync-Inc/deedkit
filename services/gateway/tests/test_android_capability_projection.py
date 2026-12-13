@@ -124,3 +124,45 @@ def test_order_participant_goals_preserve_original_words_without_legacy_courier_
         assert actual['goal'] == goal and actual['owner_instruction'] == words
         assert actual['params'] == {'order_fact': '  original  ', 'known': False}
         assert actual.get('apps') is None
+
+
+# spec: ANYM-993, ANYM-997
+def test_conversation_only_caller_keeps_wakes_but_cannot_start_or_take_over_a_native_run(tmp_path):
+    from test_android_agent import START
+    app, calls, original = backend_catalog(tmp_path)
+    path = tmp_path / 'policy.json'
+    policy = json.loads(path.read_text())
+    policy['profiles']['reader']['tools'] = ['android_capabilities', 'android_task', 'android_agent',
+                                             'platform_search_tools', 'platform_call_tool']
+    policy['revision'] += 1
+    path.write_text(json.dumps(policy))
+    start = dict(START, request_id=str(uuid.uuid4()))
+    wake = {'wake_id': str(uuid.uuid4())}
+    with TestClient(app) as client:
+        assert call(client, **start).get('isError') and not calls
+        tools = {t['name']: t for t in rpc(client, 'tools/list').json()['result']['tools']}
+        schema = tools['android_agent']['inputSchema']
+        assert schema['properties']['action']['enum'] == ['fetch', 'read_receipt']
+        assert 'android_session' not in json.dumps(tools)
+        assert 'relay_messages=true when offered' not in tools['android_task']['description']
+        for route in ['/mcp', '/mcp/compact']:
+            caps = capabilities(client, route)
+            assert 'agent' not in caps and caps['input_schemas']['agent'] == schema
+        for name, args in [('platform_search_tools', {'query': 'android_agent', 'detail': 'full'}),
+                           ('platform_call_tool', {'name': 'android_agent', 'arguments': start})]:
+            data = client.post('/mcp/compact', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                'params': {'name': name, 'arguments': args}},
+                headers={'Authorization': 'Bearer gateway-a', 'Accept': 'application/json, text/event-stream'})
+            result = data.json()['result']
+            if name == 'platform_search_tools':
+                assert result['structuredContent']['tools'][0]['inputSchema'] == schema
+            else:
+                assert result['isError']
+        assert call(client, action='handoff', **wake, wake_digest='a'*64,
+                    snapshot_digest='b'*64, next_check_at=1999999999)['isError']
+        assert call(client, action='read_receipt', **wake)['isError']
+        assert not calls
+        for args in [dict(wake, action='fetch'), dict(wake, action='read_receipt', wake_digest='a'*64)]:
+            assert not call(client, **args).get('isError')
+            assert calls.pop() == ('android', 'agent', args)
+        assert original['input_schemas']['agent'] == CATALOG['android_agent']['inputSchema'] != schema

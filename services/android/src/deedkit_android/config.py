@@ -17,6 +17,7 @@ class Strict(BaseModel):
 
 
 class Principal(Strict):
+    task_only: bool = False
     id: str = Field(min_length=1, max_length=128)
     key_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     devices: list[str]

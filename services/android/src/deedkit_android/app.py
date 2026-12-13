@@ -270,6 +270,8 @@ def create_app(config_path, agent_url=None):
         # The stored secret names, read once and only when a flow holds a reference (ANYM-969).
         known = functools.cache(devices.secrets.packages)
         principal = configuration.authenticate(request.headers.get("authorization", ""))
+        if principal.task_only and operation not in ('capabilities', 'agent', 'task'):
+            raise Refused('conversation_only', 403)
         if operation not in SCHEMAS:
             raise Refused("not_found", 404)
         permission = "android:read" if operation in READS else "android:control"
@@ -282,6 +284,9 @@ def create_app(config_path, agent_url=None):
                 raise Refused("request_too_large", 413)
         try:
             raw = json.loads(body)
+            if principal.task_only and operation == 'agent' and (
+                    not isinstance(raw, dict) or raw.get('action') not in ('fetch', 'read_receipt')):
+                raise Refused('conversation_only', 403)
             args = SCHEMAS[operation].model_validate(raw).model_dump()
         except ValidationError as invalid:
             raise Refused("invalid_arguments", 422, field_errors(invalid, SCHEMAS[operation])) from None
@@ -293,7 +298,7 @@ def create_app(config_path, agent_url=None):
         owner = principal.id
         if operation == 'task':
             result = await bb_conversation.handle(configuration, request.headers.get('authorization', ''), store, args)
-        elif operation == 'capabilities' and bb_conversation.configured_for(configuration, owner):
+        elif operation == 'capabilities' and (principal.task_only or bb_conversation.configured_for(configuration, owner)):
             result = bb_conversation.capabilities(configuration, request.headers.get('authorization', ''), SCHEMAS)
         elif operation == "capabilities":
             try:

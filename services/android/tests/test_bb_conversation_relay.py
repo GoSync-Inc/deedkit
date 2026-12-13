@@ -12,6 +12,7 @@ from test_order_control_http import Service, order_host
 def test_active_bb_question_reaches_owner_and_reply_returns_to_same_conversation(tmp_path, monkeypatch):
     config, _ = order_host(tmp_path)
     settings = json.loads(config.read_text())
+    next(p for p in settings['principals'] if p['id'] == 'one')['task_only'] = True
     settings['bb_conversation'] = TARGET | {'relay_after_seq': 40}
     config.write_text(json.dumps(settings))
     bb = BB()

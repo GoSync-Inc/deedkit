@@ -11,7 +11,7 @@ from platform_contracts.agent import MAX_CANDIDATES, PLACEHOLDER_REQUEST_ID, val
 from .adapters.calls import receipt_reference  # noqa: F401
 from .adapters import agents
 
-from .catalog import arguments, CATALOG, InvalidArguments, routed, scopes_met
+from .catalog import arguments, caller_tool, CATALOG, InvalidArguments, routed, scopes_met
 from .diagnostics import (FAILURE_FIELDS, discovery, gateway_build, manifest_lacks, manifest_summary, module_conditions,
                           module_health, operation_missing_detail, stale_arguments_hint, unavailable, unknown_tool_denial)
 from .field_errors import root_refusal
@@ -458,7 +458,7 @@ class Dispatch:
         try:
             if not isinstance(value, dict) or set(value) != {"tool", "arguments"} or value["tool"] not in visible:
                 return False
-            target = CATALOG[value["tool"]]
+            target = caller_tool(value["tool"], visible)
             checked = arguments(target, value["arguments"])
             if checked.get("request_id") == PLACEHOLDER_REQUEST_ID:
                 return False
