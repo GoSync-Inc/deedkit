@@ -203,8 +203,6 @@ def mounts_under(root,mountinfo=None):
     return found
 
 
-
-
 def config(path):
     cfg=read_json(path)
     if not isinstance(cfg,dict) or cfg.get('profile','messaging') not in ('messaging','calendar','recordings','calls'):
@@ -604,6 +602,16 @@ class Runner(_profiles.StagedProfile):
         if (labels.get('personal-os.backup.id')!=self.journal['id'] or
             labels.get('personal-os.backup.project')!=self.cfg['project']):raise RuntimeError('backup_container_mismatch')
         return info
+    def stop_recorded_collectors(self):
+        for saved in self.journal['stopped']:
+            info=self.docker.inspect(saved['id'])
+            if info is None:raise RuntimeError('collector_missing_during_stop')
+            if info['State']['Running']:self.docker.call('stop','--time','25',saved['id'])
+    def resume_if_captured(self,work):
+        marker=work/'captured.json'
+        if marker.exists():
+            if read_json(marker)!={'id':self.journal['id'],'status':'capture_complete'}:raise RuntimeError('invalid_capture_marker')
+            self.resume_collectors()
     def resume_collectors(self):
         for saved in list(self.journal['stopped']):
             info=self.docker.inspect(saved['id'])
@@ -692,10 +700,7 @@ class Runner(_profiles.StagedProfile):
         self.docker.call(*args,self.cfg['image'])
     def collect(self,work):
         if self.journal['phase']=='stopping':
-            for saved in self.journal['stopped']:
-                info=self.docker.inspect(saved['id'])
-                if info is None:raise RuntimeError('collector_missing_during_stop')
-                if info['State']['Running']:self.docker.call('stop','--time','25',saved['id'])
+            self.stop_recorded_collectors()
             if self.staged_profile:self.stage_snapshot(self.staging_root/self.journal['id']);self.journal['capture_started']=self.clock()
             self.journal['phase']='capturing';self.save()
         info=self.check_worker(self.docker.inspect(self.journal['container']))
@@ -706,10 +711,7 @@ class Runner(_profiles.StagedProfile):
             self.create_worker(work);info=self.check_worker(self.docker.inspect(self.journal['container']))
         if info['State']['Status']=='created':self.docker.call('start',self.journal['container'])
         while True:
-            marker=work/'captured.json'
-            if marker.exists():
-                if read_json(marker)!={'id':self.journal['id'],'status':'capture_complete'}:raise RuntimeError('invalid_capture_marker')
-                self.resume_collectors()
+            self.resume_if_captured(work)
             info=self.check_worker(self.docker.inspect(self.journal['container']))
             if info is None:raise RuntimeError('backup_container_disappeared')
             if not info['State']['Running']:
@@ -749,10 +751,7 @@ class Runner(_profiles.StagedProfile):
             self.resume_collectors();self.cleanup_plaintext(work)
             return self.finish(work,{**receipt,'captured_at':metadata['captured_at']},receipt)
         if self.journal['phase']=='stopping':
-            for saved in self.journal['stopped']:
-                info=self.docker.inspect(saved['id'])
-                if info is None:raise RuntimeError('collector_missing_during_stop')
-                if info['State']['Running']:self.docker.call('stop','--time','25',saved['id'])
+            self.stop_recorded_collectors()
             self.journal['phase']='capturing';self.save()
         info=self.check_worker(self.docker.inspect(self.journal['container']))
         if info is not None and not info['State']['Running'] and info['State']['Status']!='created':
@@ -760,25 +759,17 @@ class Runner(_profiles.StagedProfile):
         if info is None:
             if not (work/'snapshot').exists():
                 if self.journal['phase']=='stream_upload':raise RuntimeError('backup_capture_missing')
-                # The previous marker may already have resumed some collectors
-                # before a reboot lost the uncommitted capture. Record and stop
-                # the currently running owned collectors before starting anew.
+                # A reboot may lose a cold capture after its marker resumed collectors.
                 saved={item['id']:item for item in self.journal['stopped']}
                 if not self.cfg.get('online_sqlite'):
                     saved.update({item['id']:item for item in self.docker.running_collectors(self.cfg['project'])})
                 self.journal['stopped']=list(saved.values());self.save()
-                for item in self.journal['stopped']:
-                    current=self.docker.inspect(item['id'])
-                    if current is None:raise RuntimeError('collector_missing_during_stop')
-                    if current['State']['Running']:self.docker.call('stop','--time','25',item['id'])
+                self.stop_recorded_collectors()
             self.create_worker(work);info=self.check_worker(self.docker.inspect(self.journal['container']))
         if info['State']['Status']=='created':self.docker.call('start',self.journal['container'])
         started=self.clock()
         while not (work/'stream.json').exists():
-            if (work/'captured.json').exists():
-                if read_json(work/'captured.json')!={'id':self.journal['id'],'status':'capture_complete'}:
-                    raise RuntimeError('invalid_capture_marker')
-                self.resume_collectors()
+            self.resume_if_captured(work)
             info=self.check_worker(self.docker.inspect(self.journal['container']))
             if info is None:raise RuntimeError('backup_container_disappeared')
             if not info['State']['Running']:raise RuntimeError('backup_capture_failed')
