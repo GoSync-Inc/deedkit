@@ -138,13 +138,29 @@ def out_of_range(since):
             "changelog_revision": revision(), "next_action": "check_parameters"}
 
 
-def extend(answer, visible, args):
-    """Add recipe_ids, changelog_revision and, when asked, a module's recipes and whats_new to an answer."""
-    for row in answer["modules_available"]:
-        row["recipe_ids"] = [r["id"] for r in recipes_for(row["id"], visible)]
-    answer["changelog_revision"] = revision()
+def phone_features(caps):
+    phone = caps.get("bb_conversation")
+    if not isinstance(phone, dict) or phone.get("enabled") is not True:
+        return set()
+    return {name for name in ("enabled", "images", "relay_messages") if phone.get(name) is True}
+
+
+PHONE_REQUIREMENTS = {"delegate_phone_task": "enabled", "exchange_phone_images": "images",
+                      "handle_phone_update": "relay_messages"}
+
+
+def extend(answer, permitted, args, phone):
+    """Guides require live tools. Keep permitted history visible through temporary outages."""
+    usable = {row["tool"] for row in answer["tool_paths"]}
     if args.get("module") is not None:
-        answer["recipes"] = recipes_for(args["module"], visible)
+        answer["recipes"] = []
+    for row in answer["modules_available"]:
+        guides = [r for r in recipes_for(row["id"], usable)
+                  if r["id"] not in PHONE_REQUIREMENTS or PHONE_REQUIREMENTS[r["id"]] in phone]
+        row["recipe_ids"] = [r["id"] for r in guides]
+        if row["id"] == args.get("module"):
+            answer["recipes"] = guides
+    answer["changelog_revision"] = revision()
     if args.get("since") is not None:
-        answer["whats_new"] = whats_new(args["since"], visible)
+        answer["whats_new"] = whats_new(args["since"], permitted)
     return answer

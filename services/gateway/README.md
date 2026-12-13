@@ -449,14 +449,27 @@ behavior. Use the compact path when client software caches its tool inventory.
 `modules_available` id) adds `recipes`: that module's common workflows from the
 reviewed `recipes.json`, each `{id, title, when, steps: [{tool, note,
 arguments?}]}`. Every `modules_available` entry lists its `recipe_ids`. A recipe
-with any step tool the key cannot see is left out whole. `since` (a revision)
+with a step outside the key's live `tool_paths` is left out whole. A backend
+outage can temporarily hide a recipe. `since` (a revision)
 adds `whats_new`, the `changelog.json` entries after it, each cut to the tools
-the key can see. Every answer carries `changelog_revision`. A `since` below 0 or
+the key's policy allows, even during an outage. Every answer carries `changelog_revision`. A `since` below 0 or
 above it is `invalid_arguments` with the current revision. Each changelog entry
 pins the digest of `catalog.json`'s tool names and schemas, so a pull request
 that changes a name or schema adds its entry with
 `python3 scripts/catalog_changelog.py --add --note '...'`; a gateway test fails
 otherwise. Description-only edits need no entry.
+
+For example, `platform_capabilities({"module":"android","since":26})` returns
+phone workflows and the changes visible to your key since revision 26.
+Read `recipes` for instructions and `whats_new` for changes across modules.
+Save the returned revision after processing the changes. For keyword alerts,
+use `{"module":"messaging"}` and look for `follow_keywords`.
+
+After a profile or release change, compare `discovery.catalog` with the
+Catalog suffix of the cached `platform_capabilities` description on the same
+connection. Refresh `tools/list` on a mismatch. If the client still presents
+old schemas, reconnect it once. A refreshed catalog does not resolve the
+outcome of a previous action. Check its original receipt before proceeding.
 
 Forwarding permits only tools already granted to the caller. It cannot forward
 itself or change the legacy selection. Large message payloads retain their original

@@ -388,6 +388,7 @@ class Dispatch:
             "module_health": module_health([m for m in modules if states.get(m) == "ready"], unavailable_modules, capabilities),
             "discovery": discovery(visible, actions, current["revision"]),
             "backend_tool_manifests": manifests, "selected": selected,
+            "phone_features": recipes.phone_features(capabilities.get("android", {})),
         }
 
     async def select_modules(self, key, route, modules):
@@ -685,7 +686,7 @@ class Dispatch:
             "owner_authorization_verified": False,
             "credential": credential,
             "capability": Capability("gateway", "capabilities", snapshot["revision"]).to_dict(),
-            **recipes.extend(selection, self.policy.visible(snapshot, agent), args),
+            **recipes.extend(selection, self.policy.visible(snapshot, agent), args, states["phone_features"]),
         }
         module = args.get("module")
         if route is not None and route.path == COMPACT_PATH and module is not None:
