@@ -1,0 +1,10 @@
+# Optional, after compose.enrichment.yaml. Only the tunnel user may write this
+# directory (2710, worker group 10001). Its socket is transient runtime state,
+# kept apart from the read-only hashed configuration and all credentials.
+services:
+  enricher-mini:
+    volumes:
+      - type: bind
+        source: ./private/ryzen-audio
+        target: /run/deedkit-audio
+        bind: {create_host_path: false}

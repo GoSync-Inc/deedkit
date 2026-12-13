@@ -4,7 +4,7 @@ import pytest
 from messaging_service import enrichment_providers as providers
 from messaging_service import inference_confinement
 
-URL = 'unix:///run/secrets/inference/ryzen/audio.sock'
+URL = 'unix:///run/deedkit-audio/audio.sock'
 
 
 def profile():
@@ -70,3 +70,28 @@ def test_ryzen_and_mini_credentials_cannot_be_crossed(tmp_path):
     with pytest.raises(ValueError, match='dedicated_audio_key_required'):
         providers.validate_profile(dict(raw, base_url='https://mini.test.ts.net/v1',
                                         api_key_file='/run/secrets/inference/ryzen.key'), 'audio')
+
+
+# spec: ANYM-1010
+def test_socket_reconnect_keeps_worker_inputs_hashable(tmp_path, monkeypatch):
+    import socket
+    from pathlib import Path
+
+    import yaml
+
+    from scripts.production import host_inputs
+
+    root = Path(__file__).resolve().parents[1] / 'deploy'
+    overlay = yaml.safe_load((root / 'compose.ryzen-audio.yaml').read_text())
+    worker = overlay['services']['enricher-mini']
+    mount, = worker['volumes']
+    assert mount['type'] == 'bind' and mount['source'] == './private/ryzen-audio'
+    assert mount['bind']['create_host_path'] is False
+    assert mount['target'] + '/audio.sock' == providers.RYZEN_AUDIO_SOCKET
+    assert not providers.RYZEN_AUDIO_KEY.startswith(mount['target'] + '/')
+    mount['source'] = str(tmp_path)
+    before = host_inputs(overlay, 'enricher-mini')
+    with socket.socket(socket.AF_UNIX) as link:
+        monkeypatch.chdir(tmp_path)
+        link.bind('audio.sock')
+        assert host_inputs(overlay, 'enricher-mini') == before

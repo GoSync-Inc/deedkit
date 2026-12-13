@@ -58,7 +58,7 @@ def private_text(path,maximum=8192):
         return f.read(maximum+1)
 
 
-RYZEN_AUDIO_SOCKET='/run/secrets/inference/ryzen/audio.sock'
+RYZEN_AUDIO_SOCKET='/run/deedkit-audio/audio.sock'
 RYZEN_AUDIO_URL='unix://'+RYZEN_AUDIO_SOCKET
 RYZEN_AUDIO_KEY='/run/secrets/inference/ryzen.key'
 

@@ -50,9 +50,9 @@ recovery session. Never reuse a root, deployment or developer key for forwarding
 
 Use a dedicated unprivileged no-login account with a key restricted to the source
 tailnet address (`restrict,port-forwarding,from="..."`). Allow only traversal on the
-necessary parents, no credential reads. Create an empty `private/inference/ryzen`
+necessary parents, no credential reads. Create an empty `private/ryzen-audio`
 directory owned by that account, group 10001, mode 2710. Keep it outside the worker
-group. Verify group inheritance and actual access. The existing read-only mount carries
+group. Verify group inheritance and actual access. The optional mount carries
 the socket to the worker. Only disposable sockets belong in this directory.
 
 Validate the complete effective configuration with `sshd -t` and `sshd -T -C` for both
@@ -93,8 +93,13 @@ ssh -NT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
    Missing credentials and TCP forwarding must fail. Use synthetic Russian and English
    clips, an explicit Russian hint and a clip over 60 s. Check segments and recognizable
    words. Disconnect and reconnect the isolated test link to prove deferral and recovery.
-2. In the agreed slot change only `profiles.audio.base_url` to
-   `unix:///run/secrets/inference/ryzen/audio.sock` and `profiles.audio.api_key_file` to
+2. In the agreed slot save the current enrollment and add
+   `deploy/compose.ryzen-audio.yaml` after the existing enrichment overlay using the
+   [enrollment procedure](production.md). This mount holds only runtime state. The
+   worker group has traversal but no directory write access. The host hashes the
+   separate read-only credentials directory, which must never contain a socket.
+   Check that a render adds just this one bind to the existing worker. Change only `profiles.audio.base_url` to
+   `unix:///run/deedkit-audio/audio.sock` and `profiles.audio.api_key_file` to
    `/run/secrets/inference/ryzen.key`. Validate unchanged non-audio profiles. Inspect old
    failed and unsupported jobs that a new profile hash may requalify. Daily caps span
    profiles. Coordinate the single worker drain and promotion. A file bind retains its old
@@ -107,7 +112,7 @@ ssh -NT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
    180 s per ANYM-838, separately from downloads. Report sample size, refusals,
    exhausted retries, restarts and memory pressure. Never retain payloads.
 4. On disclosure, invalid output or sustained failures, stop new audio traffic,
-   drain and restore the exact saved profile via the same worker procedure. Verify mini
+   drain and restore the exact saved profile via the same worker procedure. Restore the original enrollment and verify mini
    audio and other routes. Stop the link and service, revoke dedicated keys, restore
    SSH and ACLs after checking for intervening changes, validate and reload. Verify
    original access and serving state. Remove only newly provisioned identities, sockets
