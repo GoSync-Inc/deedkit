@@ -399,8 +399,6 @@ class CodexSession:
             saved = self.dir / 'thread.json'
             self.connect_trace['phase'] = 'thread/resume' if expected_thread is not None else 'thread/start'
             if expected_thread is not None:
-                # Codex retains the history. Echoing every prior turn can overflow a single
-                # stdout frame before we can verify the thread and its effective settings.
                 response = await self.rpc('thread/resume', {**params, 'threadId': expected_thread, 'excludeTurns': True})
             else:
                 response = await self.rpc('thread/start', {**params, 'ephemeral': False,

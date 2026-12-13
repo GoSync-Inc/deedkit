@@ -49,7 +49,8 @@ def test_resume_large_history_uses_the_bound_thread_without_returning_old_turns(
         first = service.finished(service.start(lease)['request_id'])
         assert first['state'] == 'succeeded'
 
-    # A full thread/resume response is a single JSON line, including previous tool outputs.
+    # Codex retains the history. Echoing old tool outputs in a single thread/resume line
+    # can overflow the 4 MiB reader before the client can verify the thread and settings.
     binary = tmp_path / 'codex'
     script = binary.read_text()
     hook = 'thread=dict(id=thread_id)'
