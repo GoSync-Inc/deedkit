@@ -385,9 +385,16 @@ visibility is the owner's.
 ## Attestation verifier
 
 Preparation verifies each image's provenance on the host without any GitHub
-token, with `tools/attest-verify`, a small Go program on sigstore-go. The owner
-installs it once (and again whenever its recorded hash changes on `main`); the
-host never builds it, and agents do not install it.
+token, with `tools/attest-verify`, a small Go program on sigstore-go. The
+DevOps agent can install the verifier and matching deploy tool on the first
+release and whenever the recorded hash changes on `main`. The owner handles
+any interactive authentication prompt. The production host never builds the
+verifier.
+
+Before switching, save the installed pair for rollback. Follow
+[Deploy tool updates](#deploy-tool-updates) for the staged and installed
+self-tests. After switching, verify the installed hash and tool revision.
+If the outcome is unclear, inspect both files before taking further action.
 
 1. On a development machine, at the `main` commit to deploy, build it with the
    pinned toolchain exactly as `tools/attest-verify/README.md` states
@@ -3475,8 +3482,9 @@ Undo: `sudo python3 /usr/local/lib/deedkit/production.py tool-rollback`
 (under every lock `deploy` takes) points `current` at the `from` of the active
 update, records `rolled-back` and pauses autodeploy ("tool rolled back"); by
 hand it is `ln -sfn releases/<from> current.new && mv -T current.new current`
-in `/usr/local/lib/deedkit`. Still installed by hand: the verifier
-(`tools/attest-verify`), the release router and the systemd units. A defect
+in `/usr/local/lib/deedkit`. The DevOps agent handles a changed
+[attestation verifier](#attestation-verifier) separately from the automatic
+tool update. The release router and systemd units still require manual installation. A defect
 both the CI tests and the self-test miss acts as it would installed by hand;
 the fail-closed pauses apply and `tool-rollback` is the undo. Nothing new
 leaves the host: the files come over the existing git fetch, and the receipts
