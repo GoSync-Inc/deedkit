@@ -5451,6 +5451,44 @@ def test_a_release_with_a_profiles_module_installs_it_beside_the_runner_before_a
 
 
 # spec: ANYM-488
+def test_runner_startup_error_does_not_report_an_unfinished_backup(tmp_path, monkeypatch):
+    host, runner, configs, _ = runner_host(tmp_path, monkeypatch)
+    broken = b"raise SystemExit(1)\n"
+    key = f"{NEWEST}:{p.BACKUP_RUNNER_SOURCE}"
+    host.contents[key], host.blobs[key] = broken, p.git_blob(broken)
+    before = runner.read_bytes()
+    result = host.deploy(auto=True)
+    assert result["status"] == "halted" and runner.read_bytes() == before
+    assert str(configs[0]) in result["reason"] and "exit 1" in result["reason"]
+    assert "unfinished journal" not in result["reason"]
+
+
+# spec: ANYM-488
+@pytest.mark.parametrize("unfinished", [False, True])
+def test_runner_only_update_stages_matching_profiles_without_replacing_them(tmp_path, monkeypatch, unfinished):
+    host, runner, configs, _ = runner_host(tmp_path, monkeypatch)
+    new, module, renamed = with_profiles(host, monkeypatch, runner, MODULE)
+    # A previous interrupted install may have replaced just the module. Its undo must survive.
+    undo = module.with_name(f"backup_profiles.py.before-{NEWEST}")
+    undo.write_bytes(b"# previous profiles\n")
+    if unfinished:
+        configs[1].write_text(json.dumps({"image": OLD_IMAGE, "unfinished": True}))
+    before = {path: path.read_bytes() for path in (runner, module, *configs)}
+    result = host.deploy(auto=True)
+    assert len([event for event in host.events if event[0] == "check"]) == 2
+    if unfinished:
+        assert result["status"] == "halted" and not renamed
+        assert before == {path: path.read_bytes() for path in before}
+    else:
+        assert result["status"] == "deployed" and runner.read_bytes() == new
+        assert renamed == ["runner.json", "runner.json", "backup_runner.py"]
+        files = p.read(host.state / NEWEST / "backup-runner.json")["files"]
+        assert [item["path"] for item in files] == [str(runner), *map(str, configs)]
+    assert module.read_bytes() == MODULE and undo.read_bytes() == b"# previous profiles\n"
+    assert not list(module.parent.glob("*.tmp"))
+
+
+# spec: ANYM-488
 def test_a_profiles_module_the_new_runner_refuses_with_changes_nothing(tmp_path, monkeypatch):
     host, runner, configs, _ = runner_host(tmp_path, monkeypatch)
     _, module, renamed = with_profiles(host, monkeypatch, runner, b"# synthetic older profiles module\n")
