@@ -2270,6 +2270,10 @@ def apply(settings, sha, *, backup_waited=0, pre_claim=None):
     wait_for_calls(settings, deadline)
     for project, item in zip(settings["projects"], receipt["projects"], strict=True):
         check_inputs(project, item, documents[project["name"]])
+        if (state / "current.json").exists():
+            for holder in holder_fresh(item, project.get("sessions") or {}):
+                if project["services"][holder] == "whatsapp-holder":
+                    prior_child(project, item, release, holder, receipt, documents)
     # ANYM-896: which changed session services go now and which stay until the window, decided after the call waits
     # and admitted again right before each project's stop (holder_admit).
     decisions = holder_decide(settings, state, receipt)
@@ -2292,7 +2296,7 @@ def apply(settings, sha, *, backup_waited=0, pre_claim=None):
             check_inputs(project, item, documents[project["name"]])
         touched.append((project, item))
         if services:
-            holder_apply(project, item, release, services, command, receipt,
+            holder_apply(settings, documents, project, item, release, services, command, receipt,
                          lambda exc: unhealthy(release, sha, receipt, evidence, touched, exc))
         unproven = []
         for service, target in project["services"].items():
@@ -3181,7 +3185,7 @@ def holder_collectors(project, services):
             if holder in services and mark["collector"] in services]
 
 
-def holder_apply(project, item, release, services, command, receipt, failed):
+def holder_apply(settings, documents, project, item, release, services, command, receipt, failed):
     """apply's stop and `up` of one project's replacements. Without a session service among them: one stop and one
     `up`, as before ANYM-896. With one: a paired collector stops first and starts only after its holder passed its
     post-up check, and each recreated holder sees its collector attach (criterion 7). A failure once a collector
@@ -3193,7 +3197,7 @@ def holder_apply(project, item, release, services, command, receipt, failed):
     up = command + ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--wait", "--wait-timeout", "180"]
     def fail(exc):
         if later:
-            holder_restore(project, item, release, pairs, later, exc)
+            holder_restore(settings, documents, project, item, release, pairs, later, exc, receipt)
         failed(exc)
     def failing(exc):  # without a paired collector stopped, exactly what apply did before ANYM-896
         if not isinstance(exc, Refused) and not later:
@@ -3253,12 +3257,72 @@ def holder_child(project, item, collector):
     return None
 
 
-def holder_restore(project, item, release, pairs, later, failure):
+def prior_child(project, item, release, holder, receipt, documents):
+    """Return the exact applied child Compose command or refuse. The cutover's own before-file already has
+    the new mounts. Only the preceding applied release can supply the original session and child configuration."""
+    name = project["name"]
+    collector = project["sessions"][holder]["collector"]
+    state = release.parent
+    current = read(state / "current.json")
+    recorded = recorded_inputs(state, name, current).get(collector)
+    identity = item["running"][collector]
+    if (receipt.get("current_digest") != digest(current) or not recorded or not recorded.get("digest")
+            or any(recorded.get(key) != value for key, value in identity.items())):
+        raise Refused("previous child identity is not bound to this cutover")
+    previous = state / current["sha"]
+    prepared = read(previous / "prepared.json")
+    old = next(entry for entry in prepared["projects"] if entry["name"] == name)
+    path = previous / (name + ".json")
+    if prepared["sha"] != current["sha"] or old["file"] != str(path) or digest(read(path)) != old["digest"]:
+        raise Refused("previous child Compose snapshot changed")
+    check_env_files({"services": [collector]}, old, prepared)
+    command = ["docker", "compose", "--profile", "*", "--project-name", name, "-f", str(path)]
+    document = json.loads(run(command + ["config", "--format", "json"]))
+    child = document["services"][collector]
+    validate_runtime(child)
+    mounts = {target: source for source, target in binds(child)}
+    owner = {target: source for source, target in binds(documents[name]["services"][holder])}
+    if (not mounts.get("/sessions", "").endswith("-session") or HOLDER_SOCKETS in mounts
+            or not mounts.get(SESSION_LOCKS) or any(mounts[k] != owner.get(k) for k in ("/sessions", SESSION_LOCKS))
+            or child["image"] != identity["image"] or child["labels"].get(INPUT_LABEL) != recorded["digest"]
+            or digest(service_definition(child)) != recorded["parts"]["compose"]):
+        raise Refused("previous child does not match its image, inputs or session")
+    check_inputs(project, {"inputs": {collector: recorded}}, document)
+    if json.loads(run(["docker", "image", "inspect", identity["image"]]))[0]["Id"] != identity["image"]:
+        raise Refused("previous child image missing")
+    return command, child
+
+
+def restore_replaced_child(settings, documents, project, item, release, holder, receipt, before, up):
+    """One fresh pair only. Do not use this path to compensate for drift on a retained child."""
+    collector = project["sessions"][holder]["collector"]
+    inspections = {}
+    document, actual = snapshot(project, stopped=True, exited={holder}, inspections=inspections)
+    if (digest(document) != item["before_digest"]
+            or actual[collector]["container"] == item["running"][collector]["container"]
+            or any(actual[s]["image"] != receipt["images"][project["services"][s]]
+                   or inspections[s]["Config"]["Labels"].get(REVISION_LABEL) != receipt["sha"]
+                   for s in (holder, collector))):
+        raise Refused("the attempted pair cannot be identified")
+    prior_child(project, item, release, holder, receipt, documents)
+    wait_for_calls(settings, time.monotonic() + CALL_WAIT)
+    run(before + ["stop", collector, holder])
+    for service in (collector, holder):
+        stopped = json.loads(run(["docker", "inspect", actual[service]["container"]]))[0]
+        if stopped["State"]["Status"] != "exited":
+            raise Refused("the attempted pair has not stopped")
+    command, child = prior_child(project, item, release, holder, receipt, documents)
+    check_session_openers(settings, documents, [(project, collector, child)])
+    run(command + up + [collector])
+    holder_steady(command, project, item["running"], {collector: item["running"][collector]["image"]})
+
+
+def holder_restore(settings, documents, project, item, release, pairs, later, failure, receipt):
     """In apply, criterion 7: the pairs of a failed project back on their previous images (the release's before-file),
     holders first, then kept, so the release's rollback leaves them as they are. A failed restore leaves the attempt
     unresolved. A first cutover's pair (holder_fresh) has no previous holder: the holder stays stopped and its collector
-    starts again on its own child-mode container, checked first (holder_child). When that container cannot be used,
-    nothing more is stopped or started and the attempt ends `first_cutover_unrestored`, unresolved, for the hand undo."""
+    starts again on its own checked child-mode container. If Compose replaced that container, a single fresh WhatsApp
+    pair may return to the bound child snapshot. Without a verified return path, leave the attempt unresolved."""
     before = ["docker", "compose", "--profile", "*", "--project-name", project["name"], "-f",
               str(release / (project["name"] + ".before.json"))]
     up = ["up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "180"]
@@ -3270,18 +3334,24 @@ def holder_restore(project, item, release, pairs, later, failure):
         lost = [(collector, holder_child(project, item, collector)) for collector in children]
     except Exception as exc:
         lost = [(", ".join(children), f"it could not be read ({type(exc).__name__})")]
-    if lost := [f"{project['name']}/{collector}: {why}" for collector, why in lost if why]:
+    lost = [f"{project['name']}/{collector}: {why}" for collector, why in lost if why]
+    rebuild = (bool(lost) and len(pairs) == len(fresh) == 1 and (release.parent / "current.json").exists()
+               and project["services"][fresh[0]] == "whatsapp-holder")
+    if lost and not rebuild:
         raise Refused(f"{code}{failure}; the first cutover cannot go back to child mode ({'; '.join(lost)}); nothing more "
                       f"was stopped or started: {undo}")
     try:
-        run(before + ["stop", *later, *pairs])
+        if rebuild:
+            restore_replaced_child(settings, documents, project, item, release, fresh[0], receipt, before, up)
+        else:
+            run(before + ["stop", *later, *pairs])
         for members in ([holder for holder in pairs if holder not in fresh], [service for service in later
                                                                               if service not in children]):
             if members:
                 run(before + up + members)
                 holder_steady(before, project, item["running"], {service: item["running"][service]["image"]
                                                                  for service in members})
-        for collector in children:  # the holder stays stopped: no session runs without its collector
+        for collector in children if not rebuild else ():  # restart only the verified original container
             identity = item["running"][collector]
             if why := holder_child(project, item, collector):
                 raise Refused(f"{project['name']}/{collector}: {why}")

@@ -872,3 +872,83 @@ def test_rollback_of_a_pair_release_restores_both_holder_first(tmp_path, monkeyp
     assert {service: host.containers[service]["Image"] for service in (HOLDER, COLLECTOR)} == previous
     assert host.order.index(("stop", COLLECTOR)) < host.order.index(("stop", HOLDER))
     assert host.ups().index(HOLDER) < host.ups().index(COLLECTOR)
+
+
+def cutover_from_applied_child(tmp_path, monkeypatch):
+    """A real previous release with child-only mounts and a separate attach configuration."""
+    host = FirstCutoverHost(tmp_path, monkeypatch)
+    holder = host.units.pop(HOLDER)
+    mark = host.project.pop("sessions")
+    target = host.project["services"].pop(HOLDER)
+    child = host.units[COLLECTOR]
+    host.child_config = tmp_path / "private" / "child.json"
+    host.child_config.write_text("{}")
+    child["volumes"] = [*holder["volumes"][1:],
+                        {"type": "bind", "source": str(host.child_config), "target": "/run/secrets/whatsapp_config",
+                         "read_only": True}]
+    child["stop_grace_period"] = "25s"
+    host.write_compose()
+    released(host, SHAS[0], wita(10, 12))
+    host.units[HOLDER] = holder
+    host.project["sessions"] = mark
+    host.project["services"][HOLDER] = target
+    child["volumes"] = [holder["volumes"][0]]
+    host.write_compose()
+    host.order = []
+    host.main = SHAS[1]
+    p.create_holder(host.settings, HOLDER, SHAS[1])
+    p.prepare(host.settings, SHAS[1])
+    host.silent.add(HOLDER)
+    monkeypatch.setattr(p, "HOLDER_ATTACH_S", 0)
+    return host
+
+
+# spec: ANYM-937
+def test_failed_attach_recreates_child_from_bound_previous_release_before_rollback(tmp_path, monkeypatch):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+    previous = host.containers[COLLECTOR]
+    with pytest.raises(p.Refused, match="rollback --sha"):
+        p.apply(host.settings, SHAS[1])
+    assert host.order[-3:] == [("stop", COLLECTOR), ("stop", HOLDER), ("up", COLLECTOR)]
+    assert not host.containers[HOLDER]["State"]["Running"]
+    child = host.containers[COLLECTOR]
+    assert child["State"]["Running"] and child["Id"] != previous["Id"] and child["Image"] == previous["Image"]
+    command = next(call for call in reversed(host.calls) if "up" in call)
+    assert Path(command[command.index("-f")+1]) == host.state / SHAS[0] / "synthetic.json"
+    assert "--no-deps" in command and command[command.index("180")+1:] == [COLLECTOR]
+    host.order = []
+    p.rollback(host.settings, SHAS[1])
+    assert not [entry for entry in host.order if entry[1] in (HOLDER, COLLECTOR)]
+    assert host.containers[COLLECTOR]["Id"] == child["Id"]
+
+
+# spec: ANYM-937
+@pytest.mark.parametrize("drift", ["child_config", "snapshot", "foreign"])
+def test_failed_attach_never_rebuilds_from_unverified_child_or_with_foreign_opener(tmp_path, monkeypatch, drift):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+
+    def silent(*args):
+        if drift == "child_config":
+            host.child_config.write_text('{"changed":true}')
+        elif drift == "snapshot":
+            p.write(host.state / SHAS[0] / "synthetic.json", {"services": {}})
+        else:
+            host.others.append({"Id": "other", "Name": "/other", "State": {"Running": True},
+                                "Mounts": [{"Type": "bind", "Source": str(host.session)}]})
+        return []
+
+    monkeypatch.setattr(p, "holder_log", silent)
+    with pytest.raises(p.Refused, match="first_cutover_unrestored"):
+        p.apply(host.settings, SHAS[1])
+    assert host.ups().count(COLLECTOR) == 1
+    assert not (host.state / SHAS[1] / "result.json").exists()
+
+
+# spec: ANYM-937
+def test_first_cutover_checks_child_recovery_inputs_before_stopping_any_service(tmp_path, monkeypatch):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+    host.child_config.write_text('{"drift":true}')
+    with pytest.raises(p.Refused, match="inputs_changed_since_prepare"):
+        p.apply(host.settings, SHAS[1])
+    assert host.order == []
+    assert not (host.state / SHAS[1] / "attempted.json").exists()
