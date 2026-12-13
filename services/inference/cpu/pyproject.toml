@@ -1,0 +1,22 @@
+[project]
+name = "deedkit-inference-cpu"
+version = "0.1.0"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "deedkit-inference", "onnx-asr==0.12.0", "onnxruntime==1.31.1",
+    "faster-whisper==1.2.1", "ctranslate2==4.9.3", "av==19.1.0", "numpy==2.5.5", "tokenizers==0.23.3",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+no-build-package = [
+  "annotated-doc", "annotated-types", "anyio", "av", "click", "ctranslate2", "fastapi", "faster-whisper",
+  "filelock", "flatbuffers", "fsspec", "h11", "hf-xet", "httpcore2", "httpx2", "huggingface-hub", "idna", "numpy",
+  "onnx-asr", "onnxruntime", "opentelemetry-api", "packaging", "protobuf", "pydantic", "pydantic-core",
+  "python-multipart", "pyyaml", "starlette", "tokenizers", "tqdm", "truststore", "typing-extensions",
+  "typing-inspection", "uvicorn",
+]
+
+[tool.uv.sources]
+deedkit-inference = { path = "..", editable = true }

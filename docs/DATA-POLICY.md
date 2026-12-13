@@ -150,9 +150,17 @@ volume) (owner 11-03, see Data egress).
     autoloop's tool-less reader on the owner's workstation (owner decision D1, ANYM-264); for a principal in
     the autoloop config, a card in the card worker's own words, with no quote, name, phone number or message
     content, goes to Tiden and GitHub (owner 10-26, ANYM-568; SUBSCRIPTIONS.md:345-353).
+  - Optional DeedKit audio processing on the owner's Ryzen (ANYM-1010, owner 2026-12-14
+    «распознавание аудио можно сделать и кроссчейн на Ryzen», «Пока давай сделаем для Ditkit»).
+    Only audio already eligible under the rules below may take the [private SSH route](operations/ryzen-audio.md)
+    instead of the Mac route. This includes the same on-demand restrictions for groups and channels.
+    The local CPU service receives the audio and processing parameters, returns derived text and segments
+    to the same worker and has no outbound network. Request files live in temporary memory-backed storage
+    and are removed after each job or on recovery. Only quota counters, model files, configuration and
+    content-free operational logs persist. No new third party, unrelated project or cloud fallback.
   - Local model processing (ANYM-682 to ANYM-688; in force for the owner's messenger accounts from the
     production enablement, ANYM-686): originals of admitted attachments (audio, images, document text)
-    go from the enrichment worker to the owner's Mac mini over the tailnet (WireGuard and TLS, one
+    normally go from the enrichment worker to the owner's Mac mini over the tailnet (WireGuard and TLS, one
     pinned address, port 443; voice notes above about 32 kbps are re-encoded to Opus and large photos are scaled to 2048 px as jpeg first, smaller ones go as they are; the originals stay in the archive, ENRICHMENT.md) for processing by local models (`deedkit-inference`). The worker's
     network reaches only its database and that address (docs/operations/production.md, "Mini
     enrichment worker"). The mini keeps them only for the duration of the request: a per-request
@@ -163,7 +171,7 @@ volume) (owner 11-03, see Data egress).
     untrusted, model-generated enrichment (ENRICHMENT.md). No third party receives them (owner 11-01
     «на мини я бы и аудио и остальные файлы разбирал бы локальной моделью хорошей для всех сервисов
     наших»; photos: owner 11-01 «2 b»). Originals of group and channel chats that no agent
-    subscription names are downloaded and go to the Mac mini only after an agent's
+    subscription names are downloaded and sent for local processing only after an agent's
     `request_file_download` (ANYM-805; owner 11-06 «только излички разбирать, а группы только по
     запросу. И группы, и, и каналы только по запросу»; MEDIA_STORAGE.md).
     Structured documents (ANYM-851; owner 2026-11-09 «Да ... док ... ставим, давай. Давай ставим.»): with the

@@ -19,6 +19,7 @@ UV_LOCKS = ('uv.lock', 'services/messaging/uv.lock', 'services/gateway/uv.lock',
 RECORDINGS_LOCK = 'services/recordings/uv.lock'
 INFERENCE_LOCK = 'services/inference/uv.lock'
 DOCLING_LOCK = 'services/inference/docling/uv.lock'  # ANYM-850: Docling's own venv on the mini
+CPU_AUDIO_LOCK = 'services/inference/cpu/uv.lock'
 AGENT_RUNNER_LOCK = 'services/agent-runner/uv.lock'
 ANDROID_LOCK = 'services/android/uv.lock'
 REQUIREMENTS_LOCKS = ('services/messaging/requirements.lock', 'services/messaging/requirements-test.lock',
@@ -115,7 +116,7 @@ def test_lockfile_advisory_check_lists_every_committed_lockfile():
     found = {path for path in tracked.split('\0')
         if PurePosixPath(path).name == 'uv.lock' or re.fullmatch(r'requirements[^/]*\.lock', PurePosixPath(path).name)}
     assert found == set(UV_LOCKS + REQUIREMENTS_LOCKS) | {
-        RECORDINGS_LOCK, INFERENCE_LOCK, DOCLING_LOCK, AGENT_RUNNER_LOCK, ANDROID_LOCK}
+        RECORDINGS_LOCK, INFERENCE_LOCK, DOCLING_LOCK, CPU_AUDIO_LOCK, AGENT_RUNNER_LOCK, ANDROID_LOCK}
 
 
 # Regression: the separately deployed Android host service is part of the advisory inventory.
@@ -201,3 +202,10 @@ const readdir = archiverRequire('readdir-glob');
 '''
     subprocess.run(['node', '-e', script], cwd=tmp_path, env=env, capture_output=True,
         text=True, check=True, timeout=30)
+
+
+# spec: ANYM-1010
+def test_cpu_audio_lockfile_pins_no_version_below_a_known_advisory_fix():
+    pins = _pins((ROOT / CPU_AUDIO_LOCK).read_text(encoding='utf-8'), True)
+    assert pins
+    assert not _below_fix(pins)

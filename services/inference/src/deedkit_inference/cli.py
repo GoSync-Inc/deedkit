@@ -17,7 +17,7 @@ from .app import create_app
 from .config import Config, load_config
 from .errors import ConfigError, PolicyError
 from . import pausestate
-from .models import ModelError, load_models, verify_all
+from .models import ModelError, cpu_models, load_models, verify_all
 from .yielder import YIELD_FILE, load_yield_settings
 
 EXIT_REFUSED = 2
@@ -37,7 +37,7 @@ class DrainingServer(uvicorn.Server):
 async def serve(app, config):
     service = app.state.service
     server = DrainingServer(uvicorn.Config(
-        app, host=config.bind, port=config.port, log_config=None, access_log=False, server_header=False,
+        app, uds=config.cpu_audio_socket, host=config.bind, port=config.port, log_config=None, access_log=False, server_header=False,
         timeout_graceful_shutdown=5, lifespan="on",
     ))
     outcome = {"code": 0}
@@ -70,7 +70,7 @@ def command_pull(args):
     from .pull import pull  # not imported by the service: it is the one module that talks to the Hub
 
     try:
-        done = pull(load_models(), args.model_dir, only=args.only, min_free_gb=args.min_free_gb,
+        done = pull(cpu_models() if getattr(args, "cpu_audio", False) else load_models(), args.model_dir, only=args.only, min_free_gb=args.min_free_gb,
                     log=lambda line: print(line, file=sys.stderr))
     except ModelError as error:
         print(f"deedkit-inference pull: {error.code} {error.detail}".strip(), file=sys.stderr)
@@ -81,7 +81,7 @@ def command_pull(args):
 
 def command_verify(args):
     try:
-        results = verify_all(load_models(), args.model_dir)
+        results = verify_all(cpu_models() if getattr(args, "cpu_audio", False) else load_models(), args.model_dir)
     except ModelError as error:
         print(f"deedkit-inference verify: {error.code}", file=sys.stderr)
         return 1
@@ -152,7 +152,7 @@ def command_recover(args):
 
 def recover_at_start(config):
     """Never blocks or fails the start: a stopped group left by the previous instance is continued and killed, or logged."""
-    if not config.usage_file:
+    if not config.usage_file or config.cpu_audio_socket:
         return
     try:
         report = pausestate.recover(pausestate.ledger_path(Path(config.usage_file).parent))
@@ -168,10 +168,12 @@ def main(argv=None):
     run = sub.add_parser("serve", help="validate the configuration and serve on loopback")
     run.add_argument("--config", default=os.environ.get("DEEDKIT_INFERENCE_CONFIG"))
     fetch = sub.add_parser("pull", help="download and verify the pinned models (the only command that does)")
+    fetch.add_argument("--cpu-audio", action="store_true", help="Linux speech models only")
     fetch.add_argument("--model-dir", default=DEFAULT_MODEL_DIR)
     fetch.add_argument("--only", action="append", help="an alias or alias/phase; repeat")
     fetch.add_argument("--min-free-gb", type=float, default=15.0)
     check = sub.add_parser("verify", help="re-hash every pinned file, no network")
+    check.add_argument("--cpu-audio", action="store_true", help="Linux speech models only")
     check.add_argument("--model-dir", default=DEFAULT_MODEL_DIR)
     probe = sub.add_parser("canary", help="run the regression canary against a running service")
     probe.add_argument("--url", default="http://127.0.0.1:8090")

@@ -67,7 +67,11 @@ audio principal with a daily cap and an expiry. The
 process runs in a sandbox that denies the service tree any outbound network, and each job's files live in
 a per-request directory removed afterwards. A leaked key allows jobs within its scopes and daily cap; the
 service stores nothing that can be read back. On the production side the worker reaches only its database
-and the mini (docs/operations/production.md, "Mini enrichment worker"). Model output is untrusted data,
+and the mini over IP (docs/operations/production.md, "Mini enrichment worker"). An optional
+[audio-only Unix socket](docs/operations/ryzen-audio.md) carries requests to the owner's
+Ryzen over a host-key-checked SSH connection initiated by Ryzen. The service has no external network,
+a separate expiring audio key hash, a read-only verified model store and temporary memory-backed job files.
+Only the worker mounts the cleartext bearer key. No network rule or account scope expands. Model output is untrusted data,
 like any extracted text. Runbook and rotation:
 [docs/operations/inference-mini-setup.md](docs/operations/inference-mini-setup.md).
 

@@ -22,9 +22,9 @@ from .config import resolve_release, work_path
 from .engines import EngineEnv, JobInput, Rejected, build_engine
 from .errors import ConfigError, ServiceError
 from . import pausestate
-from .models import ModelError, load_models, phase_key
+from .models import ModelError, cpu_models, load_models, phase_key
 from .policy import PolicyStore, bearer
-from .probe import StaticProbe, SystemProbe
+from .probe import LinuxAudioProbe, StaticProbe, SystemProbe
 from .quota import Quota
 from .scheduler import Job, Scheduler
 from .schemas import (DOCUMENT_MAX_BYTES, ChatRequest, DocumentForm, TranscriptionForm, audio_response, chat_response,
@@ -100,7 +100,7 @@ class Service:
             if config.test_probe is not None:
                 probe = StaticProbe(config.busy_file, config.test_probe.available_gb, config.test_probe.load_1m)
             else:
-                probe = SystemProbe(config.busy_file)
+                probe = (LinuxAudioProbe if config.cpu_audio_socket else SystemProbe)(config.busy_file)
         self.probe = probe
         self.policy = PolicyStore(config.policy_file)
         self.policy.load_initial()
@@ -111,7 +111,7 @@ class Service:
         self.models = None
         if any(spec.engine != "fake" for spec in config.aliases.values()):
             try:
-                self.models = load_models(config.models_file)
+                self.models = cpu_models() if config.cpu_audio_socket else load_models(config.models_file)
             except (ModelError, OSError) as error:
                 raise ConfigError(error.code if isinstance(error, ModelError) else "models_unreadable") from None
         for alias, spec in config.aliases.items():
@@ -128,7 +128,7 @@ class Service:
         self.scheduler = Scheduler(config, self.admission, probe)
         # Yielding needs the ledger (a stop is never made without one), which lives in the state directory.
         self.yielder = None
-        if config.usage_file:
+        if config.usage_file and not config.cpu_audio_socket:
             ledger = pausestate.Ledger(pausestate.ledger_path(Path(config.usage_file).parent), uuid.uuid4().hex)
             self.yielder = Yielder(self.scheduler, yield_settings or YieldSettings(), probe, ledger, sampler=sampler,
                                    wall=wall)

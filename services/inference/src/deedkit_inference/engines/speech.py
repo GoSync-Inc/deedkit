@@ -3,7 +3,7 @@
 Phase 1 identifies the language on the first 30 s with a small multilingual Whisper (skipped when the request names
 `language`, so a voice note never loads the large model just to decide). Phase 2 is one of two routes: Russian goes to
 GigaAM v3 e2e-RNNT (onnx-asr, CPU slot, its own Silero VAD for audio over 60 s), every other language to Whisper
-large-v3-turbo (mlx-whisper, GPU slot). Each phase is admitted on its own slot and memory (ANYM-682)."""
+large-v3-turbo (MLX on Mac, CTranslate2 on Linux). Each phase is admitted on its own slot and memory (ANYM-682)."""
 
 import json
 from collections import OrderedDict
@@ -42,6 +42,15 @@ class SpeechEngine(PinnedEngine):
     def __init__(self, kind, options, env):
         super().__init__(kind, options, env)
         self.durations = OrderedDict()
+        if self.options.get("cpu"):
+            runtime = ("deedkit_inference.engines.runtimes.cpu_whisper",
+                       ["faster-whisper", "ctranslate2", "tokenizers", "av", "numpy"])
+            self.RUNTIMES = {**self.RUNTIMES, "langid": runtime, "whisper": runtime}
+
+    def extra_env(self):
+        if self.options.get("cpu"):
+            return {"OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"}
+        return super().extra_env()
 
     def unavailable(self) -> str | None:
         return super().unavailable() or (None if self.tool("ffmpeg") and self.tool("ffprobe") else "tool_missing")
@@ -87,6 +96,8 @@ class SpeechEngine(PinnedEngine):
 
     def runtime_options(self, phase_name):
         options = super().runtime_options(phase_name)
+        if self.options.get("cpu"):
+            options["threads"] = 4
         options.update(ffmpeg=self.tool("ffmpeg"), mode="langid" if phase_name == "langid" else "transcribe")
         return options
 

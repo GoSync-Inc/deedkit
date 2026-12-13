@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "cpu_audio_socket": "/link/audio.sock",
+  "policy_file": "/config/policy.json",
+  "usage_file": "/state/usage.json",
+  "busy_file": "/proc/pressure/memory",
+  "model_dir": "/models",
+  "work_dir": "/work",
+  "resident_cap_gb": 4.5,
+  "resident_hard_cap_gb": 5.5,
+  "admit_min_available_gb": 12,
+  "max_load_1m": 26,
+  "queue_size": 4,
+  "max_wait_seconds": 60,
+  "drain_seconds": 120
+}
