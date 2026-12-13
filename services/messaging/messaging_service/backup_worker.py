@@ -1,4 +1,4 @@
-"""One isolated operator container: cold capture, resume signal, encrypt, receipt.
+"""One isolated operator container: capture, completion signal, encrypt, receipt.
 
 Only the public age recipient is mounted. No SSH key, Docker socket or decryption
 identity enters this container. Host orchestration owns stop/start and delivery.
@@ -296,7 +296,9 @@ def run(config):
             return release_delivered_fence(store,work,config['id'])
         finally:store.close()
     required={'id','dsn_file','files_directory','recovery_config_file','recipient_file','work_directory'}
-    if set(config)-{'mode','dump_timeout_seconds'}!=required or config.get('mode','staged_v1') not in ('staged_v1','stream_v2'):
+    if set(config)-{'mode','dump_timeout_seconds','online_sqlite'}!=required or config.get('mode','staged_v1') not in ('staged_v1','stream_v2'):
+        raise ValueError('invalid_backup_worker_config')
+    if 'online_sqlite' in config and (config['online_sqlite'] is not True or config.get('mode')!='stream_v2'):
         raise ValueError('invalid_backup_worker_config')
     # An older runner writes no dump timeout: pg_dump keeps its former 600 s.
     timeout=config.get('dump_timeout_seconds',600)
@@ -325,6 +327,7 @@ def run(config):
                 try:
                     snapshot=create_snapshot(store,work/'snapshot',command,recovery,captured_callback=captured,
                                              reference_blobs=streaming,backup_fence=config['id'],
+                                             **({'online_sqlite':True} if config.get('online_sqlite') else {}),
                                              **({'dump_timeout':timeout} if 'dump_timeout_seconds' in config else {}))
                 finally:
                     if previous is None:os.environ.pop('PGPASSFILE',None)

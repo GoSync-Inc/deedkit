@@ -182,12 +182,21 @@ def validate_reference_fence(store,manifest,token):
         if row is None or row['ended_at'] is not None:raise ValueError('backup_capture_unfenced')
 
 
+def export_snapshot(c):
+    c.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+    c.execute('SET LOCAL statement_timeout=0')
+    return c.execute('SELECT pg_export_snapshot() AS id,clock_timestamp() AS captured_at').fetchone()
+
+
 def create_snapshot(store,destination,dump_command,recovery_config=None,*,captured_callback=None,
-                    reference_blobs=False,backup_fence=None,dump_timeout=600):
+                    reference_blobs=False,backup_fence=None,dump_timeout=600,online_sqlite=False):
     """Release cold-state locks after the DB dump; immutable blob copying may continue."""
     from contextlib import nullcontext
     from .recovery_state import recovery_guard
-    guard=recovery_guard(store,recovery_config,destination) if recovery_config is not None else nullcontext(None)
+    if type(online_sqlite) is not bool or (online_sqlite and recovery_config is None):
+        raise ValueError('invalid_online_capture')
+    guard=(recovery_guard(store,recovery_config,destination)
+           if recovery_config is not None and not online_sqlite else nullcontext(None))
     destination=Path(destination)
     if type(reference_blobs) is not bool:raise ValueError('invalid_blob_reference_mode')
     if destination.exists(): raise ValueError('backup_destination_exists')
@@ -211,11 +220,13 @@ def create_snapshot(store,destination,dump_command,recovery_config=None,*,captur
                 from .recovery_state import snapshot_sources
                 recovery=snapshot_sources(recovery_sources,temporary/'recovery')
             with store.pool.connection() as c:
-                c.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
-                c.execute('SET LOCAL statement_timeout=0')
-                exported=c.execute('SELECT pg_export_snapshot() AS id,clock_timestamp() AS captured_at').fetchone()
+                if online_sqlite:
+                    from .online_recovery import online_capture
+                    recovery,exported=online_capture(c,recovery_config,temporary,export_snapshot)
+                else:
+                    exported=export_snapshot(c)
                 snapshot=exported['id'];captured_at=exported['captured_at'].isoformat()
-                if recovery is not None:
+                if recovery is not None and not online_sqlite:
                     from .recovery_state import verify_account_coverage
                     verify_account_coverage(c,{s['account'] for s in recovery['sources'] if s['kind']=='session'})
                 tables=database_manifest(c)

@@ -17,11 +17,11 @@ follow-up and holds no deploy.
 
 `snapshot` without `--recovery-config` keeps the previous format 1: a consistent PG dump,
 a manifest of all tables of this version and all referenced immutable originals.
-With a private recovery config it creates format 2: additionally settings, cold
+With a private recovery config it creates format 2: additionally settings,
 provider sessions and the durable spool. Absolute source paths are not written to the manifest;
 inside the encrypted tar, state files are named by SHA256.
 
-Before a full snapshot the operator cleanly stops **only the running collectors**
+Before a cold snapshot the operator cleanly stops **only the running collectors**
 of their own deployment. After the snapshot only those are resumed. The API and database stay available.
 A running provider's SQLite/LevelDB must not be copied as an ordinary directory.
 The code takes the same session flocks, checks that no DB lease is active and that
@@ -33,6 +33,39 @@ collectors resume. `captured_at` shows the time of the DB snapshot, not of the e
 The completeness of the account list is checked again inside the exported PG snapshot.
 The lock also applies to pairing. An external client that ignores these locks
 breaks the single-owner condition and must be stopped separately.
+
+### Online Messaging capture (ANYM-1009)
+
+For Telethon and native WhatsApp with SQLite in DELETE journal mode, a Messaging
+runner using `stream_v2` can set `"online_sqlite": true` at the top level of
+`runner.json`. Omitting this option keeps the cold path above. The worker reads
+the existing session files through the [SQLite backup API](https://sqlite.org/backup.html)
+on read-only mounts. It never authenticates a provider. The job leaves the original
+collectors running, including on retry after an interrupted capture.
+
+For Telegram, `session_path` names the .session file. For each native WhatsApp it
+names the directory containing auth.sqlite and capture.sqlite. Unsupported formats,
+extra databases, unsafe paths and incomplete account coverage fail the capture.
+The worker records SQLite versions and file metadata, copies queues and settings,
+exports the [PostgreSQL snapshot](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION)
+and checks the source tree again. It pins matching SQLite read transactions for
+the local copy only. These can briefly delay commits. Copy progress checks a
+750 ms deadline. The worker releases readers before checking integrity, hashing
+the copies and dumping PostgreSQL. A change across the snapshot discards the
+cut before the dump. Up to eight attempts share a 120-second admission budget.
+Exhaustion fails the job with no automatic stop of a collector. Format 2's
+`quiesced` describes the stable recovery set at the cut. The original processes
+may still have live leases in the dump. The receiver verifies the original
+manifest before expiring leases and quarantining the restore as usual.
+
+Activation and rollback require an idle backup runner without a journal. Follow
+[Backup runner](docs/operations/production.md#backup-runner) to install the matching
+attested image and runner first. Keep the previous configuration, set the option
+under the runner lock, check the configuration with `--check`, then verify the
+next scheduled receipt, unchanged collector start times and connection identities,
+and the receiver's isolated restore. To revert, remove the option under the same
+conditions before rolling back the runner or image. The next cold job will stop
+its collectors for capture. Never change modes on an unfinished job.
 
 In the configuration below, paths refer to the filesystem of the **backup process**. When
 running in a container the operator mounts the needed directories explicitly. `session_path` must
