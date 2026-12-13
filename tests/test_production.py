@@ -4965,6 +4965,7 @@ def test_every_halt_call_has_a_literal_code_of_the_table_and_the_table_no_unused
     # reads: scripts/release_enroll.py
     # reads: scripts/release_copies.py
     # reads: scripts/release_migrations.py
+    # reads: scripts/release_sessions.py
     calls, problems = halt_call_problems([(ROOT / path).read_text() for path in p.TOOL_FILES], p.HALTS)
     assert problems == [] and calls == HALT_CALLS
 
@@ -7744,6 +7745,7 @@ def test_a_snapshot_service_entry_that_is_not_a_mapping_removes_nothing(tmp_path
 # reads: scripts/release_enroll.py
 # reads: scripts/release_copies.py
 # reads: scripts/release_migrations.py
+# reads: scripts/release_sessions.py
 TOOL = {path: (ROOT / path).read_bytes() for path in p.TOOL_FILES}  # this checkout's tool files
 SYNTHETIC_VALUES = ("https://example.invalid/deedkit", "legacy-api:8080", "legacy-gateway:13240", "synthetic-router",
                     "synthetic-frontend", "synthetic-policy-secret")
@@ -7861,7 +7863,7 @@ class ToolHost(Deployer):
         spec = importlib.util.spec_from_file_location(f"installed_tool_{script.parent.name}", script)
         module = importlib.util.module_from_spec(spec)
         # Its tool_module() registers the release's tool modules; this checkout's entries return at teardown.
-        for name in ("release_enroll", "release_copies", "release_migrations"):
+        for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions"):
             self.monkeypatch.setitem(sys.modules, name, sys.modules[name])
         spec.loader.exec_module(module)
         for name, value in vars(p).items():
@@ -7924,7 +7926,8 @@ def three_file_tool(verifier, manifest=None, extra=b'"""A synthetic third tool m
     manifest = manifest or (b'TOOL_FILES = {"scripts/production.py": "production.py", "scripts/seamless_release.py": '
                             b'"seamless_release.py", "scripts/release_enroll.py": "release_enroll.py", '
                             b'"scripts/release_copies.py": "release_copies.py", '
-                            b'"scripts/release_migrations.py": "release_migrations.py", "scripts/tool_extra.py": "tool_extra.py"}')
+                            b'"scripts/release_migrations.py": "release_migrations.py", '
+                            b'"scripts/release_sessions.py": "release_sessions.py", "scripts/tool_extra.py": "tool_extra.py"}')
     source, count = re.subn(rb"(?ms)^TOOL_FILES = \{.*?\}$", manifest.replace(b"\\", b"\\\\"), files["scripts/production.py"])
     assert count == 1
     return {**files, "scripts/production.py": source, "scripts/tool_extra.py": extra}
@@ -7939,7 +7942,7 @@ def test_a_candidate_listing_a_third_tool_file_installs_it_deploys_with_it_and_r
     assert outcome["status"] == "tool-updated" and host.current_tool() == f"releases/{NEWEST}"
     release = host.tool / "releases" / NEWEST
     assert sorted(path.name for path in release.iterdir()) == ["production.py", "release_copies.py", "release_enroll.py",
-                                                               "release_migrations.py", "seamless_release.py",
+                                                               "release_migrations.py", "release_sessions.py", "seamless_release.py",
                                                                "tool.json", "tool_extra.py"]
     assert p.read(release / "tool.json")["blobs"] == {path: git_blob(content) for path, content in host.files.items()}
     # The release's own list decides its layout, whatever the running tool lists: still an exact set.
@@ -7995,7 +7998,7 @@ def test_a_candidate_that_drops_a_tool_file_the_running_tool_lists_installs_its_
     outcome = host.deploy()
     assert outcome["status"] == "tool-updated" and host.current_tool() == f"releases/{dropped}"
     assert sorted(path.name for path in (host.tool / "releases" / dropped).iterdir()) == [
-        "production.py", "release_copies.py", "release_enroll.py", "release_migrations.py", "seamless_release.py",
+        "production.py", "release_copies.py", "release_enroll.py", "release_migrations.py", "release_sessions.py", "seamless_release.py",
         "tool.json"]
     assert p.installed_tool()["sha"] == dropped and host.paused() is None
 
@@ -8022,7 +8025,7 @@ def test_a_production_py_loaded_by_its_path_runs_with_the_release_enroll_py_besi
     for path, content in TOOL.items():
         (tmp_path / Path(path).name).write_bytes(content)
     # this checkout's entries return at teardown
-    for name in ("release_enroll", "release_copies", "release_migrations"):
+    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions"):
         monkeypatch.setitem(sys.modules, name, sys.modules[name])
     def load():
         # Unregistered, as some readers load it (deedkit admin and calendar_rotate.py register it, others do not).
@@ -8045,7 +8048,7 @@ def test_a_production_py_loaded_by_its_path_runs_with_the_release_copies_py_besi
     for path, content in TOOL.items():
         (tmp_path / Path(path).name).write_bytes(content)
     # this checkout's entries return at teardown
-    for name in ("release_enroll", "release_copies", "release_migrations"):
+    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions"):
         monkeypatch.setitem(sys.modules, name, sys.modules[name])
     def load():
         # Unregistered, as some readers load it (deedkit admin and calendar_rotate.py register it, others do not).
@@ -8070,7 +8073,7 @@ def test_a_production_py_loaded_by_its_path_runs_with_the_release_migrations_py_
     for path, content in TOOL.items():
         (tmp_path / Path(path).name).write_bytes(content)
     # this checkout's entries return at teardown
-    for name in ("release_enroll", "release_copies", "release_migrations"):
+    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions"):
         monkeypatch.setitem(sys.modules, name, sys.modules[name])
     def load():
         # Unregistered, as some readers load it (deedkit admin and calendar_rotate.py register it, others do not).
@@ -9743,3 +9746,29 @@ def test_reused_native_parent_placeholder_still_requires_successful_native_produ
     plain, _, _ = queue_github(push_verify='success', push_native='skipped', queue_jobs=QUEUE_JOBS_WITH_NATIVE)
     with pytest.raises(p.Refused):
         p.verify(SHA, parent(plain))
+
+
+# spec: ANYM-443
+# reads: scripts/release_sessions.py
+def test_cutover_recovery_uses_the_installed_tool_bundle_only(tmp_path, monkeypatch):
+    for path, content in TOOL.items():
+        (tmp_path / Path(path).name).write_bytes(content)
+    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions"):
+        monkeypatch.setitem(sys.modules, name, sys.modules[name])
+
+    def load():
+        spec = importlib.util.spec_from_file_location("production_by_path", tmp_path / "production.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    module = load()
+    sessions = sys.modules["release_sessions"]
+    assert Path(sessions.__file__) == tmp_path / "release_sessions.py"
+    assert module.holder_restore is sessions.holder_restore
+    module.check_inputs = lambda *_: pytest.fail("unexpected input check")
+    with pytest.raises(pytest.fail.Exception, match="unexpected input check"):
+        module.check_cutover_inputs({"projects": [{"name": "test"}]}, {"projects": [{}]}, {"test": {}}, tmp_path, None)
+    (tmp_path / "release_sessions.py").unlink()
+    with pytest.raises(ImportError, match="release_sessions.py is missing"):
+        load()
