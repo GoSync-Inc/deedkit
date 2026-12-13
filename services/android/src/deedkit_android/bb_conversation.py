@@ -15,6 +15,7 @@ from pydantic import Field, ValidationError, model_validator
 from typing import Literal
 
 from .config import Refused, Strict
+from . import bb_images
 
 LIMIT = 131072
 
@@ -38,11 +39,21 @@ class TaskCall(Strict):
         {'if': {'properties': {'action': {'const': 'message'}}},
          'then': {'required': ['text'], 'properties': {'text': {'type': 'string'}}},
          'else': {'properties': {'text': {'type': 'null'}}}},
-        {'if': {'properties': {'action': {'const': 'result'}}},
+        {'if': {'properties': {'action': {'const': 'image'}}},
+         'then': {'required': ['image_id'], 'properties': {'image_id': {'type': 'string'}}},
+         'else': {'properties': {'image_id': {'type': 'null'}}}},
+        {'if': {'properties': {'action': {'const': 'message'}}},
+         'then': {'not': {'required': ['image_attachment_id', 'image_base64'],
+                          'properties': {'image_attachment_id': {'type': 'string'}, 'image_base64': {'type': 'string'}}}},
+         'else': {'properties': {'image_base64': {'type': 'null'}, 'image_attachment_id': {'type': 'null'}}}},
+        {'if': {'properties': {'action': {'enum': ['image', 'result']}}},
          'then': {'properties': {'request_id': {'type': 'null'}}}},
     ]}}
     device_id: str
-    action: Literal['message', 'status', 'result', 'receipt']
+    action: Literal['message', 'status', 'result', 'receipt', 'image']
+    image_attachment_id: str | None = Field(default=None, min_length=1, max_length=256)
+    image_base64: str | None = Field(default=None, min_length=4, max_length=349528)
+    image_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     text: str | None = Field(default=None, min_length=1, max_length=32768, pattern=r"\S")
 
@@ -51,17 +62,26 @@ class TaskCall(Strict):
     def action_fields(cls, value):
         if not isinstance(value, dict):
             return value
-        fields = {'message': {'request_id', 'text'}, 'receipt': {'request_id'}, 'status': set(), 'result': set()}
+        fields = {'message': {'request_id', 'text'}, 'receipt': {'request_id'}, 'status': set(), 'result': set(), 'image': {'image_id'}}
+        if value.get('image_attachment_id') is not None and value.get('image_base64') is not None:
+            raise ValueError('one_image_source_required')
         required = fields.get(value.get('action'))
         if required is not None:
             errors = [{'type': 'missing', 'loc': (key,), 'input': value}
                       for key in sorted(required) if value.get(key) is None]
             errors += [{'type': 'extra_forbidden', 'loc': (key,), 'input': value[key]}
-                       for key in ('request_id', 'text') if key not in required and value.get(key) is not None
+                       for key in ('request_id', 'text', 'image_id', 'image_base64', 'image_attachment_id') if key not in required and value.get(key) is not None
+                       and not (value.get('action') == 'message' and key in ('image_base64', 'image_attachment_id'))
                        and not (value.get('action') == 'status' and key == 'request_id')]
             if errors:
                 raise ValidationError.from_exception_data(cls.__name__, errors)
         return value
+
+
+class ResolvedTaskCall(TaskCall):
+    """The gateway resolves a permitted original to bytes before calling the private host."""
+    image_attachment_id: None = None
+    image_base64: str | None = Field(default=None, min_length=4, max_length=5592408)
 
 
 def private_json(path):
@@ -317,17 +337,19 @@ class Conversation:
             return result  # partial history could hide a duplicate
         return match_input(result, events, record['digest'], start, end)
 
-    def message(self, request_id, text):
+    def message(self, request_id, text, image_base64=None):
         path = self._path(request_id)
         if not isinstance(text, str) or not text.strip() or len(text) > 32768:
             raise Refused('invalid_message')
         digest = hashlib.sha256(text.encode()).hexdigest()
+        picture = bb_images.decode(image_base64) if image_base64 is not None else None
+        image_sha = hashlib.sha256(picture[0]).hexdigest() if picture else None
         if path.exists() or path.is_symlink():
             try:
                 old = private_json(path)
             except (OSError, ValueError):
                 raise Refused('receipt_unavailable_do_not_resend') from None
-            if old.get('digest') != digest:
+            if old.get('digest') != digest or old.get('image_sha256') != image_sha:
                 raise Refused('request_id_conflict')
             return self.receipt(request_id)
         thread = self._metadata()
@@ -337,6 +359,8 @@ class Conversation:
             directory.mkdir(mode=0o700, exist_ok=True)
             self.check_directory(directory)
         record = {'task_id': self.target.thread_id, 'request_id': request_id, 'digest': digest, 'delivery': 'unknown'}
+        if image_sha:
+            record['image_sha256'] = image_sha
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError:
@@ -350,7 +374,9 @@ class Conversation:
         after = self.progress.position(self.target)
         started = time.time_ns() // 1_000_000
         try:
-            value = self._run(['thread', 'tell', self.target.thread_id, '--mode', 'auto', '--message-file', '-', '--json'], text)
+            with bb_images.attachment(self.journal, picture) as flags:
+                value = self._run(['thread', 'tell', self.target.thread_id, '--mode', 'auto',
+                                   '--message-file', '-', '--json', *flags], text)
             if value.get('ok') is True and value.get('delivery') in {'sent', 'queued'}:
                 record['delivery'] = value['delivery']
                 if value['delivery'] == 'sent':
@@ -384,6 +410,8 @@ class Conversation:
         if action == 'status' and set(arguments) == {'action', 'request_id'}:
             status = self.status()
             return {**status, 'input_progress': self.input_progress(arguments['request_id'])}
+        if action == 'message' and set(arguments) == {'action', 'request_id', 'text', 'image_base64'}:
+            return self.message(arguments['request_id'], arguments['text'], arguments['image_base64'])
         fields = {'message': {'action', 'request_id', 'text'}, 'status': {'action'},
                   'result': {'action'}, 'receipt': {'action', 'request_id'}}
         if action not in fields or set(arguments) != fields[action]:
@@ -433,7 +461,7 @@ def capabilities(configuration, authorization, schemas):
             'device_status_observed': False,
             'tool_manifest': {'version': 1, 'names': list(schemas)},
             'input_schemas': {name: schema.model_json_schema() for name, schema in schemas.items()},
-            'bb_conversation': {'enabled': enabled, 'scope': 'conversation', 'tool': 'android_task',
+            'bb_conversation': {'enabled': enabled, 'images': enabled, 'scope': 'conversation', 'tool': 'android_task',
                                 'relay_messages': bool(enabled and target.relay_after_seq is not None)}}
 
 
@@ -445,6 +473,10 @@ async def handle(configuration, authorization, store, values):
         if current.id != principal.id or selected != target:
             raise Refused('conversation_binding_changed')
 
+    if values['action'] == 'image':
+        result = await asyncio.to_thread(bb_images.fetch, store.directory, target, values['image_id'])
+        authorize()
+        return result
     namespace = hashlib.sha256((principal.id + '\0' + target.device_id).encode()).hexdigest()
     conversation = Conversation(target, store.directory / 'bb-conversation' / namespace, authorize, progress=store.bb_progress)
     arguments = {key: value for key, value in values.items() if key != 'device_id' and value is not None}

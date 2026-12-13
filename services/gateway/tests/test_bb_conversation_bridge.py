@@ -174,7 +174,8 @@ def test_task_schema_and_control_boundary_are_the_packaged_contract():
     assert CATALOG['android_task']['module'] == 'android'
     assert CATALOG['android_task']['scopes'] == ['android:control']
     assert CATALOG['android_task']['annotations']['destructiveHint'] is True
-    assert set(CATALOG['android_task']['inputSchema']['properties']) == {'device_id', 'action', 'request_id', 'text'}
+    assert set(CATALOG['android_task']['inputSchema']['properties']) == {
+        'device_id', 'action', 'request_id', 'text', 'image_attachment_id', 'image_base64', 'image_id'}
 
 
 # spec: ANYM-993

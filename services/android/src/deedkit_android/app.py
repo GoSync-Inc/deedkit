@@ -280,14 +280,15 @@ def create_app(config_path, agent_url=None):
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > 65536:
+            if len(body) > (6 * 1024 * 1024 if operation == 'task' else 65536):
                 raise Refused("request_too_large", 413)
         try:
             raw = json.loads(body)
             if principal.task_only and operation == 'agent' and (
                     not isinstance(raw, dict) or raw.get('action') not in ('fetch', 'read_receipt')):
                 raise Refused('conversation_only', 403)
-            args = SCHEMAS[operation].model_validate(raw).model_dump()
+            model = bb_conversation.ResolvedTaskCall if operation == 'task' else SCHEMAS[operation]
+            args = model.model_validate(raw).model_dump()
         except ValidationError as invalid:
             raise Refused("invalid_arguments", 422, field_errors(invalid, SCHEMAS[operation])) from None
         except ValueError:

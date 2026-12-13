@@ -175,6 +175,30 @@ class Tickets:
             return False
         raise Denied("not_found", 404)
 
+    async def task_image(self, grant):
+        """Consume a newly issued grant internally, with the normal stream and access checks."""
+        link = grant.get("download_url")
+        if not isinstance(link, str):
+            raise Denied("image_original_unavailable", 409)
+        token = link.rsplit("/", 1)[-1]
+        try:
+            if not 0 < grant["bytes"] <= 4 * 1024 * 1024:
+                raise Denied("invalid_task_image_size", 422)
+            async with asyncio.timeout(15):
+                response = await self.download(token, None)
+                async with response.stack:
+                    data = bytearray()
+                    async for chunk in response.body_iterator:
+                        data.extend(chunk)
+                    response.check()
+                    if not await response.backend_check():
+                        raise Denied("image_original_unavailable", 503)
+                    return data
+        except (TimeoutError, RuntimeError, httpx.HTTPError):
+            raise Denied("image_original_unavailable", 503) from None
+        finally:
+            self.entries.pop(hashlib.sha256(token.encode()).hexdigest(), None)
+
     async def download(self, token, request):
         stack = AsyncExitStack()
         try:
@@ -187,7 +211,7 @@ class Tickets:
                 self.check(row, admission=True)
             except Denied:
                 raise Denied("not_found", 404) from None
-            if request.headers.get("range") is not None:
+            if request is not None and request.headers.get("range") is not None:
                 raise Denied("ranges_not_supported", 416)
             await stack.enter_async_context(self.clients.bulk_budgets["messaging"].slot())
             response = await stack.enter_async_context(
