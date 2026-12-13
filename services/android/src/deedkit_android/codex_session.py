@@ -399,7 +399,7 @@ class CodexSession:
             saved = self.dir / 'thread.json'
             self.connect_trace['phase'] = 'thread/resume' if expected_thread is not None else 'thread/start'
             if expected_thread is not None:
-                response = await self.rpc('thread/resume', {**params, 'threadId': expected_thread})
+                response = await self.rpc('thread/resume', {**params, 'threadId': expected_thread, 'excludeTurns': True})
             else:
                 response = await self.rpc('thread/start', {**params, 'ephemeral': False,
                     **({'dynamicTools': [ORDER_TOOL]} if order_control else {})})
