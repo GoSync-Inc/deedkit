@@ -47,7 +47,9 @@ def meaningful_sql(alias='m',metadata='md'):
 
 
 def numeric_order_sql(alias='m'):
-    return f"CASE WHEN EXISTS(SELECT 1 FROM accounts source_account WHERE source_account.id={alias}.account AND source_account.platform='telegram') AND {alias}.provider_id ~ '^[0-9]{{1,18}}$' THEN {alias}.provider_id::bigint ELSE 0::bigint END"
+    # An uncorrelated set lets PostgreSQL check the platform once per query instead of probing accounts per message.
+    return (f"CASE WHEN {alias}.account IN (SELECT id FROM accounts WHERE platform='telegram') "
+            f"AND {alias}.provider_id ~ '^[0-9]{{1,18}}$' THEN {alias}.provider_id::bigint ELSE 0::bigint END")
 
 
 def order_terms(alias='m'):
