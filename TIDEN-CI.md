@@ -199,6 +199,10 @@ The publisher reads the result back and accepts only that same-named branch or a
 `intent/` branch, never `main`. For such runs, Git branch names Tiden cannot use
 (uppercase, dots) still need a mapping. The `tiden-route.json` receipt records the
 chosen branch and why.
+After completing the run, the publisher checks branch association immediately
+and then every six seconds while synchronization is pending. It makes at most
+20 reads and reserves the last ten seconds of the three-minute step for the
+final checks and receipt. A pending result never counts as a verified branch.
 Do not label a feature run as `main` just to make the main gate green. Failed
 evidence association fails the publication step. Without a token the job clearly
 states that reporting is not configured. No workspace credentials belong in Git.
