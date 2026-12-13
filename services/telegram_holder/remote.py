@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 from .requests import request_lane
 from .wire import RequestRefused, pack, unpack
-from telethon import TelegramClient, errors, utils
+from telethon import TelegramClient, errors, types, utils
 from telethon.sessions import MemorySession
 
 
@@ -13,11 +13,38 @@ class RemoteSender:
     dc_id: int
 
 
-class RemoteTelegramClient(TelegramClient):
+class RemoteSession(MemorySession):
     def __init__(self, invoke):
-        super().__init__(MemorySession(), 1, 'holder-transport', receive_updates=False,
+        super().__init__()
+        self.invoke = invoke
+
+    async def get_input_entity(self, key):
+        try:
+            return super().get_input_entity(key)
+        except ValueError:
+            if not (type(key) is int or isinstance(key, (types.PeerUser, types.PeerChannel, types.PeerChat))):
+                raise
+        marked = utils.get_peer_id(key)
+        result = unpack(await self.invoke('entities', {'ids': [marked]}, None))
+        if not result:
+            raise ValueError('holder_entity_unknown')
+        entity = result[0]
+        peer = utils.get_input_peer(entity, allow_self=False)
+        if utils.get_peer_id(peer) != marked:
+            raise RequestRefused('telegram_holder_wrong_peer')
+        self.process_entities(result)
+        return peer
+
+
+class RemoteTelegramClient(TelegramClient):
+    def __init__(self, invoke, *, entities=True, me=None):
+        session = RemoteSession(invoke) if entities else MemorySession()
+        super().__init__(session, 1, 'holder-transport', receive_updates=False,
                          request_retries=0, auto_reconnect=False, flood_sleep_threshold=0)
         self.invoke = invoke
+        if me is not None:
+            self.session.process_entities([me])
+            self._mb_entity_cache.set_self_user(me.id, me.bot, me.access_hash)
 
     async def connect(self):
         raise RequestRefused('telegram_holder_provider_connection_refused')

@@ -10,7 +10,7 @@ import time
 from .local_socket import (WIRE, close, read_frame, request, require_peer, require_private_directory,
                            write_frame)
 from .remote import RemoteTelegramClient
-from .wire import RequestRefused
+from .wire import RequestRefused, unpack
 
 POLICY_TTL = 45
 POLICY_EPOCH_BITS = 20
@@ -74,7 +74,9 @@ async def attach(directory, account, owner, epoch, *, read_policy):
                                        'owner': owner, 'epoch': epoch, 'policy': await policy(epoch, read_policy)})
             ready = await response(reader)
         key = ready['attachment']
-        client = RemoteTelegramClient(lambda lane, frame, dc: request(directory/'read.sock', key, lane, frame, dc))
+        client = RemoteTelegramClient(
+            lambda lane, frame, dc: request(directory/'read.sock', key, lane, frame, dc),
+            entities='entities' in hello['methods'], me=unpack(ready['me']) if 'me' in ready else None)
 
         finishing = asyncio.Event()
 

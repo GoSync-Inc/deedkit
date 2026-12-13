@@ -10,9 +10,11 @@ from telethon import errors, functions
 
 
 READ_REQUESTS =frozenset({
+    functions.channels.GetChannelsRequest,
     functions.channels.GetFullChannelRequest,
     functions.channels.GetMessagesRequest,
     functions.contacts.ResolveUsernameRequest,
+    functions.messages.GetChatsRequest,
     functions.messages.GetDialogsRequest,
     functions.messages.GetFullChatRequest,
     functions.messages.GetHistoryRequest,
@@ -34,7 +36,7 @@ def request_lane(request):
     return None
 
 
-async def invoke(main, exported, lane, frame, *, dc_id=None, timeout=20, waits=None):
+async def invoke(main, exported, lane, frame, *, dc_id=None, timeout=20, waits=None, peers=None):
     request = unpack(frame)
     allowed_lane = request_lane(request)
     if (allowed_lane is None or lane != allowed_lane
@@ -61,4 +63,6 @@ async def invoke(main, exported, lane, frame, *, dc_id=None, timeout=20, waits=N
         return {'rpc_error': 'file_migrate', 'dc_id': error.new_dc}
     except errors.RPCError:
         return {'rpc_error': 'provider_refused'}
+    if peers is not None:
+        peers.observe(result)
     return pack(result)

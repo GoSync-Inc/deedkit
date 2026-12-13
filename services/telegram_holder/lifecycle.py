@@ -24,8 +24,9 @@ from messaging_service.session_files import private_session_directory, session_l
 from .attachment import METHODS, POLICY_EPOCH_BITS, POLICY_TTL, compatible
 from .local_socket import (WIRE, close, read_frame, require_peer, require_private_directory, serve,
                            write_frame)
+from .peers import Peers
 from .storage import FloodWaits, private_write
-from .wire import RequestRefused
+from .wire import RequestRefused, pack
 
 log = logging.getLogger(__name__)
 
@@ -146,6 +147,9 @@ class Holder:
             # A socket error or cancellation during identity verification cannot leave a reusable connection.
             await self.disconnect()
             raise
+        self.me = me
+        self.peers = Peers()
+        self.peers.observe([me])
         counter = self.session.parent / '.holder-generation'
         self.generation = 1 + (int(counter.read_text()) if counter.exists() else 0)
         private_write(counter, str(self.generation))
@@ -164,7 +168,7 @@ class Holder:
         require_peer(writer)
         async with asyncio.timeout(5):
             await write_frame(writer, {'wire': WIRE, 'supported': [1, 1], 'account': self.account,
-                                       'methods': METHODS, 'holder_source_sha': os.getenv('DEEDKIT_SOURCE_SHA','unknown')})
+                                       'methods': (*METHODS, 'entities', 'me'), 'holder_source_sha': os.getenv('DEEDKIT_SOURCE_SHA','unknown')})
             hello = await read_frame(reader)
         if not compatible(hello) or hello.get('account') != self.account:
             raise RequestRefused('holder_protocol_unsupported')
@@ -187,9 +191,9 @@ class Holder:
         key = secrets.token_hex(32)
         handlers = set()
         data = await serve(self.directory/'read.sock', key, authorize=admitted, main=self.client,
-                           exported=self.exported, handlers=handlers, waits=self.waits)
+                           exported=self.exported, handlers=handlers, waits=self.waits, peers=self.peers)
         try:
-            await write_frame(writer, {'generation': self.generation, 'attachment': key})
+            await write_frame(writer, {'generation': self.generation, 'attachment': key, 'me': pack(self.me)})
             while True:
                 async with asyncio.timeout_at(verified_until):
                     frame = await read_frame(reader)
