@@ -1428,7 +1428,8 @@ def test_message_reads_show_a_whatsapp_polls_counts_voters_and_the_owners_choice
 # spec: ANYM-922
 def test_message_reads_return_a_shared_whatsapp_location_and_never_its_live_track(wa_groups):
     state,store,key=wa_groups
-    point={'latitude':55.755826,'longitude':37.6173,'accuracy_m':None,'title':'Парк Синтетик','address':'ул. Тестовая 1','live':False}
+    # Both coordinate prefixes exceed 59 so fractional seconds in reference timestamps cannot match.
+    point={'latitude':65.755826,'longitude':137.6173,'accuracy_m':None,'title':'Парк Синтетик','address':'ул. Тестовая 1','live':False}
     shared=wa_capture('false_'+WA_GROUP+'_LOC1_444444@c.us',1700000000,body='Парк Синтетик',kind='location',actor='444444@c.us')
     shared['event'].update(location=point,isService=False)
     live=wa_capture('false_'+WA_GROUP+'_LOC2_444444@c.us',1700000010,body='иду',kind='location',actor='444444@c.us')
@@ -1448,7 +1449,10 @@ def test_message_reads_return_a_shared_whatsapp_location_and_never_its_live_trac
     from messaging_service.subscriptions import match_subscriptions
     match_subscriptions(store)
     references=store.get_subscription_events(key,subscription,limit=100)['items']
-    assert len(references)>=2 and '55.75' not in json.dumps(references,default=str,ensure_ascii=False) and 'Тестовая' not in json.dumps(references,default=str,ensure_ascii=False)
+    payload=json.dumps(references,default=str,ensure_ascii=False)
+    assert len(references)>=2
+    for marker in ('65.75','137.61','latitude','longitude','Тестовая','Парк Синтетик'):
+        assert marker not in payload
     # A deleted message keeps no place.
     gone=wa_capture('false_'+WA_GROUP+'_LOC1_444444@c.us',1700000000,kind='location',actor='444444@c.us')
     gone['event']['isService']=False;gone.update(change='delete');state.apply(gone)
