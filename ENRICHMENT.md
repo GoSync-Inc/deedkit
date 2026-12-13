@@ -26,7 +26,7 @@ it is cloud inference and shares subscription usage with other Codex work.
 
 ### deedkit_inference on the owner's machines (ANYM-685, ANYM-1010)
 
-Only the audio profile can use `unix:///run/deedkit-audio/audio.sock` with the
+Only the audio profile can use `unix:///run/deedkit/audio/audio.sock` with the
 dedicated `/run/secrets/inference/ryzen.key`. The socket carries the same transcription
 request over SSH to the Linux CPU worker. A disconnected socket, timeout or transport
 interruption defers the job. Authentication and invalid responses remain failures.

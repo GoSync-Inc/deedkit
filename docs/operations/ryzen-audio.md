@@ -99,7 +99,7 @@ ssh -NT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
    worker group has traversal but no directory write access. The host hashes the
    separate read-only credentials directory, which must never contain a socket.
    Check that a render adds just this one bind to the existing worker. Change only `profiles.audio.base_url` to
-   `unix:///run/deedkit-audio/audio.sock` and `profiles.audio.api_key_file` to
+   `unix:///run/deedkit/audio/audio.sock` and `profiles.audio.api_key_file` to
    `/run/secrets/inference/ryzen.key`. Validate unchanged non-audio profiles. Inspect old
    failed and unsupported jobs that a new profile hash may requalify. Daily caps span
    profiles. Coordinate the single worker drain and promotion. A file bind retains its old

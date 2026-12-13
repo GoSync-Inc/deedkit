@@ -6,5 +6,5 @@ services:
     volumes:
       - type: bind
         source: ./private/ryzen-audio
-        target: /run/deedkit-audio
+        target: /run/deedkit/audio
         bind: {create_host_path: false}

@@ -4,7 +4,7 @@ import pytest
 from messaging_service import enrichment_providers as providers
 from messaging_service import inference_confinement
 
-URL = 'unix:///run/deedkit-audio/audio.sock'
+URL = 'unix:///run/deedkit/audio/audio.sock'
 
 
 def profile():
