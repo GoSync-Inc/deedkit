@@ -11,6 +11,18 @@ from .app import create_app
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] in (['share-image'], ['gallery-image']):
+        from . import bb_images
+        parser = argparse.ArgumentParser(description='Read one PNG/JPEG from stdin in the bound BB thread.')
+        parser.add_argument('--config', required=True)
+        args = parser.parse_args(argv[1:])
+        raw = sys.stdin.buffer.read(bb_images.MAX_BYTES + 1)
+        if argv[0] == 'share-image':
+            print(bb_images.publish(args.config, raw))
+        else:
+            import json
+            print(json.dumps(bb_images.gallery(args.config, raw)))
+        return
     if argv[:1] == ['secret']:
         # App secrets for ${secret:NAME}: `deedkit-android secret set|list|delete` (ANYM-969).
         from .secrets import main as secrets_main

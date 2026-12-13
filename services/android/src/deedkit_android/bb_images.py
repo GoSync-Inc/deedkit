@@ -1,0 +1,146 @@
+"""One explicit image at a time. The remote caller never supplies a local path."""
+import base64
+from contextlib import contextmanager
+import fcntl
+import hashlib
+import io
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import tempfile
+import time
+
+from .config import Configuration, Refused
+
+MAX_BYTES = 4 * 1024 * 1024
+TTL = 3600
+SLOTS = 16
+
+
+def validate(raw):
+    from PIL import Image
+
+    try:
+        if not 0 < len(raw) <= MAX_BYTES:
+            raise ValueError
+        with Image.open(io.BytesIO(raw), formats=('JPEG', 'PNG')) as picture:
+            if picture.width * picture.height > 16_000_000 or getattr(picture, 'is_animated', False):
+                raise ValueError
+            picture.load()
+            return 'image/png' if picture.format == 'PNG' else 'image/jpeg'
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        raise Refused('invalid_task_image', 422) from None
+
+
+def decode(encoded):
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        raise Refused('invalid_task_image', 422) from None
+    return raw, validate(raw)
+
+
+@contextmanager
+def attachment(directory, picture):
+    if picture is None:
+        yield []
+        return
+    raw, mime = picture
+    with tempfile.NamedTemporaryFile(dir=directory, suffix='.png' if mime == 'image/png' else '.jpg') as stream:
+        stream.write(raw)
+        stream.flush()
+        yield ['--image', stream.name]
+
+
+def share_path(directory, target, token):
+    from .bb_relay import binding_key
+    return directory / hashlib.sha256((binding_key(target) + token).encode()).hexdigest()
+
+
+def bound_host(config):
+    settings = Configuration(config).initial
+    target = settings.bb_conversation
+    if not target or os.environ.get('BB_THREAD_ID') != target.thread_id:
+        raise ValueError('wrong_conversation')
+    return settings, target
+
+
+def gallery(config, raw):
+    """Only the bound local agent imports an explicit photo. Never open the app or authorize payment."""
+    settings, target = bound_host(config)
+    serial = settings.devices[target.device_id]
+    mime = validate(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    filename = digest + ('.jpg' if mime == 'image/jpeg' else '.png')
+    folder = '/sdcard/Pictures/DeedKit'
+    path = folder + '/' + filename
+
+    def adb(*args):
+        return subprocess.check_output([settings.adb, '-s', serial, *args],
+                                       timeout=15, stderr=subprocess.DEVNULL)
+
+    adb('shell', 'mkdir', '-p', folder)
+    with tempfile.NamedTemporaryFile() as tmp:
+        tmp.write(raw)
+        tmp.flush()
+        adb('push', tmp.name, path)
+    result = dict(path=path, sha256=digest, indexed=False)
+    try:
+        adb('shell', 'am', 'broadcast', '-a', 'android.intent.action.MEDIA_SCANNER_SCAN_FILE', '-d', 'file://' + path)
+        for attempt in range(4):
+            if attempt:
+                time.sleep(0.5)
+            row = adb('shell', 'content', 'query', '--uri', 'content://media/external/images/media',
+                      '--projection', '_id', '--where', f"\"_display_name='{filename}' AND relative_path='Pictures/DeedKit/'\"")
+            if re.search(rb'\b_id=\d+', row):
+                result['indexed'] = True
+                break
+    except subprocess.SubprocessError:
+        pass  # The push already succeeded. A scanner error is not a reason to repeat it.
+    return result
+
+
+def publish(config, raw):
+    from .bb_conversation import Conversation
+    settings, target = bound_host(config)
+    validate(raw)
+    directory = Path(settings.state_dir) / 'bb-images'
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    Conversation.check_directory(directory)
+    token = secrets.token_hex(32)
+    with (directory / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        live = 0
+        for path in directory.iterdir():
+            if re.fullmatch('[0-9a-f]{64}', path.name):
+                if time.time() - path.lstat().st_mtime >= TTL:
+                    path.unlink(missing_ok=True)
+                else:
+                    live += 1
+        if live >= SLOTS:
+            raise Refused('image_slots_full')
+        with os.fdopen(os.open(share_path(directory, target, token),
+                               os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600), 'wb') as stream:
+            stream.write(raw)
+    return token
+
+
+def fetch(directory, target, token):
+    from .bb_conversation import Conversation
+    try:
+        directory = directory / 'bb-images'
+        Conversation.check_directory(directory)
+        path = share_path(directory, target, token)
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                    or not 0 <= time.time() - info.st_mtime < TTL):
+                raise Refused('not_found', 404)
+            raw = stream.read(MAX_BYTES + 1)
+    except OSError:
+        raise Refused('not_found', 404) from None
+    return {'task_id': target.thread_id, 'image_id': token,
+            'image': {'mime_type': validate(raw), 'data': base64.b64encode(raw).decode('ascii')}}

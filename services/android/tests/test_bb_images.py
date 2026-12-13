@@ -1,0 +1,131 @@
+"""Synthetic BB image round trips with no phone, sender, or external service."""
+import base64
+import hashlib
+import io
+import json
+from pathlib import Path
+import uuid
+
+from fastapi.testclient import TestClient
+from PIL import Image
+import pytest
+
+from deedkit_android.app import create_app
+from test_bb_conversation_http import backend, post, TARGET  # noqa: F401
+
+
+def picture(fmt='PNG', color='red'):
+    stream = io.BytesIO()
+    Image.new('RGB', (4, 3), color=color).save(stream, fmt)
+    return stream.getvalue()
+
+
+# spec: ANYM-1008
+@pytest.mark.parametrize('fmt', ['PNG', 'JPEG'])
+def test_task_image_is_attached_once_and_never_used_as_message_text(backend, monkeypatch, fmt):  # noqa: F811
+    from deedkit_android import bb_conversation
+    config, bb = backend
+    image = picture(fmt)
+    inputs = []
+
+    def check(target, args, text=None):
+        if args[1] == 'tell':
+            path = Path(args[args.index('--image') + 1])
+            assert path.is_absolute() and path.read_bytes() == image
+            assert not path.stat().st_mode & 0o077
+            inputs.append((args[2], text, path))
+        return bb(target, args, text)
+
+    monkeypatch.setattr(bb_conversation, 'run_cli', check)
+    args = dict(text='Compare this photo', request_id=str(uuid.uuid4()), image_base64=base64.b64encode(image).decode())
+    with TestClient(create_app(config)) as client:
+        sent = post(client, 'message', **args)
+        assert sent.status_code == 200 and sent.json()['delivery'] == 'sent'
+        assert sent.json()['image_sha256'] == hashlib.sha256(image).hexdigest()
+        assert post(client, 'message', **args).json() == sent.json()
+        assert post(client, 'message', **dict(args, image_base64=base64.b64encode(picture(color='blue')).decode())).json()['error'] == 'request_id_conflict'
+        assert post(client, 'message', **dict(args, image_base64=None)).json()['error'] == 'request_id_conflict'
+        assert post(client, 'status', image_base64=args['image_base64']).status_code == 422
+        assert post(client, 'message', **dict(args, image_base64='YWJj')).status_code == 422
+        assert post(client, 'message', **dict(args, image_base64='!')).status_code == 422
+        assert post(client, 'message', **dict(args, image_base64='A'*5592410)).status_code == 422
+    (thread, text, path), = inputs
+    assert thread == TARGET['thread_id'] and text == args['text'] and not path.exists()
+    assert all(args['image_base64'].encode() not in p.read_bytes() for p in config.parent.rglob('*.json'))
+
+
+# spec: ANYM-1008
+def test_only_explicit_private_shares_are_fetchable_in_the_same_conversation(backend, monkeypatch):  # noqa: F811
+    from deedkit_android import bb_images
+    config, bb = backend
+    raw = picture()
+    monkeypatch.setenv('BB_THREAD_ID', 'other')
+    with pytest.raises(ValueError):
+        bb_images.publish(config, raw)
+    monkeypatch.setenv('BB_THREAD_ID', TARGET['thread_id'])
+    ref = bb_images.publish(config, raw)
+    with TestClient(create_app(config)) as client:
+        result = post(client, 'image', image_id=ref)
+        assert result.status_code == 200
+        assert base64.b64decode(result.json()['image']['data']) == raw
+        assert post(client, 'image', image_id=ref, key='two').status_code == 404
+        assert post(client, 'image', image_id='../config.json').status_code == 422
+        assert post(client, 'image', image_id='0'*64).status_code == 404
+        value = json.loads(config.read_text())
+        config.write_text(json.dumps(value | {'bb_conversation': TARGET | {'thread_id': 'other'}}))
+        assert post(client, 'image', image_id=ref).status_code == 404
+        config.write_text(json.dumps(value))
+        monkeypatch.setattr(bb_images, 'TTL', -1)
+        assert post(client, 'image', image_id=ref).status_code == 404
+    assert not bb.calls
+
+
+# spec: ANYM-1008
+def test_gallery_import_uses_only_bound_serial_and_reports_indexing_separately(backend, monkeypatch):  # noqa: F811
+    from deedkit_android import bb_images
+    config, bb = backend
+    monkeypatch.setenv('BB_THREAD_ID', TARGET['thread_id'])
+    image = picture('JPEG')
+    calls = []
+
+    def adb(args, **kwargs):
+        assert args[:3] == ['/synthetic/forbidden-adb', '-s', 'synthetic']
+        calls.append(args[3:])
+        if args[3] == 'push':
+            assert Path(args[4]).read_bytes() == image
+            assert args[5].startswith('/sdcard/Pictures/DeedKit/') and args[5].endswith('.jpg')
+        if 'query' in args:
+            return b'Row: 0 _id=12'
+        return b''
+
+    monkeypatch.setattr('subprocess.check_output', adb)
+    receipt = bb_images.gallery(config, image)
+    assert receipt['indexed'] and receipt['sha256'] == hashlib.sha256(image).hexdigest()
+    assert receipt['path'] == calls[1][-1]
+    assert calls[2][-1] == 'file://' + receipt['path']
+    assert len(calls) == 4 and not bb.calls
+    monkeypatch.setenv('BB_THREAD_ID', 'unrelated')
+    with pytest.raises(ValueError):
+        bb_images.gallery(config, image)
+    assert len(calls) == 4
+
+
+# spec: ANYM-1008, ANYM-993
+def test_soft_stop_and_updated_picture_enter_same_active_thread_without_stopping_runtime(backend):  # noqa: F811
+    config, bb = backend
+    words = 'Pause now. Report what already happened. Do not place any order.'
+    with TestClient(create_app(config)) as client:
+        assert post(client, 'status').json()['status'] == 'active'
+        pause = dict(request_id=str(uuid.uuid4()), text=words)
+        assert post(client, 'message', **pause).json()['delivery'] == 'sent'
+        assert post(client, 'message', **pause).json()['delivery'] == 'sent'
+        bb.fail = True
+        change = dict(request_id=str(uuid.uuid4()), text='Use the updated menu instead.',
+                      image_base64=base64.b64encode(picture()).decode())
+        assert post(client, 'message', **change).json()['delivery'] == 'unknown'
+        assert post(client, 'receipt', request_id=change['request_id']).json()['delivery'] == 'unknown'
+        assert post(client, 'message', **change).json()['delivery'] == 'unknown'
+    tells = [(args, text) for args, text in bb.calls if args[1] != 'show']
+    assert [text for _, text in tells] == [words, change['text']]
+    assert all(args[:5] == ['thread', 'tell', TARGET['thread_id'], '--mode', 'auto'] for args, _ in tells)
+    assert '--image' in tells[-1][0]

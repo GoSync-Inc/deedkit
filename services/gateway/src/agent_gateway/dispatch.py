@@ -9,7 +9,7 @@ import re  # noqa: F401
 from platform_contracts import Capability, safe_error
 from platform_contracts.agent import MAX_CANDIDATES, PLACEHOLDER_REQUEST_ID, validate_candidate  # noqa: F401
 from .adapters.calls import receipt_reference  # noqa: F401
-from .adapters import agents
+from .adapters import agents, android
 
 from .catalog import arguments, caller_tool, CATALOG, InvalidArguments, routed, scopes_met
 from .diagnostics import (FAILURE_FIELDS, discovery, gateway_build, manifest_lacks, manifest_summary, module_conditions,
@@ -879,15 +879,14 @@ class Dispatch:
         caps = await self.call_capabilities(snapshot, agent, tool, read_only)
         allowed_actions = self.call_admission(key, name, snapshot, agent, tool, args, caps)
         operation, args = self.backend_call(tool, args, caps)
-        # A preview has no effect, also when a risk-class tool asks for it.
         read_only = read_only or operation == "preview_messenger_operation"
         read_only = read_only or (module == 'android' and operation == 'agent' and args.get('action') in ('get', 'fetch'))
         rules_ceiling = "assignment:read" in set(agent["grants"].get(module, [])) & set(caps["permissions"])
         args = self.module_arguments(tool, args, snapshot, agent, caps, rules_ceiling)
         args, live_denied, live_requested = self.live_search(tool, args, snapshot, agent, caps)
         started = datetime.now(timezone.utc).timestamp()
-        # Admission is rechecked after all local work; a cached MCP session is
-        # never authority. ACK is not retried if its network outcome is unknown.
+        if name == 'android_task':
+            args = await android.task_image(self, key, args, route, caps)
         current, principal = self.readmit(key, name, snapshot, agent)
         try:
             result = (

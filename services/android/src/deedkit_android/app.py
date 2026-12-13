@@ -280,7 +280,7 @@ def create_app(config_path, agent_url=None):
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
-            if len(body) > 65536:
+            if len(body) > (6 * 1024 * 1024 if operation == 'task' else 65536):
                 raise Refused("request_too_large", 413)
         try:
             raw = json.loads(body)

@@ -1,4 +1,4 @@
-"""Native MCP images for the Android observation tool only."""
+"""Native MCP images for Android observations and explicit conversation shares."""
 
 import base64
 import asyncio
@@ -40,28 +40,50 @@ def caller_capabilities(result):
     return result
 
 
+async def task_image(dispatch, key, args, route, caps):
+    """Never accept remote URLs. Resolve attachment IDs with the same caller and module selection."""
+    if not any(field in args for field in ('image_base64', 'image_attachment_id', 'image_id')):
+        return args
+    if (caps.get('bb_conversation') or {}).get('images') is not True:
+        raise Denied('conversation_images_unavailable', 409)
+    if 'image_attachment_id' in args:
+        args = dict(args)
+        grant = await dispatch.call(key, 'messages_get_attachment',
+                                    {'attachment_id': args.pop('image_attachment_id')}, route)
+        args['image_base64'] = base64.b64encode(await dispatch.tickets.task_image(grant)).decode('ascii')
+    elif 'image_base64' in args:
+        try:
+            if len(base64.b64decode(args['image_base64'], validate=True)) > 262144:
+                raise ValueError
+        except ValueError:
+            raise Denied('invalid_task_image', 422) from None
+    return args
+
+
 def content(name, result):
     if name == 'android_capabilities':
         result = caller_capabilities(result)
-    if name != "android_observe" or "image" not in result:
+    if name not in {"android_observe", "android_task"} or "image" not in result:
         return [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, separators=(",", ":")))], result
     picture = result["image"]
     try:
-        if not isinstance(picture, dict) or picture.get("mime_type") != "image/png":
+        mime = picture.get("mime_type") if isinstance(picture, dict) else None
+        jpeg = name == 'android_task' and mime == 'image/jpeg'
+        if not jpeg and mime != "image/png":
             raise ValueError
         encoded = picture["data"]
         if not isinstance(encoded, str) or len(encoded) > ENCODED_LIMIT:
             raise ValueError
         data = base64.b64decode(encoded, validate=True)
-        if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > IMAGE_LIMIT:
+        if not data.startswith(b"\xff\xd8\xff" if jpeg else b"\x89PNG\r\n\x1a\n") or len(data) > IMAGE_LIMIT:
             raise ValueError
     except (KeyError, ValueError, binascii.Error):
         raise Denied("invalid_android_image", 502) from None
-    structured = {**result, "image": {"mime_type": "image/png", "bytes": len(data),
+    structured = {**result, "image": {"mime_type": mime, "bytes": len(data),
                                      "sha256": hashlib.sha256(data).hexdigest(),
                                      **{key: picture[key] for key in ("width", "height") if key in picture}}}
     return [TextContent(type="text", text=json.dumps(structured, ensure_ascii=False, separators=(",", ":"))),
-            ImageContent(type="image", mimeType="image/png", data=encoded)], structured
+            ImageContent(type="image", mimeType=mime, data=encoded)], structured
 
 
 async def wake_step(dispatch, *, wait=False):
