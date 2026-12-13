@@ -162,6 +162,58 @@ def test_publish_omits_only_skips_when_the_required_host_is_unavailable(tmp_path
     assert (tmp_path / "normalized-python.xml").read_bytes() == normalized
 
 
+# spec: ANYM-154
+def test_publisher_waits_for_slow_branch_sync_within_the_existing_step(monkeypatch, tmp_path):
+    import subprocess
+    from scripts import tiden_ci
+
+    calls, manifest = cli_fixture(monkeypatch, tmp_path)
+    invoke = subprocess.run
+    elapsed = [0.]
+    reads = []
+
+    def slow_sync(args, **kwargs):
+        reply = invoke(args, **kwargs)
+        if args[1:3] == ["run", "get"]:
+            reads.append(elapsed[0])
+            if elapsed[0] < 90:
+                reply.stdout = json.dumps({"status": "passed", "liveDocStatus": "pending"})
+        return reply
+
+    def advance(seconds):
+        elapsed[0] += seconds
+
+    monkeypatch.setattr(subprocess, "run", slow_sync)
+    monkeypatch.setattr(tiden_ci.time, "sleep", advance)
+    monkeypatch.setattr(tiden_ci.time, "monotonic", lambda: elapsed[0])
+    result = publish(tmp_path, manifest, "intent/feature", "product")
+    assert result["branchId"] == "branch-id"
+    assert reads[0] == 0 and 90 <= reads[-1] < 120 and len(reads) <= 20
+    assert sum(args[1:3] == ["run", "complete"] for args in calls) == 1
+
+
+# spec: ANYM-154
+def test_pending_sync_cannot_overrun_the_budget_or_pass_as_verified(monkeypatch):
+    from scripts import tiden_ci
+
+    now = [165.]
+    reads = []
+
+    def pending(args, label, *, timeout):
+        reads.append((args, timeout))
+        return {"status": "passed", "liveDocStatus": "pending"}
+
+    def advance(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(tiden_ci.time, "sleep", advance)
+    monkeypatch.setattr(tiden_ci.time, "monotonic", lambda: now[0])
+    with pytest.raises(RuntimeError, match="publication budget"):
+        tiden_ci.wait_for_live_doc(pending, "7", deadline=170)
+    assert now[0] == 170
+    assert reads == [(["run", "get", "7"], 5)]
+
+
 def test_publisher_checks_the_final_resolved_branch_not_only_run_creation(tmp_path, monkeypatch):
     calls, manifest = cli_fixture(monkeypatch, tmp_path, actual_branch="wrong-branch")
     with pytest.raises(RuntimeError, match="expected branch"):

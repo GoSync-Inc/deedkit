@@ -1023,13 +1023,17 @@ def publication_reports(paths: list[str], staging: Path) -> tuple[list[str], int
     return reports, omitted
 
 
-def wait_for_live_doc(call, seq, result):
-    """Poll the run until Tiden's live-doc sync has finished (at most 20 reads, 3 seconds apart)."""
+def wait_for_live_doc(call, seq, deadline):
+    """Read immediately, then allow slow branch sync without exceeding the publish step."""
     for attempt in range(20):
-        result = call(["run", "get", seq], "final")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("Tiden branch association exceeded the publication budget")
+        result = call(["run", "get", seq], "final", timeout=min(CLI_TIMEOUT, remaining))
         if result.get("liveDocStatus") in {"succeeded", "failed", "skipped"}:
-            break
-        time.sleep(3)
+            return result
+        if attempt < 19:
+            time.sleep(min(6, max(0, deadline - time.monotonic())))
     return result
 
 
@@ -1058,12 +1062,15 @@ def check_result(manifest, result, omitted_skips):
 
 
 def publish(directory: Path, manifest: dict, branch: str | None, product: str, cli: str = "tiden",
-            routed: bool = False, workspace: str = "") -> dict:
+            routed: bool = False, workspace: str = "", *, started: float | None = None) -> dict:
     if manifest.get("schema") != 1 or not re.fullmatch(r"[a-f0-9]{40}", manifest.get("sha", "")):
         raise ValueError("invalid evidence manifest")
 
-    def call(arguments: list[str], label: str, allow_verdict: bool = False) -> dict:
-        returncode, output = tiden(cli, arguments, product, directory, label)
+    # Leave time to verify the final result and save the receipt.
+    deadline = (time.monotonic() if started is None else started) + PUBLISH_STEP_LIMIT - 10
+
+    def call(arguments: list[str], label: str, allow_verdict: bool = False, timeout: float = CLI_TIMEOUT) -> dict:
+        returncode, output = tiden(cli, arguments, product, directory, label, timeout=timeout)
         if returncode and not allow_verdict:
             raise RuntimeError(f"Tiden {label} failed; evidence was not verified")
         value = json.loads(output)
@@ -1126,7 +1133,7 @@ def publish(directory: Path, manifest: dict, branch: str | None, product: str, c
                 call(["run", "report", seq, *platform], "platform report")
         result = call(["run", "complete", seq], "complete", allow_verdict=True)
         completed = True
-        result = wait_for_live_doc(call, seq, result)
+        result = wait_for_live_doc(call, seq, deadline)
         check_association(call, result, routed, expected, branch)
         check_result(manifest, result, omitted)
         return result
@@ -1605,7 +1612,7 @@ def main() -> int:
             if not manifest.get("pr_tiden_links") and manifest.get("event") != "pull_request":
                 raise
             branch, routed = None, True  # publish() resolves the pull request's intent link or skips
-        result = publish(directory, manifest, branch, os.environ["TIDEN_PRODUCT_ID"], routed=routed,
+        result = publish(directory, manifest, branch, os.environ["TIDEN_PRODUCT_ID"], routed=routed, started=started,
                          workspace=os.environ.get("TIDEN_WORKSPACE_ID", ""))
     print(json.dumps({k: result[k] for k in ("seqNum", "status", "branchName", "branchId", "buildSha", "stats", "liveDocStatus")}))
     if result["status"] == "passed" and os.environ.get("GITHUB_OUTPUT"):
