@@ -1107,13 +1107,9 @@ RUNNER_PYTHON = "/usr/bin/python3"  # the interpreter of the backup units' ExecS
 
 
 def install_backup_runner(settings, candidate, release):
-    """Plan A after preparation, under the runner lock `deploy` holds (production.md, Backup runner): when the host
-    runner is not the candidate's, install it with the candidate's verified backup image pinned in every runner.json,
-    instead of pausing. Every check runs before the first rename: the backup units are idle and the image pulls (else a
-    wait), the image is the candidate's, the new runner's read-only `--check` exits 0 on every runner.json as it will
-    be (else a pause; exit 3 is an unfinished journal), and no call is active (else a call wait). Then each runner.json and the runner are replaced by one rename each, after a
-    `.before-<candidate>` copy, keeping owner and mode; the runner is read back by its blob. The receipt is
-    `<candidate>/backup-runner.json`. A manual `apply` keeps refusing a mismatch (check_backup_runner)."""
+    """Install the runner under Plan A's runner lock (production.md, Backup runner).
+    Check idle units, candidate image, every staged config and calls before any rename.
+    Keep owner, mode and undo copies. Verify blobs and record backup-runner.json."""
     source, receipt = release / "source", release / "backup-runner.json"
     found = p.runner_blobs(source, candidate)
     profiles = p.profiles_blobs(source, candidate) if found else None
@@ -1134,8 +1130,8 @@ def install_backup_runner(settings, candidate, release):
     runner = p.run(["git", "-C", str(source), "cat-file", "blob", f"{candidate}:{p.BACKUP_RUNNER_SOURCE}"], binary=True)
     if p.git_blob(runner) != expected:
         raise p.Refused(f"the backup runner of {candidate[:12]} does not read as its blob {expected[:12]}")
-    # Its profiles module goes beside it when it is not the candidate's yet (BACKUP_PROFILES_SOURCE).
-    module = p.BACKUP_RUNNER.with_name(Path(p.BACKUP_PROFILES_SOURCE).name) if profiles and profiles[0] != profiles[1] else None
+    # The staged runner resolves a staged sibling by filename even when only the runner changed.
+    module = p.BACKUP_RUNNER.with_name(Path(p.BACKUP_PROFILES_SOURCE).name) if profiles else None
     if module:
         sibling = p.run(["git", "-C", str(source), "cat-file", "blob", f"{candidate}:{p.BACKUP_PROFILES_SOURCE}"], binary=True)
         if p.git_blob(sibling) != profiles[1]:
@@ -1158,7 +1154,7 @@ def install_backup_runner(settings, candidate, release):
         messaging = p.RUNNER_CONFIGS[0]
     configs = [path for path in dict.fromkeys((messaging, *p.RUNNER_CONFIGS[1:])) if os.path.lexists(path)]
     # staged: (path, temporary, before, after); copies: the `.before-<candidate>` files this run wrote.
-    directories, staged, copies = {}, [], []
+    directories, staged, copies, check_only = {}, [], [], []
     try:
         for path in (p.BACKUP_RUNNER, *([module] if module else []), *configs):
             directories[path] = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
@@ -1179,19 +1175,19 @@ def install_backup_runner(settings, candidate, release):
                 current = None
             except OSError as exc:
                 raise p.Refused(f"cannot read the backup runner's {module}: {type(exc).__name__}") from exc
-            if current is None:
-                # The first install of the module: a new file with the runner's owner and mode, no copy (undo: remove it).
+            if (p.git_blob(current) if current is not None else None) != profiles[0]:
+                raise MigrationRefused(f"{module} changed while deploy read it; inspect it")
+            if current is None or current == sibling:
                 temporary = f".{module.name}.{candidate}.tmp"
                 with suppress(FileNotFoundError):
                     os.unlink(temporary, dir_fd=directories[module])
                 p.leaf_write(directories[module], temporary, sibling, before)
             else:
-                if p.git_blob(current) != profiles[0]:
-                    raise MigrationRefused(f"{module} changed while deploy read it; inspect it")
                 temporary, wrote = stage_leaf(directories[module], module, current, kept, sibling, candidate,
                                               "the backup runner's profiles")
                 copies += [module] if wrote else []
-            staged.append((module, temporary, profiles[0], profiles[1]))
+            target = check_only if current == sibling else staged
+            target.append((module, temporary, profiles[0], profiles[1]))
         for path in configs:
             try:
                 old, before = leaf_read(directories[path], path.name)
@@ -1238,8 +1234,8 @@ def install_backup_runner(settings, candidate, release):
                                    f"{detail}; inspect {receipt}") from exc
         staged.clear()
     finally:
-        # A check failed before any rename: the files this run wrote go, so a pause leaves the host as it was.
-        for path, temporary, _, _ in staged:
+        # Matching profiles are only for --check. Preserve any previous install's undo.
+        for path, temporary, _, _ in staged + check_only:
             with suppress(OSError):
                 os.unlink(temporary, dir_fd=directories[path])
         for path in copies:
