@@ -2669,3 +2669,64 @@ def test_one_wait_audits_empty_polls_once_but_keeps_receipts_and_denials(seeded,
         assert audit() == ['ok'] * 7 + ['denied']
 
     asyncio.run(scenario())
+
+
+# spec: ANYM-217
+def test_idle_subscription_wait_reduces_reads_and_recovers_a_missing_hint(seeded, monkeypatch):
+    from messaging_service import subscription_consumption as consumption
+    store, _, _ = seeded
+    token = identity(store)
+    sid = subscription(store, token)
+    read = store.fetch_subscription_events
+    polls = []
+
+    def count(*args, **kwargs):
+        page = read(*args, **kwargs)
+        polls.append(1)
+        return page
+
+    monkeypatch.setattr(store, 'fetch_subscription_events', count)
+
+    async def scenario():
+        page = await consumption.wait_for_subscription_events(store, token, sid, timeout=1.6)
+        assert page['wait_status'] == 'timeout'
+        assert 2 <= len(polls) <= 4
+        from messaging_service import wake
+        monkeypatch.setattr(wake, 'send', lambda *args: None)
+        polls.clear()
+        task = asyncio.create_task(consumption.wait_for_subscription_events(store, token, sid, timeout=2))
+        while not polls and not task.done():
+            await asyncio.sleep(0.01)
+        event = emit(store)
+        match_subscriptions(store)
+        result = await task
+        assert result['items'][0]['event_id'] == event and result['receipt']
+        assert len(polls) >= 2
+
+    asyncio.run(scenario())
+
+
+# spec: ANYM-841
+def test_match_wake_covers_the_read_sleep_gap_and_cancellation(seeded):
+    store = seeded[0]
+    listener = store.pool.match_listener(store)
+    assert store.pool.match_listener(store) is listener
+
+    async def scenario():
+        async with asyncio.timeout(5):
+            while not listener.listening:
+                await asyncio.sleep(0.01)
+            generation = listener.token()
+            tasks = [asyncio.create_task(listener.wait_async(20, generation)) for _ in range(3)]
+            await asyncio.sleep(0)
+            tasks[0].cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await tasks[0]
+            assert len(listener._waiters) == 2
+            await asyncio.to_thread(listener.ring)
+            assert all(await asyncio.gather(*tasks[1:]))
+            assert await listener.wait_async(20, generation)
+            assert not await listener.wait_async(0.01, listener.token())
+            assert not listener._waiters
+
+    asyncio.run(scenario())

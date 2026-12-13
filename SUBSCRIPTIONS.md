@@ -390,9 +390,13 @@ The server cannot know the consumer's local cursor. A local cursor ahead of `ack
 means the consumer moved past events it never ACKed; whether it handled them durably only the
 consumer knows, and the server will offer them again.
 
-`wait_for_subscription_events(subscription_id, timeout=25, limit=50)` polls those
-pages for at most 25 seconds. Every read reauthorizes and releases its connection
-before the short sleep. Repeated empty polls in one wait share its first fetch
+`wait_for_subscription_events(subscription_id, timeout=25, limit=50)` waits for those
+pages for at most 25 seconds. Every read reauthorizes and releases its connection.
+After a message or module match commits, an empty PostgreSQL notification wakes
+readers even when webhook delivery is off. The API shares one lazy LISTEN connection
+per pool. A signal only prompts another authorized read. Bursts coalesce, and a
+missed signal costs at most one fallback interval (1 second, 250 ms while disconnected)
+within the caller's deadline. Repeated empty reads in one wait share its first fetch
 audit entry while authorization and subscription versions stay unchanged.
 Direct fetches, pages with data, receipt issuance and denials keep their own
 entries. There are at most 32 admitted waits per API process;
@@ -400,7 +404,7 @@ client cancellation or a response deadline retains admission until an in-flight
 DB read finishes. `timeout=0` performs one read with a separate five-second
 response deadline. A deadline before any authorized page returns
 `subscription_wait_timeout`; a normal empty authorized page returns
-`wait_status=timeout`. No connection is retained while waiting for new events.
+`wait_status=timeout`. No request holds a database connection while waiting for new events.
 
 Through the gateway, the `messaging-subscriber` profile exposes the three consumption
 tools (ANYM-518). The recommended loop is wait, fetch, handle, ACK; the gateway's wait

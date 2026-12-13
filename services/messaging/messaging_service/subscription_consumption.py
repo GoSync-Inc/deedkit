@@ -7,10 +7,13 @@ import secrets
 import time
 import threading
 from psycopg.types.json import Jsonb
+from .wake import WakingPool
 from .subscriptions import _owned, dynamic, get_subscription_events
 
 _WAIT_SLOTS = threading.BoundedSemaphore(32)
 _IMMEDIATE_READ_TIMEOUT_S = 5
+_POLL_S = 0.25
+_SAFETY_POLL_S = 1.0
 _RECEIPT_LIMIT = 128
 # ANYM-827: an expired receipt is kept this long after its expiry, so positions can still name it; it never ACKs.
 _EXPIRED_RECEIPT_KEPT = '1 hour'
@@ -369,12 +372,17 @@ async def _wait(store, token, subscription_id, timeout, limit):
     deadline = time.monotonic() + (timeout or _IMMEDIATE_READ_TIMEOUT_S)
     latest = scope = None
     try:
+        pool = getattr(store, 'pool', None)
+        listener = pool.match_listener(store) if timeout and isinstance(pool, WakingPool) else None
+        next_wake = 0
         while True:
             remaining = deadline - time.monotonic()
             if timeout and remaining <= 0:
                 if latest is None:
                     raise APIError('subscription_wait_timeout', 503)
                 return {**latest, 'wait_status': 'timeout'}, scope
+            listening = listener is not None and listener.listening
+            generation = listener.token() if listener else None
             poll = asyncio.create_task(asyncio.to_thread(admission.read, store, token, subscription_id, limit))
             poll.add_done_callback(_consume_result)
             try:
@@ -390,6 +398,19 @@ async def _wait(store, token, subscription_id, timeout, limit):
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not timeout:
                 return {**latest, 'wait_status': 'timeout'}, scope
-            await asyncio.sleep(min(0.25, remaining))
+            if listener is None:
+                await asyncio.sleep(min(_POLL_S, remaining))
+                continue
+            # Keep one last fallback near the deadline, and the original poll during disconnects.
+            interval = _POLL_S
+            if listening and listener.listening:
+                interval = min(_SAFETY_POLL_S, max(_POLL_S, remaining - _POLL_S))
+            if await listener.wait_async(min(interval, remaining), generation):
+                # A global hint may be unrelated. Respond immediately once, coalesce bursts thereafter.
+                delay = min(deadline, next_wake) - time.monotonic()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                if listening:  # The initial LISTEN handshake also rings.
+                    next_wake = time.monotonic() + _POLL_S
     finally:
         admission.close()
