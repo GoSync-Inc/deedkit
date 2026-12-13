@@ -89,8 +89,8 @@ BUILDS = {
 # digest instead of building them; `http-router` and `check-image` still build locally (ANYM-301 B1).
 PUBLISHED = ("runtime", "indexer", "enricher-local", "whatsapp-native", "gateway", "calendar", "recordings", "calls", "backup")
 REGISTRY = "ghcr.io/gosync-inc/deedkit-"
-# The tokenless attestation verifier, built reproducibly from tools/attest-verify and installed by the owner;
-# tests keep this hash equal to tools/attest-verify/attest-verify.linux-amd64.sha256.
+# The tokenless attestation verifier is built reproducibly from tools/attest-verify and installed with the deploy tool.
+# Tests keep this hash equal to tools/attest-verify/attest-verify.linux-amd64.sha256.
 VERIFIER = Path("/usr/local/libexec/deedkit/attest-verify")
 VERIFIER_SHA256 = "16284cd709862045af34b2e2e9ecbff18cd5d099910cb0d3ca8478e0fc3832fe"
 VERIFIER_RECORD = "tools/attest-verify/attest-verify.linux-amd64.sha256"
