@@ -316,3 +316,17 @@ def test_dialog_and_group_access_hashes_survive_replacing_the_telegram_consumer(
             assert fresh.session.auth_key is None
 
     asyncio.run(scenario())
+
+
+# spec: ANYM-938
+def test_telegram_reader_never_substitutes_a_cached_group_for_a_user_with_the_same_number():
+    async def scenario():
+        transport = AsyncMock(return_value=pack([types.InputPeerUser(22, 234)]))
+        client = RemoteTelegramClient(transport)
+        client.session.process_entities([types.InputPeerChat(22)])
+        assert await client.get_input_entity(22) == types.InputPeerUser(22, 234)
+        assert await client.get_input_entity(-22) == types.InputPeerChat(22)
+        assert await client.get_input_entity(22) == types.InputPeerUser(22, 234)
+        transport.assert_awaited_once_with('entities', {'ids': [22]}, None)
+
+    asyncio.run(scenario())
