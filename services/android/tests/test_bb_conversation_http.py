@@ -252,3 +252,29 @@ def test_request_progress_does_not_guess_a_turn_for_queued_input(backend, monkey
         status = post(client, 'status', request_id=ident).json()
         assert status['input_progress'] == dict(request_id=ident, delivery='queued',
                                                 link='unconfirmed', outcome='unknown')
+
+
+# spec: ANYM-993, ANYM-997
+def test_task_only_principal_cannot_bypass_conversation_even_when_binding_is_absent(backend):
+    config, bb = backend
+    value = json.loads(config.read_text())
+    value['principals'][0]['task_only'] = True
+    config.write_text(json.dumps(value))
+    headers = {'Authorization': 'Bearer one'}
+    with TestClient(create_app(config)) as client:
+        caps = client.post('/v1/capabilities', headers=headers, json={}).json()
+        assert set(caps['tool_manifest']['names']) == {'task', 'capabilities', 'agent'}
+        assert caps['input_schemas']['agent']['properties']['action']['enum'] == ['fetch', 'read_receipt']
+        assert post(client, 'status').status_code == 200
+        assert post(client, 'status', key='two').status_code == 404
+        for bound in (True, False):
+            if not bound:
+                value.pop('bb_conversation')
+                config.write_text(json.dumps(value))
+            for op in ('observe', 'execute', 'download', 'upload', 'session', 'run_flow', 'courier_chat'):
+                assert client.post('/v1/' + op, headers=headers, json={}).status_code == 403
+            for action in ('start', 'get', 'reply', 'steer', 'stop', 'handoff'):
+                response = client.post('/v1/agent', headers=headers, json={'action': action})
+                assert response.status_code == 403
+        assert post(client, 'status').status_code == 503
+        assert not any(args[1] == 'tell' for args, _ in bb.calls)

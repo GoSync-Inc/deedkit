@@ -5,7 +5,7 @@ import re
 from platform_contracts.agent import MAX_CANDIDATES, PLACEHOLDER_REQUEST_ID, validate_candidate
 from .adapters.calls import receipt_reference
 
-from .catalog import routed
+from .catalog import routed, caller_tool, conversation_only
 from .diagnostics import manifest_summary
 from .policy import Denied
 from .sections import capabilities_view, negotiation_calls, subscription_blocks
@@ -409,6 +409,12 @@ def shape_result(gateway, result, *, tool, module, snapshot, agent, caps, curren
         ):
             result.pop(field, None)
         result["gateway_tools"] = visible
+        if module == "android" and conversation_only(visible):
+            result.pop("agent", None)
+            schemas = result.get("input_schemas")
+            if isinstance(schemas, dict):
+                result["input_schemas"] = {CATALOG[n]["operation"]: caller_tool(n, visible)["inputSchema"]
+                                           for n in visible if CATALOG[n]["operation"] in schemas}
         result["gateway_principal"] = agent["id"]
         result["backend_principal"] = result.get("principal")
         result["gateway_actions"] = allowed_actions

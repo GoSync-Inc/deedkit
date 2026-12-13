@@ -18,7 +18,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from platform_contracts.release import ReleaseRuntime
 
-from .catalog import CATALOG, public
+from .catalog import CATALOG, caller_tool, public
 from .adapters.android import content as android_content
 from .adapters.android import wake_loop
 from .diagnostics import with_catalog
@@ -227,7 +227,7 @@ def create_app(policy_path, public_url, *, transports=None):
         snapshot, agent, visible, details = await dispatch.discover(current_key.get(), current_route.get())
         actions = details["actions"]
         return ListToolsResult(
-            tools=[Tool(**with_catalog(public(CATALOG[n], actions), details["discovery"])) for n in visible],
+            tools=[Tool(**with_catalog(public(caller_tool(n, visible), actions), details["discovery"])) for n in visible],
             _meta={"deedkit.discovery": details["discovery"]},
         )
 
