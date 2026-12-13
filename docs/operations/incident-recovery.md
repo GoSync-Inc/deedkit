@@ -94,3 +94,13 @@ Natural Telegram and one WhatsApp commit were observed; a new commit on the
 other WhatsApp account was not observed. The cross-boot guard worked as designed;
 the omission was postboot acceptance of actual collector ownership and receiving.
 Planned shutdown and postboot checks are in [COLLECTORS.md](../../COLLECTORS.md).
+
+## Interrupted call admission
+
+For `deploy_halted.admission_block_left`, calls can stay refused after the operator exits.
+Use the standing recovery authority. Save the admission state from `production.py status`,
+inspect the affected project and any outstanding stop, and run `production.py admission-clear`
+under the installed production configuration. It refuses while the owner survives or a
+stop remains unproven. Retain the before record, container proofs and clearance receipt.
+Verify open admission from status and Calls capabilities without placing a call.
+Reconcile any unfinished release separately before resuming deployment.

@@ -101,7 +101,7 @@ key, tailnet enrollment, provider token or production database access.
 
 Install reviewed copies of the tool's files (`TOOL_FILES`: `scripts/production.py`,
 `scripts/seamless_release.py`, `scripts/release_enroll.py`, `scripts/release_copies.py`,
-`scripts/release_migrations.py` and `scripts/release_sessions.py`) from one `main` commit in the self-updating layout ("Deploy tool updates"
+`scripts/release_migrations.py`, `scripts/release_admission.py` and `scripts/release_sessions.py`) from one `main` commit in the self-updating layout ("Deploy tool updates"
 below): `/usr/local/lib/deedkit/production.py` and `seamless_release.py` are symlinks into `current/`, `current` points at
 `releases/<sha>/`, everything owned by root and writable only by root.
 Use Python 3.12+, Git, Docker and Compose v2 on the Linux host. Do not execute
@@ -3347,6 +3347,39 @@ the source mirror and take the locks). `status` shows `deploy.json` and the paus
 a pause, fix the cause (migrate, install the tools, inspect the state), then
 remove the pause file.
 
+### Call admission
+
+Apply, rollback and the session pass guard stops of the calls service, Telegram signaling
+and its session holder. Calls already in progress finish before a stop. A call that starts
+during the last check causes the release to reopen admission and wait outside the lock.
+The service stays healthy and refuses new calls during the protected step. The receipt
+shows the duration for each guarded project. A legacy image without
+`io.deedkit.calls.admission-block=1`, an absent lock or an unsupported data mount gives
+`admission_block: unsupported`. The ordinary call wait still runs. Check the next
+project's receipt separately after upgrading or rolling back Calls.
+
+With no `call_signaling` in production.json all runtime services count, including API,
+file maintenance and subscriptions. This blocks new calls during unrelated changes.
+Before the production tool update, save the private config for undo, set
+`"call_signaling": ["telegram"]` on the host that has that service, validate the
+names, read back the config and retain a receipt. Include `telegram-holder` at its
+cutover. The paired holder inherits protection from its collector in either case.
+Keep the prior config and tool together for rollback. Do not change active receipts.
+
+`admission_lock_busy` means the operator could not wait out a shared lock within
+30 seconds. Investigate a stuck Calls process before retrying. `admission_unverified`
+means container readback failed before the stop. Check the bind and running image.
+The operator bounds the stop and startup with a process-group watchdog. A killed
+step can leave a durable block even after the OS lock disappears.
+
+For `admission_block_left`, capture `production.py status` and follow
+[incident recovery](incident-recovery.md). Only `production.py admission-clear`
+can clear an abandoned block. It takes the deploy lock and checks the owner PID,
+container states and stop events. `admission_clear_unproven` requires investigation
+of the named container. Never remove the marker by hand or based on elapsed time.
+Keep the clearance receipt and verify status and Calls capabilities again.
+Clearance neither resumes the interrupted release nor replays any call.
+
 ### Halts
 
 A halt's pause file is one JSON line, mode 0600: `status`, `reason`, `at`, any fields of the halt, and `code`, `actor`
@@ -3360,6 +3393,7 @@ own pause, in that older shape. A dry run reports `would_pause` and writes nothi
 
 | Code | Actor | Next |
 |---|---|---|
+| `admission_block_left` | agent | `docs/operations/production.md#call-admission` |
 | `attempt_unresolved` | agent | `docs/operations/production.md#continuous-deployment` |
 | `call_wait_exhausted` | agent | `docs/operations/production.md#continuous-deployment` |
 | `configuration_drift` | agent | `docs/operations/production.md#apply-and-verify` |
@@ -3415,7 +3449,7 @@ them. Every check below reads that list from the release it checks (the
 candidate's blob for an update, the older release's file for a rollback), so a
 release may add a module; the two compatibility links stay the only links.
 Python takes `sys.path[0]` from the resolved script, and `production.py` loads
-its other listed modules (`release_enroll.py`, `release_copies.py`, `release_migrations.py`, `release_sessions.py`) by path from its
+its other listed modules (`release_enroll.py`, `release_copies.py`, `release_migrations.py`, `release_admission.py`, `release_sessions.py`) by path from its
 own resolved directory, so all modules always come from one release directory, also for a
 reader that loads `production.py` by its path (deedkit admin,
 `calendar_rotate.py`, the inference worker), and every documented command and

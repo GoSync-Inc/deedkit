@@ -1,4 +1,5 @@
 """Private voice controls; signed public Twilio media and a narrow Telegram broker."""
+import admission
 import asyncio
 import contextlib
 import os
@@ -240,7 +241,8 @@ def create_app(data_dir=None, archive=None, control_token=None, reviewer=None, a
 
     @app.exception_handler(ServiceError)
     async def service_error(request, exc):
-        return JSONResponse({'detail':exc.code},status_code=exc.status)
+        details = exc.detail if exc.code in admission.REFUSALS else {}
+        return JSONResponse({'detail':exc.code, **details},status_code=exc.status)
 
     async def archive_status():
         try:
@@ -519,6 +521,7 @@ def create_app(data_dir=None, archive=None, control_token=None, reviewer=None, a
 
     async def control_capabilities():
         value=await config()
+        value['admission']=admission.status(directory)
         value['calling']=await calling_status()
         value['calling']['recipient_policy']={channel:recipient_policy(channel) for channel in ('telegram','whatsapp','phone','sip')}
         value['calling'].update(daily_calls_remaining=outbound.daily_calls_remaining(),daily_call_units=outbound.daily_call_units(),

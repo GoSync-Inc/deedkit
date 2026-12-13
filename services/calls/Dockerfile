@@ -16,6 +16,7 @@ RUN uv sync --frozen --no-dev --no-cache && groupadd -g 10001 voiceworker && use
 COPY *.py ./
 COPY --from=frontend /frontend/dist ./frontend/dist
 ENV PATH=/app/.venv/bin:$PATH VOICE_BIND=0.0.0.0 VOICE_PORT=13842 VOICE_DATA_DIR=/data VOICE_EXTERNAL_MCP=0 VOICE_PERSIST_CREDENTIALS=1
+LABEL io.deedkit.calls.admission-block=1
 USER 10001:10001
 ARG DEEDKIT_SOURCE_SHA
 ENV DEEDKIT_SOURCE_SHA=$DEEDKIT_SOURCE_SHA

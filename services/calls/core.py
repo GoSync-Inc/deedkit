@@ -11,6 +11,7 @@ from datetime import datetime,timedelta,timezone
 from importlib.metadata import version
 from pathlib import Path
 
+import admission
 import call_events
 from models import (  # noqa: F401  (the moved names stay importable from here, W5-7a)
                     BASE_TOOL_MODELS,FLOW_TOOL_MODELS,GROK_MODEL,GROK_VOICES,KEYPAD_CHANNELS,MODEL,TOOL_MODELS,VOICES,
@@ -136,10 +137,10 @@ class VoiceService:
     def __init__(self,directory):
         directory=Path(directory)
         self.directory=directory
-        # Model key presence by name; app.py sets it (ANYM-584 voice_engine choice).
         self.engine_credentials=lambda:{}
         directory.mkdir(parents=True,exist_ok=True,mode=0o700)
         os.chmod(directory,0o700)
+        admission.initialize(directory)
         self.lock=threading.RLock()
         self.db=sqlite3.connect(directory/"voice.sqlite3",check_same_thread=False)
         os.chmod(directory/"voice.sqlite3",0o600)
@@ -318,13 +319,12 @@ class VoiceService:
                "status":"dialing" if external else "waiting_for_browser","started_at":now(),"outcome":"unresolved",
                "answers":{},"decisions":[],"consultations":[],"events":[],"tool_results":{},"summary":"","metrics":{},"review":None,
                "capture_mode":"provider_chunks_and_finalized_turns","engine":ENGINE,"transport":"external_audio" if external else "SmallWebRTC","event_storage":1}
-            self.db.execute("INSERT INTO calls VALUES (?,?,?)",(v["id"],brief_id,json.dumps(v,ensure_ascii=False)))
-            self.db.commit()
+            with admission.permit(self.directory, ServiceError), self.db:
+                self.db.execute("INSERT INTO calls VALUES (?,?,?)",(v["id"],brief_id,json.dumps(v,ensure_ascii=False)))
             return v
 
     def list_calls(self,limit=100,offset=0):
         with self.lock:
-            # History pages carry metadata; /calls/{id} returns every archived event.
             return [json.loads(r[0]) for r in self.db.execute("SELECT body FROM calls ORDER BY rowid DESC LIMIT ? OFFSET ?",(limit,offset))]
 
     def get_call(self,identity):

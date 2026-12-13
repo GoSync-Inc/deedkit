@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from fastapi.responses import JSONResponse
 
 from anymsg import AnyMsg
+import admission
 import call_events
 from build_info import build
 from core import AgentBrief, ServiceError
@@ -562,6 +563,7 @@ class AgentAPI:
             cap = self.outbound.cap_status(principal.id) if self.outbound else None
             return {
                 "service": "deedkit-calls",
+                "admission": admission.status(self.service.directory),
                 "build": build(),
                 "principal": principal.id,
                 "permissions": principal.scopes,

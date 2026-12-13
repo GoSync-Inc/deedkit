@@ -4934,7 +4934,7 @@ def test_production_md_states_the_manifest_invalid_pause_and_the_earlier_network
     assert "is refused as `network_unsafe` before the pause, the receipt or any file is written" in docs
 
 
-HALT_CALLS = 43  # every halt(...) of the tool files; a new call raises this number and adds its code to p.HALTS
+HALT_CALLS = 48  # every halt(...) of the tool files; a new call raises this number and adds its code to p.HALTS
 
 
 def halt_call_problems(source, table):
@@ -4966,6 +4966,7 @@ def test_every_halt_call_has_a_literal_code_of_the_table_and_the_table_no_unused
     # reads: scripts/release_copies.py
     # reads: scripts/release_migrations.py
     # reads: scripts/release_sessions.py
+    # reads: scripts/release_admission.py
     calls, problems = halt_call_problems([(ROOT / path).read_text() for path in p.TOOL_FILES], p.HALTS)
     assert problems == [] and calls == HALT_CALLS
 
@@ -7863,7 +7864,7 @@ class ToolHost(Deployer):
         spec = importlib.util.spec_from_file_location(f"installed_tool_{script.parent.name}", script)
         module = importlib.util.module_from_spec(spec)
         # Its tool_module() registers the release's tool modules; this checkout's entries return at teardown.
-        for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions"):
+        for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions", "release_admission"):
             self.monkeypatch.setitem(sys.modules, name, sys.modules[name])
         spec.loader.exec_module(module)
         for name, value in vars(p).items():
@@ -7924,7 +7925,8 @@ def three_file_tool(verifier, manifest=None, extra=b'"""A synthetic third tool m
     """A candidate whose production.py lists one more module, scripts/tool_extra.py, in its TOOL_FILES."""
     files = candidate_tool(verifier)
     manifest = manifest or (b'TOOL_FILES = {"scripts/production.py": "production.py", "scripts/seamless_release.py": '
-                            b'"seamless_release.py", "scripts/release_enroll.py": "release_enroll.py", '
+                            b'"seamless_release.py", "scripts/release_admission.py": "release_admission.py", '
+                            b'"scripts/release_enroll.py": "release_enroll.py", '
                             b'"scripts/release_copies.py": "release_copies.py", '
                             b'"scripts/release_migrations.py": "release_migrations.py", '
                             b'"scripts/release_sessions.py": "release_sessions.py", "scripts/tool_extra.py": "tool_extra.py"}')
@@ -7941,7 +7943,7 @@ def test_a_candidate_listing_a_third_tool_file_installs_it_deploys_with_it_and_r
     outcome = host.deploy()
     assert outcome["status"] == "tool-updated" and host.current_tool() == f"releases/{NEWEST}"
     release = host.tool / "releases" / NEWEST
-    assert sorted(path.name for path in release.iterdir()) == ["production.py", "release_copies.py", "release_enroll.py",
+    assert sorted(path.name for path in release.iterdir()) == ["production.py", "release_admission.py", "release_copies.py", "release_enroll.py",
                                                                "release_migrations.py", "release_sessions.py", "seamless_release.py",
                                                                "tool.json", "tool_extra.py"]
     assert p.read(release / "tool.json")["blobs"] == {path: git_blob(content) for path, content in host.files.items()}
@@ -7998,7 +8000,7 @@ def test_a_candidate_that_drops_a_tool_file_the_running_tool_lists_installs_its_
     outcome = host.deploy()
     assert outcome["status"] == "tool-updated" and host.current_tool() == f"releases/{dropped}"
     assert sorted(path.name for path in (host.tool / "releases" / dropped).iterdir()) == [
-        "production.py", "release_copies.py", "release_enroll.py", "release_migrations.py", "release_sessions.py", "seamless_release.py",
+        "production.py", "release_admission.py", "release_copies.py", "release_enroll.py", "release_migrations.py", "release_sessions.py", "seamless_release.py",
         "tool.json"]
     assert p.installed_tool()["sha"] == dropped and host.paused() is None
 
@@ -8025,7 +8027,7 @@ def test_a_production_py_loaded_by_its_path_runs_with_the_release_enroll_py_besi
     for path, content in TOOL.items():
         (tmp_path / Path(path).name).write_bytes(content)
     # this checkout's entries return at teardown
-    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions"):
+    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions", "release_admission"):
         monkeypatch.setitem(sys.modules, name, sys.modules[name])
     def load():
         # Unregistered, as some readers load it (deedkit admin and calendar_rotate.py register it, others do not).
@@ -8048,7 +8050,7 @@ def test_a_production_py_loaded_by_its_path_runs_with_the_release_copies_py_besi
     for path, content in TOOL.items():
         (tmp_path / Path(path).name).write_bytes(content)
     # this checkout's entries return at teardown
-    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions"):
+    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions", "release_admission"):
         monkeypatch.setitem(sys.modules, name, sys.modules[name])
     def load():
         # Unregistered, as some readers load it (deedkit admin and calendar_rotate.py register it, others do not).
@@ -8073,7 +8075,7 @@ def test_a_production_py_loaded_by_its_path_runs_with_the_release_migrations_py_
     for path, content in TOOL.items():
         (tmp_path / Path(path).name).write_bytes(content)
     # this checkout's entries return at teardown
-    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions"):
+    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions", "release_admission"):
         monkeypatch.setitem(sys.modules, name, sys.modules[name])
     def load():
         # Unregistered, as some readers load it (deedkit admin and calendar_rotate.py register it, others do not).
@@ -9753,7 +9755,7 @@ def test_reused_native_parent_placeholder_still_requires_successful_native_produ
 def test_cutover_recovery_uses_the_installed_tool_bundle_only(tmp_path, monkeypatch):
     for path, content in TOOL.items():
         (tmp_path / Path(path).name).write_bytes(content)
-    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions"):
+    for name in ("release_enroll", "release_copies", "release_migrations", "release_sessions", "release_admission"):
         monkeypatch.setitem(sys.modules, name, sys.modules[name])
 
     def load():
