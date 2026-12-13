@@ -9748,8 +9748,8 @@ def test_reused_native_parent_placeholder_still_requires_successful_native_produ
         p.verify(SHA, parent(plain))
 
 
-# spec: ANYM-443
 # reads: scripts/release_sessions.py
+# spec: ANYM-443
 def test_cutover_recovery_uses_the_installed_tool_bundle_only(tmp_path, monkeypatch):
     for path, content in TOOL.items():
         (tmp_path / Path(path).name).write_bytes(content)
