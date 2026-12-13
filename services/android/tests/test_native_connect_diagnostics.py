@@ -39,3 +39,31 @@ def test_connect_failure_is_diagnosed_before_cleanup_without_replaying_the_turn(
         assert evidence['exit_status'] in ((None, 17) if cause == 'eof' else (None,))
         assert 'PRIVATE_' not in json.dumps(result)
         assert 'turn/start' not in [r['message'].get('method') for r in calls(record)[before:]]
+
+
+# spec: ANYM-993
+def test_resume_large_history_uses_the_bound_thread_without_returning_old_turns(tmp_path):
+    config, record = live_host(tmp_path)
+    with Service(config) as service:
+        lease = service.lease()
+        first = service.finished(service.start(lease)['request_id'])
+        assert first['state'] == 'succeeded'
+
+    # A full thread/resume response is a single JSON line, including previous tool outputs.
+    binary = tmp_path / 'codex'
+    script = binary.read_text()
+    hook = 'thread=dict(id=thread_id)'
+    assert script.count(hook) == 1
+    binary.write_text(script.replace(hook, """thread=dict(id=thread_id, turns=(
+            [] if params.get('excludeTurns') is True else
+            [dict(id='old', items=[dict(type='commandExecution', aggregatedOutput='x' * (4 * 1024 * 1024))])]))"""))
+    before = len(calls(record))
+    with Service(config) as service:
+        result = service.finished(service.start(lease)['request_id'])
+        assert result['state'] == 'succeeded', result['native_session'].get('connect_failure')
+        assert result['native_session']['thread_id'] == first['native_session']['thread_id']
+    wire = [row['message'] for row in calls(record)[before:]]
+    resume, = [m['params'] for m in wire if m.get('method') == 'thread/resume']
+    assert resume['threadId'] == first['native_session']['thread_id'] and resume['excludeTurns'] is True
+    assert not any(m.get('method') == 'thread/start' for m in wire)
+    assert sum(m.get('method') == 'turn/start' for m in wire) == 1
