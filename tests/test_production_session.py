@@ -876,7 +876,7 @@ def test_rollback_of_a_pair_release_restores_both_holder_first(tmp_path, monkeyp
     assert host.ups().index(HOLDER) < host.ups().index(COLLECTOR)
 
 
-def cutover_from_applied_child(tmp_path, monkeypatch):
+def cutover_from_applied_child(tmp_path, monkeypatch, *, attach_directory="/sessions/whatsapp"):
     """A real previous release with child-only mounts and a separate attach configuration."""
     host = FirstCutoverHost(tmp_path, monkeypatch)
     holder = host.units.pop(HOLDER)
@@ -884,7 +884,10 @@ def cutover_from_applied_child(tmp_path, monkeypatch):
     target = host.project["services"].pop(HOLDER)
     child = host.units[COLLECTOR]
     host.child_config = tmp_path / "private" / "child.json"
-    host.child_config.write_text("{}")
+    host.child_config.write_text('{"account":"one","session_directory":"/sessions/whatsapp"}')
+    (host.session / "whatsapp").mkdir()
+    attach = tmp_path / "private" / "attach.json"
+    attach.write_text(json.dumps({"account": "one", "session_directory": attach_directory}))
     child["volumes"] = [*holder["volumes"][1:],
                         {"type": "bind", "source": str(host.child_config), "target": "/run/secrets/whatsapp_config",
                          "read_only": True}]
@@ -894,7 +897,9 @@ def cutover_from_applied_child(tmp_path, monkeypatch):
     host.units[HOLDER] = holder
     host.project["sessions"] = mark
     host.project["services"][HOLDER] = target
-    child["volumes"] = [holder["volumes"][0]]
+    config = {"type": "bind", "source": str(attach), "target": "/run/secrets/whatsapp_config", "read_only": True}
+    holder["volumes"].append(config)
+    child["volumes"] = [holder["volumes"][0], config]
     host.write_compose()
     host.order = []
     host.main = SHAS[1]
@@ -977,10 +982,51 @@ def test_terminal_session_at_first_attach_never_restarts_the_child(tmp_path, mon
     host = cutover_from_applied_child(tmp_path, monkeypatch)
 
     def terminal(*args):
-        (host.session / ".holder-terminal").touch()
+        (host.session / "whatsapp" / ".holder-terminal").touch()
         return ['{"event":"holder.attached"}', '{"event":"holder.session_terminal"}']
 
     monkeypatch.setattr(p, "holder_log", terminal)
     with pytest.raises(p.Refused, match="first_cutover_unrestored: .*terminal session"):
         p.apply(host.settings, SHAS[1])
     assert host.ups().count(COLLECTOR) == 1 and ("start", COLLECTOR) not in host.order
+
+
+# spec: ANYM-937
+def test_nested_terminal_marker_without_log_blocks_return_to_previous_session(tmp_path, monkeypatch):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+
+    def silent(*args):
+        (host.session / "whatsapp" / ".holder-terminal").touch()
+        return []
+
+    monkeypatch.setattr(p, "holder_log", silent)
+    with pytest.raises(p.Refused, match="first_cutover_unrestored: .*terminal session"):
+        p.apply(host.settings, SHAS[1])
+    assert host.ups().count(COLLECTOR) == 1 and ("start", COLLECTOR) not in host.order
+
+
+# spec: ANYM-937
+@pytest.mark.parametrize("path", ["/sessions/elsewhere", "/sessions/../whatsapp", "whatsapp", "/sessions/whatsapp"])
+def test_previous_session_requires_identical_real_directories_before_stop(tmp_path, monkeypatch, path):
+    host = cutover_from_applied_child(tmp_path, monkeypatch, attach_directory=path)
+    if path == "/sessions/whatsapp":
+        directory = host.session / "whatsapp"
+        directory.rename(host.session / "original")
+        directory.symlink_to("original", target_is_directory=True)
+    with pytest.raises(p.Refused, match="session directory"):
+        p.apply(host.settings, SHAS[1])
+    assert host.order == []
+
+
+# spec: ANYM-937
+def test_unreadable_terminal_marker_blocks_return_to_previous_session(tmp_path, monkeypatch):
+    host = cutover_from_applied_child(tmp_path, monkeypatch)
+    original = Path.lstat
+    def denied(path, *args, **kwargs):
+        if path.name == ".holder-terminal":
+            raise PermissionError
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, "lstat", denied)
+    with pytest.raises(p.Refused, match="session directory"):
+        p.apply(host.settings, SHAS[1])
+    assert host.order == []

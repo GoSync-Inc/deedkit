@@ -124,7 +124,10 @@ Then per account, `whatsapp1` first and `whatsapp2` only after `whatsapp1` verif
    - After Compose replaces the child, its container can be gone. For one fresh WhatsApp pair on an applied
      release, `apply` verifies the previous release's child snapshot and inputs before the first stop. It requires
      both an attached collector and a connected provider with a positive generation. A terminal session blocks
-     automatic return to child mode. On ordinary attach failure it verifies the attempted images, waits for no calls, stops the pair and confirms both exited.
+     automatic return to child mode. The old and new configs must agree on the account and session directory
+     under the same bind. The tool checks for `.holder-terminal` in that directory (usually
+     `/sessions/whatsapp`), even if the log is missing. An unreadable path or symlink blocks recovery.
+     On ordinary attach failure it verifies the attempted images, waits for no calls, stops the pair and confirms both exited.
      It rechecks the original configuration and session, scans for other openers and starts only the previous
      child on its original image. Verify that the child is receiving and the holder stopped. The resulting
      `unhealthy` rollback keeps both members as above. If the evidence fails, `first_cutover_unrestored`

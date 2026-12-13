@@ -3263,6 +3263,28 @@ def holder_child(project, item, collector):
     return None
 
 
+def check_child_session(mounts, owner, reader):
+    """The WhatsApp terminal marker lives in the configured session directory inside /sessions."""
+    try:
+        config = "/run/secrets/whatsapp_config"
+        if reader[config] != owner[config]:
+            raise ValueError
+        old, new = (read(unit[config]) for unit in (mounts, owner))
+        relative = Path(old["session_directory"]).relative_to("/sessions")
+        directory = Path(mounts["/sessions"]) / relative
+        if (new["session_directory"] != old["session_directory"] or old["account"] != new["account"]
+                or ".." in relative.parts or directory.resolve(strict=True) != directory
+                or not stat.S_ISDIR(directory.stat().st_mode)):
+            raise ValueError
+        try:
+            (directory / ".holder-terminal").lstat()
+        except FileNotFoundError:
+            return
+    except (TypeError, ValueError, KeyError, OSError, RuntimeError):
+        raise Refused("cannot verify the previous WhatsApp session directory") from None
+    raise Refused("terminal session requires operator recovery")
+
+
 def prior_child(project, item, release, holder, receipt, documents):
     """Return the exact applied child Compose command or refuse. The cutover's own before-file already has
     the new mounts. Only the preceding applied release can supply the original session and child configuration."""
@@ -3293,9 +3315,9 @@ def prior_child(project, item, release, holder, receipt, documents):
             or child["image"] != identity["image"] or child["labels"].get(INPUT_LABEL) != recorded["digest"]
             or digest(service_definition(child)) != recorded["parts"]["compose"]):
         raise Refused("previous child does not match its image, inputs or session")
-    if os.path.lexists(Path(mounts['/sessions']) / ".holder-terminal"):
-        raise Refused("terminal session requires operator recovery")
     check_inputs(project, {"inputs": {collector: recorded}}, document)
+    reader = {target: source for source, target in binds(documents[name]["services"][collector])}
+    check_child_session(mounts, owner, reader)
     if json.loads(run(["docker", "image", "inspect", identity["image"]]))[0]["Id"] != identity["image"]:
         raise Refused("previous child image missing")
     return command, child
