@@ -11276,48 +11276,11 @@
           }
         },
         {
-          "if": {
+          "else": {
             "properties": {
-              "action": {
-                "const": "result"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "request_id": {
+              "image_id": {
                 "type": "null"
               }
-            }
-          }
-        },
-        {
-          "else": {
-            "properties": {
-              "image_attachment_id": false,
-              "image_base64": false
-            }
-          },
-          "if": {
-            "properties": {
-              "action": {
-                "const": "message"
-              }
-            }
-          },
-          "then": {
-            "not": {
-              "required": [
-                "image_attachment_id",
-                "image_base64"
-              ]
-            }
-          }
-        },
-        {
-          "else": {
-            "properties": {
-              "image_id": false
             }
           },
           "if": {
@@ -11329,13 +11292,67 @@
           },
           "then": {
             "properties": {
-              "request_id": {
-                "type": "null"
+              "image_id": {
+                "type": "string"
               }
             },
             "required": [
               "image_id"
             ]
+          }
+        },
+        {
+          "else": {
+            "properties": {
+              "image_attachment_id": {
+                "type": "null"
+              },
+              "image_base64": {
+                "type": "null"
+              }
+            }
+          },
+          "if": {
+            "properties": {
+              "action": {
+                "const": "message"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "properties": {
+                "image_attachment_id": {
+                  "type": "string"
+                },
+                "image_base64": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "image_attachment_id",
+                "image_base64"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "action": {
+                "enum": [
+                  "image",
+                  "result"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "request_id": {
+                "type": "null"
+              }
+            }
           }
         }
       ],
@@ -11356,18 +11373,45 @@
           "type": "string"
         },
         "image_attachment_id": {
-          "maxLength": 256,
-          "minLength": 1,
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image Attachment Id"
         },
         "image_base64": {
-          "maxLength": 349528,
-          "minLength": 4,
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 349528,
+              "minLength": 4,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image Base64"
         },
         "image_id": {
-          "pattern": "^[0-9a-f]{64}$",
-          "type": "string"
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image Id"
         },
         "request_id": {
           "anyOf": [

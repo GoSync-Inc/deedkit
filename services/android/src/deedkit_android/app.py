@@ -287,7 +287,8 @@ def create_app(config_path, agent_url=None):
             if principal.task_only and operation == 'agent' and (
                     not isinstance(raw, dict) or raw.get('action') not in ('fetch', 'read_receipt')):
                 raise Refused('conversation_only', 403)
-            args = SCHEMAS[operation].model_validate(raw).model_dump()
+            model = bb_conversation.ResolvedTaskCall if operation == 'task' else SCHEMAS[operation]
+            args = model.model_validate(raw).model_dump()
         except ValidationError as invalid:
             raise Refused("invalid_arguments", 422, field_errors(invalid, SCHEMAS[operation])) from None
         except ValueError:

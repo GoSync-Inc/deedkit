@@ -103,7 +103,7 @@ def arguments(tool, value, known_tools):
             continue
         # ANYM-972: the agent's fields belong to one action each; a start-only default injected into a get or stop
         # would be refused, so the backend alone applies them.
-        if tool.get('name') == 'android_agent':
+        if tool.get('name') in ('android_agent', 'android_task'):
             continue
         if key not in result and "default" in prop:
             result[key] = deepcopy(prop["default"])

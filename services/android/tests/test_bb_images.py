@@ -129,3 +129,21 @@ def test_soft_stop_and_updated_picture_enter_same_active_thread_without_stopping
     assert [text for _, text in tells] == [words, change['text']]
     assert all(args[:5] == ['thread', 'tell', TARGET['thread_id'], '--mode', 'auto'] for args, _ in tells)
     assert '--image' in tells[-1][0]
+
+
+# spec: ANYM-1008
+def test_only_the_gateway_can_resolve_a_chat_image_and_forward_larger_originals(backend):  # noqa: F811
+    from deedkit_android.bb_conversation import TaskCall
+    from pydantic import ValidationError
+
+    config, bb = backend
+    buf = io.BytesIO()
+    Image.new('RGB', (360, 360)).save(buf, 'PNG', compress_level=0)
+    encoded = base64.b64encode(buf.getvalue()).decode()
+    args = dict(text='Use this attachment', request_id=str(uuid.uuid4()))
+    with pytest.raises(ValidationError):
+        TaskCall(device_id='home', action='message', **args, image_base64=encoded)
+    with TestClient(create_app(config)) as client:
+        assert post(client, 'message', **args, image_attachment_id='archive-only').status_code == 422
+        assert not bb.calls
+        assert post(client, 'message', **args, image_base64=encoded).json()['delivery'] == 'sent'

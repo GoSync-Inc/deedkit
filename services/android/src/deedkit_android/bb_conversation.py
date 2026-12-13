@@ -43,13 +43,16 @@ class TaskCall(Strict):
          'then': {'required': ['image_id'], 'properties': {'image_id': {'type': 'string'}}},
          'else': {'properties': {'image_id': {'type': 'null'}}}},
         {'if': {'properties': {'action': {'const': 'message'}}},
-         'else': {'properties': {'image_base64': {'type': 'null'}}}},
+         'then': {'not': {'required': ['image_attachment_id', 'image_base64'],
+                          'properties': {'image_attachment_id': {'type': 'string'}, 'image_base64': {'type': 'string'}}}},
+         'else': {'properties': {'image_base64': {'type': 'null'}, 'image_attachment_id': {'type': 'null'}}}},
         {'if': {'properties': {'action': {'enum': ['image', 'result']}}},
          'then': {'properties': {'request_id': {'type': 'null'}}}},
     ]}}
     device_id: str
     action: Literal['message', 'status', 'result', 'receipt', 'image']
-    image_base64: str | None = Field(default=None, min_length=1, max_length=5592408)
+    image_attachment_id: str | None = Field(default=None, min_length=1, max_length=256)
+    image_base64: str | None = Field(default=None, min_length=4, max_length=349528)
     image_id: str | None = Field(default=None, pattern=r'^[a-f0-9]{64}$')
     request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
     text: str | None = Field(default=None, min_length=1, max_length=32768, pattern=r"\S")
@@ -60,17 +63,25 @@ class TaskCall(Strict):
         if not isinstance(value, dict):
             return value
         fields = {'message': {'request_id', 'text'}, 'receipt': {'request_id'}, 'status': set(), 'result': set(), 'image': {'image_id'}}
+        if value.get('image_attachment_id') is not None and value.get('image_base64') is not None:
+            raise ValueError('one_image_source_required')
         required = fields.get(value.get('action'))
         if required is not None:
             errors = [{'type': 'missing', 'loc': (key,), 'input': value}
                       for key in sorted(required) if value.get(key) is None]
             errors += [{'type': 'extra_forbidden', 'loc': (key,), 'input': value[key]}
-                       for key in ('request_id', 'text', 'image_id', 'image_base64') if key not in required and value.get(key) is not None
-                       and not (value.get('action') == 'message' and key == 'image_base64')
+                       for key in ('request_id', 'text', 'image_id', 'image_base64', 'image_attachment_id') if key not in required and value.get(key) is not None
+                       and not (value.get('action') == 'message' and key in ('image_base64', 'image_attachment_id'))
                        and not (value.get('action') == 'status' and key == 'request_id')]
             if errors:
                 raise ValidationError.from_exception_data(cls.__name__, errors)
         return value
+
+
+class ResolvedTaskCall(TaskCall):
+    """The gateway resolves a permitted original to bytes before calling the private host."""
+    image_attachment_id: None = None
+    image_base64: str | None = Field(default=None, min_length=4, max_length=5592408)
 
 
 def private_json(path):

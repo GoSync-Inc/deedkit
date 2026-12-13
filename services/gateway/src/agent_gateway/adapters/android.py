@@ -42,6 +42,7 @@ def caller_capabilities(result):
 
 async def task_image(dispatch, key, args, route, caps):
     """Never accept remote URLs. Resolve attachment IDs with the same caller and module selection."""
+    args = {k: v for k, v in args.items() if v is not None or k not in ('image_base64', 'image_attachment_id', 'image_id')}
     if not any(field in args for field in ('image_base64', 'image_attachment_id', 'image_id')):
         return args
     if (caps.get('bb_conversation') or {}).get('images') is not True:
