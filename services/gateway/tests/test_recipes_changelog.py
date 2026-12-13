@@ -227,6 +227,7 @@ def test_an_empty_call_answers_as_before_plus_recipe_ids_and_revision(gateway):
     from agent_gateway.recipes import CHANGELOG
 
     app, _, write, _ = gateway
+    write.backend_grants["messaging"] = ["read", "send"]
     write(with_send)
     with TestClient(app) as client:
         result = call(client, "platform_capabilities")["structuredContent"]
@@ -245,6 +246,7 @@ def test_an_empty_call_answers_as_before_plus_recipe_ids_and_revision(gateway):
 # spec: ANYM-964
 def test_module_recipes_are_identical_on_every_path_and_filtered_by_key(gateway):
     app, _, write, _ = gateway
+    write.backend_grants["messaging"] = ["read", "send"]
     write(lambda v: (with_send(v), v["profiles"]["reader"]["tools"].append("platform_call_tool")))
     with TestClient(app) as client:
         answers = [call(client, "platform_capabilities", {"module": "messaging"}, path=path)["structuredContent"]

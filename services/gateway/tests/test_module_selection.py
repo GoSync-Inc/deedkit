@@ -51,6 +51,7 @@ def gateway(tmp_path):
     value["principals"] = [principal(tmp_path, "a", MODULES), principal(tmp_path, "b", MODULES)]
     path = tmp_path / "policy.json"
     requests, down = [], set()
+    backend_grants = dict(GRANTS)
 
     def handler(module):
         def respond(request):
@@ -58,7 +59,7 @@ def gateway(tmp_path):
             if request.url.path == "/v1/capabilities" and module in down:
                 return httpx.Response(503, json={"error": "service_unavailable"})
             if request.url.path == "/v1/capabilities":
-                return httpx.Response(200, json={"permissions": GRANTS[module]})
+                return httpx.Response(200, json={"permissions": backend_grants[module]})
             return httpx.Response(200, json={"items": [], "coverage": "unknown"})
         return httpx.MockTransport(respond)
 
@@ -72,6 +73,7 @@ def gateway(tmp_path):
     value["revision"] = 0
     write()
     write.down = down  # modules whose backend reports not ready
+    write.backend_grants = backend_grants
     app = create_app(path, "http://testserver", transports={m: handler(m) for m in MODULES})
     return app, value, write, requests
 

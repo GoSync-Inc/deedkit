@@ -30,12 +30,11 @@ CATALOG["platform_capabilities"] = {
     "module": "gateway",
     "operation": "capabilities",
     "scopes": [],
-    "description": "Authorized modules, backend availability and connection paths. Read modules_available. Optional when tool schemas are known. "
-    "Frequent work uses /mcp/modules/android or /mcp/modules/messaging with the same key for direct calls. "
-    "Occasional work uses /mcp/compact with platform_search_tools(detail=full) then platform_call_tool. "
-    "Reuse schemas and request IDs. tool_paths lists alternatives. If discovery.catalog differs from Catalog below, "
-    "ask once to reconnect the DeedKit MCP client. Coverage may be unknown. "
-    "module scopes compact overview and adds recipes; since adds whats_new after changelog_revision. Example: {}",
+    "description": "Check modules_available for backend availability and direct paths. Use tool_paths for alternatives. "
+    "On /mcp/compact use platform_search_tools(detail=full) then platform_call_tool. "
+    "If discovery.catalog differs from Catalog below, "
+    "refresh tools/list first. If still stale, ask once to reconnect the DeedKit MCP client. Coverage may be unknown. "
+    "For a module guide, pass module to get its recipes. Pass the last saved changelog_revision as since for whats_new. Example: {}",
     "inputSchema": {"type": "object", "properties": {
         # The deployable modules, as dispatch.MODULE_PURPOSES names them (a test holds the two equal).
         "module": {"type": "string", "enum": ["agents", "android", "calendar", "calls", "messaging", "recordings"]},
