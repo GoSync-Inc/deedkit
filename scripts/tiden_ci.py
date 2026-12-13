@@ -142,12 +142,11 @@ CLI_TIMEOUT = 120
 CI_RELEASE_DEADLINE = 270
 CI_RECORD_MARGIN = 10
 RELEASE_RECEIPT = "tiden-release-receipt.json"
-# After a published run fails, its failures grouped by message (`run triage`, no baseline), as advisory summary lines
-# (TIDEN-CI.md). The call ends PUBLISH_MARGIN before the publish step's 3-minute timeout (checks.yml step `publish`),
-# measured from the script's start, so a slow triage never turns into a killed publish step.
+# Match the publish step in checks.yml. Extra time for slow live docs must not extend
+# the advisory failure triage window (ANYM-542, measured from script start).
+PUBLISH_STEP_LIMIT = 300
 TRIAGE = "tiden-triage.json"
-PUBLISH_STEP_LIMIT = 180
-PUBLISH_MARGIN = 30
+TRIAGE_DEADLINE = 150
 TRIAGE_TIMEOUT = 60
 TRIAGE_MINIMUM = 10
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f-\x9f]")
@@ -1033,7 +1032,7 @@ def wait_for_live_doc(call, seq, deadline):
         if result.get("liveDocStatus") in {"succeeded", "failed", "skipped"}:
             return result
         if attempt < 19:
-            time.sleep(min(6, max(0, deadline - time.monotonic())))
+            time.sleep(min(10, max(0, deadline - time.monotonic())))
     return result
 
 
@@ -1147,7 +1146,7 @@ class TriageUnavailable(RuntimeError):
 
 
 def triage_budget(started: float, now: float) -> float:
-    return min(TRIAGE_TIMEOUT, PUBLISH_STEP_LIMIT - PUBLISH_MARGIN - (now - started))
+    return min(TRIAGE_TIMEOUT, TRIAGE_DEADLINE - (now - started))
 
 
 def plain(text: str) -> str:
