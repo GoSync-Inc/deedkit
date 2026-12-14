@@ -718,10 +718,9 @@ def admit(c,account,chat):
     if policy_blocks(policy):raise APIError('sending_disabled',409)
     from .collector_state import CollectorState
     if not CollectorState.allows(policy,chat['provider_chat']):raise APIError('not_found',404)
-    connected=c.execute('''SELECT l.expires_at>clock_timestamp() AS active,h.operations
-        FROM collector_leases l JOIN collector_health h USING(account) WHERE l.account=%s''',
-        (account,)).fetchone()
-    if connection_blocks(connected):raise APIError('sender_not_ready',409)
+    from . import send_admission
+    # May defer only before a new row. A known request_id already returned its receipt.
+    send_admission.require_ready(c,account)
     c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('outgoing-account:'+account,))
     count=c.execute("SELECT count(*) AS n FROM outgoing_messages WHERE account=%s AND created_at>clock_timestamp()-interval '1 minute'",
         (account,)).fetchone()['n']
