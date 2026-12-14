@@ -203,6 +203,28 @@ def test_whatsapp_short_reply_respects_complete_stanza_and_participant(seeded):
 
 
 # spec: ANYM-253
+def test_deleted_exact_whatsapp_reference_never_falls_back_to_another_message(seeded):
+    s,_,_=seeded
+    ar=Archive(s)
+    ar.register('wa-exact','whatsapp','Synthetic archive',discover=True)
+    key=s.issue_key('exact-reader',['wa-exact'])
+    group='10003@g.us'
+    def add(mid,sender,ref=None):
+        return ar.ingest(event(account='wa-exact',platform='whatsapp',chat=group,
+            provider_id=mid,sender=sender,metadata={'reply_to_provider_id':ref} if ref else {}))['message']
+    primary=add('COMPETE','22@lid')
+    add(f'false_{group}_COMPETE_11@lid','11@lid')
+    reply=add(f'false_{group}_QUESTION_33@lid','33@lid','COMPETE')
+    assert reply_to_of(s.search(key,compact=True),reply)['message_id']==primary
+    with s.pool.connection() as c:
+        c.execute('UPDATE messages SET deleted=true WHERE id=%s',(primary,))
+    for view in ('conversation','archive'):
+        assert reply_to_of(s.search(key,compact=True,view=view),reply) is None
+        anchor=render('get_context',s.get_context(key,reply,compact=True,view=view),'compact')['message']
+        assert anchor['reply_to_provider_id']=='COMPETE' and 'reply_to' not in anchor
+
+
+# spec: ANYM-253
 def test_reply_to_sender_name_ignores_a_deleted_profile_source(replies):
     s,key,add=replies
     target=add('100','10',1,body='Исходное',sender='7')

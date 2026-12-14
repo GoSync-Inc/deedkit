@@ -224,8 +224,9 @@ def reply_context(c, p, rows):
             THEN m.provider_id=r.ref||'_'||m.sender
             ELSE position('@' in substr(m.provider_id,length(r.ref)+2))>0 END))"""
     found={}
+    deleted_exact=set()
     for exact in (True,False):
-        todo=[(i,r) for i,r in enumerate(asking) if i not in found
+        todo=[(i,r) for i,r in enumerate(asking) if i not in found and i not in deleted_exact
             and (exact or r.get('platform')=='whatsapp' and r.get('provider_chat_id'))]
         if not todo:
             continue
@@ -241,11 +242,16 @@ def reply_context(c, p, rows):
               AND '''+('m.provider_id=r.ref' if exact else native)+'''
             GROUP BY r.idx HAVING count(*)=1)
             SELECT t.idx,m.id,m.account,m.chat,m.provider_id,m.sender,left(m.body,400) AS body,nullif(sp.display_name,'') AS sender_name
-            FROM targets t JOIN messages m ON m.id=t.id AND NOT m.deleted
+            FROM targets t LEFT JOIN messages m ON m.id=t.id AND NOT m.deleted
             LEFT JOIN sender_profiles sp ON sp.account=m.account AND sp.chat=m.chat AND sp.sender=m.sender
               AND EXISTS(SELECT 1 FROM messages source WHERE source.id=sp.source_message
                 AND source.account=m.account AND source.chat=m.chat AND source.sender=m.sender AND NOT source.deleted)''',
                 [*map(list,zip(*refs)),*scope]).fetchall():
+            # A tombstone blocks fallback but contributes no text or sender metadata.
+            if hit['id'] is None:
+                if exact:
+                    deleted_exact.add(hit['idx'])
+                continue
             if not exact and not native_reply_matches(asking[hit['idx']],hit):
                 continue
             found[hit['idx']]=hit
