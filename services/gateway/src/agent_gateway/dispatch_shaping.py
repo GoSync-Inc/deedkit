@@ -35,13 +35,19 @@ CALENDAR_CONSTRAINTS = {
 }
 
 
-def send_recovery(detail, values):
+def send_recovery(detail, values, qualify):
     """Only the caller's action key can find this send. The HTTP request_id is a trace ID."""
     key = values.get("request_id")
     if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{8,128}", key) or key.startswith("agent-child:"):
         return detail
-    return {**detail, "next_call": {"tool": "get_send_status", "arguments": {"request_id": key},
-                                    "caller_supplies": []}}
+    step = {"tool": "get_send_status", "arguments": {"request_id": key}, "caller_supplies": []}
+    lookup = qualify({"next_call": step})
+    if "next_call" not in lookup:
+        return detail
+    # Present the actionable key before the HTTP diagnostics to readers of the serialized error.
+    hint = ("Check status once using next_call.arguments.request_id exactly as given. "
+            "Any top-level request_id is only an HTTP trace. Never resend, even on not_found.")
+    return {**lookup, "hint": hint, **detail}
 
 
 # A request key that names something the caller already chose (an ID, an account, a mode); any other string the

@@ -39,6 +39,10 @@ def test_unknown_send_offers_only_the_original_status_lookup(tmp_path, transport
         assert SEND["text"] not in json.dumps(error) and SEND["chat_id"] not in json.dumps(error)
         if failure == "unavailable":
             assert error["request_id"] == REQUEST_ID  # HTTP correlation only
+            assert "HTTP trace" in error["hint"]
+        assert "next_call.arguments.request_id" in error["hint"]
+        assert SEND["request_id"] not in error["hint"]
+        assert "not_found" in error["hint"]
         step = error["next_call"]
         lookup = {"request_id": SEND["request_id"]}
         assert step == {"tool": status, "arguments": lookup, "caller_supplies": []}
@@ -56,4 +60,5 @@ def test_unknown_send_omits_hidden_or_unusable_status_step(tmp_path, key):
     with TestClient(app) as client:
         error = client.post("/v1/messages_send_message", headers=HEADERS, json={**SEND, "request_id": key}).json()
     assert error["error"] == "mutation_outcome_unknown" and "next_call" not in error
+    assert "hint" not in error
     assert [p for p, _ in seen] == ["/v1/send_message"]

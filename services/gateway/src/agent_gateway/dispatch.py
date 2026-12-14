@@ -810,7 +810,8 @@ class Dispatch:
                 **{key: diagnostics[key] for key in FAILURE_FIELDS if key in diagnostics},
             }
             if module == "messaging" and tool["operation"] == "send_message":
-                error.detail = self.next_call(send_recovery(error.detail, values), current, principal, caps)
+                error.detail = send_recovery(error.detail, values,
+                                             lambda step: self.next_call(step, current, principal, caps))
             if module == "android" and tool["operation"] in {"execute", "run_flow", "courier_chat", "courier_call_sheet"}:
                 error.detail.update(request_id=values["request_id"],
                                     next_action="read_android_get_operation_with_original_request_id")
