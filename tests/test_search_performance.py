@@ -864,3 +864,45 @@ def test_both_context_snapshots_bound_account_lookups_and_skip_compilation(seede
     for setting, plan in snapshots:
         assert visited(plan, {'accounts'}) < 100, scans(plan)
         assert setting == 'off'
+
+
+# spec: ANYM-273
+def test_forward_ranking_skips_unrelated_keyword_hits(seeded):
+    store,_,key=seeded
+    with store.pool.connection() as c:
+        c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+            SELECT 'unrelated-'||n,'telegram-demo','telegram-demo-chat',n::text,'fixture',
+                'ordinary meeting',now()+n*interval '1 second' FROM generate_series(1,400) n""")
+    with store.authorized(key,'search') as (c,p):
+        measured=Measured(c)
+        page=search(store,measured,p,query='ordinary meeting',limit=5)
+    assert len(page['items'])==5 and page['next_cursor']
+
+    def ranked(node):
+        if node['Node Type']=='WindowAgg':
+            yield node['Actual Rows']*node['Actual Loops']
+        for child in node.get('Plans',[]):
+            yield from ranked(child)
+
+    assert measured.plans and not any(rows for plan in measured.plans for rows in ranked(plan))
+
+
+# spec: ANYM-200
+def test_chronological_search_scores_only_the_page_and_lookahead(seeded,monkeypatch):
+    from messaging_service.search_query import SearchPlan
+    store,_,key=seeded
+    rank=SearchPlan.rank
+    with store.pool.connection() as c:
+        c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+            SELECT 'score-'||n,'telegram-demo','telegram-demo-chat',n::text,'fixture',
+                'ordinary meeting',now()+n*interval '1 second' FROM generate_series(1,100) n""")
+    with store.authorized(key,'search') as (c,p):
+        expected=search(store,c,p,query='ordinary meeting',order='relevance',limit=5)
+        with c.transaction(force_rollback=True):
+            c.execute('CREATE TEMP SEQUENCE rank_calls')
+            def counted(plan,alias,text_sql=None):
+                return "("+rank(plan,alias,text_sql)+"+0*nextval('rank_calls'))"
+            monkeypatch.setattr(SearchPlan,'rank',counted)
+            page=search(store,c,p,query='ordinary meeting',order='desc',limit=5)
+            assert [(r['id'],r['score']) for r in page['items']]==[(r['id'],r['score']) for r in expected['items']]
+            assert 5<=c.execute('SELECT last_value FROM rank_calls').fetchone()['last_value']<=6

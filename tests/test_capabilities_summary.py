@@ -174,3 +174,15 @@ def test_rest_capabilities_default_to_summary(seeded):
         rest=client.post('/v1/capabilities',headers={'Authorization':'Bearer '+key},json={}).json()
         assert rest==structured(rpc(client,key,'capabilities',{}))
     assert rest['detail']=='summary' and len(json.dumps(rest))<=1500
+
+
+# spec: ANYM-270
+def test_read_admission_sections_skip_dataset_and_keep_the_full_contract(seeded,monkeypatch):
+    store,_,key=seeded
+    names=['identity','tool_manifest']
+    from messaging_service.capabilities import capability_view
+    keys=[key,all_permissions_key(store),store.issue_key('narrow',['telegram-demo'],chats=['telegram-demo-chat'])]
+    expected=[capability_view(store.capabilities(token),sections=names) for token in keys]
+    monkeypatch.setattr(store,'dataset',lambda *a:pytest.fail('admission fetched archive coverage'))
+    for token,full in zip(keys,expected):
+        assert store.capabilities(token,sections=names)==full

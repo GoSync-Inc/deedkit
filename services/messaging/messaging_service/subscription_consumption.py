@@ -27,6 +27,7 @@ class _Admission:
             raise APIError('service_busy', 503)
         self.lock = threading.Lock()
         self.empty_read = None
+        self.empty_receipt = None
         self.closed = False
         self.reading = False
 
@@ -206,6 +207,23 @@ def fetch_subscription_events(store, c, p, subscription_id, *, limit=50):
     if not page['items'] and not moved or 'subscription-ack' not in p['permissions']:
         page['positions'] = server_positions(c, row, consumption['acked_through'])
         return page
+    binding = (row['id'], p['id'], p['key_id'], p['scope_version'], p['key_permission_version'],
+               row['version'], consumption['version'], consumption['acked_through'], page['next_after'],
+               *((module['acked_through'], page['module']['next_after']) if module else ()))
+    # An empty page may advance over excluded matches. Reuse only this wait's own
+    # receipt after a fresh authorized read, with identical scope, versions and cursors.
+    wait = getattr(READ_SCOPE, 'admission', None)
+    hidden = wait is not None and not page['items'] and not (page.get('module') or {}).get('items')
+    if hidden and wait.empty_receipt is not None:
+        previous, receipt = wait.empty_receipt
+        if previous == binding:
+            retained = c.execute('''SELECT expires_at FROM subscription_receipts WHERE receipt_hash=%s
+                AND expires_at>clock_timestamp() AND ack_result IS NULL''',
+                (hashlib.sha256(receipt.encode()).hexdigest(),)).fetchone()
+            if retained:
+                page.update(receipt=receipt, receipt_expires_at=retained['expires_at'].isoformat(),
+                    positions=server_positions(c, row, consumption['acked_through']))
+                return page
     c.execute('''DELETE FROM subscription_receipts WHERE subscription=%s
         AND expires_at<=clock_timestamp()-%s::interval''', (row['id'], _EXPIRED_RECEIPT_KEPT))
     # Repeated unacknowledged polls must not lock the consumer out: the newest page always
@@ -218,10 +236,9 @@ def fetch_subscription_events(store, c, p, subscription_id, *, limit=50):
         scope_version,key_permission_version,subscription_version,consumption_version,
         after_position,through_position''' + (',module_after_position,module_through_position' if module else '') +
         ''') VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s''' + (',%s,%s' if module else '') + ') RETURNING expires_at',
-        (hashlib.sha256(receipt.encode()).hexdigest(), row['id'], p['id'], p['key_id'],
-         p['scope_version'], p['key_permission_version'], row['version'], consumption['version'],
-         consumption['acked_through'], page['next_after'],
-         *((module['acked_through'], page['module']['next_after']) if module else ()))).fetchone()
+        (hashlib.sha256(receipt.encode()).hexdigest(), *binding)).fetchone()
+    if hidden:
+        wait.empty_receipt = binding, receipt
     page.update(receipt=receipt, receipt_expires_at=issued['expires_at'].isoformat(),
         positions=server_positions(c, row, consumption['acked_through']))
     return page

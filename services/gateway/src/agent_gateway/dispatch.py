@@ -284,7 +284,7 @@ class Dispatch:
         action = tool.get("required_action")
         return not action or action in self.actions(snapshot, agent, caps, account)
 
-    async def backend_capabilities(self, snapshot, agent, module, timeout=2, operation="capabilities"):
+    async def backend_capabilities(self, snapshot, agent, module, timeout=2, operation="capabilities", *, admission=False):
         target = snapshot["deployment"]["backends"].get(module)
         if target != self.clients.deployment["backends"].get(module):
             raise Denied("backend_configuration_requires_restart", 503)
@@ -295,8 +295,12 @@ class Dispatch:
             return dict(agents.ADMISSION_CAPABILITIES)
         try:
             async with asyncio.timeout(timeout):
-                result = (await self.full_capabilities(module, credential) if operation == 'capabilities'
-                          else await self.clients.call(module, operation, credential, {}))
+                if module == "messaging" and admission:
+                    result = await self.messaging_capabilities(credential, {"sections": ["identity", "tool_manifest"]})
+                elif operation == "capabilities":
+                    result = await self.full_capabilities(module, credential)
+                else:
+                    result = await self.clients.call(module, operation, credential, {})
         except TimeoutError:
             error = Denied("backend_unavailable", 503)
             error.detail = {"error": "backend_unavailable", "reason": "capabilities_timeout"}
@@ -311,12 +315,15 @@ class Dispatch:
         `detail` rejects the argument, so it is asked once more with none, as before."""
         if module != "messaging":
             return await self.clients.call(module, "capabilities", credential, {})
+        return await self.messaging_capabilities(credential, {"detail": "full"})
+
+    async def messaging_capabilities(self, credential, args):
         try:
-            return await self.clients.call(module, "capabilities", credential, {"detail": "full"})
+            return await self.clients.call("messaging", "capabilities", credential, args)
         except Denied as error:
             if error.code != "backend_denied" or (getattr(error, "detail", None) or {}).get("error") != "invalid_parameters":
                 raise
-        return await self.clients.call(module, "capabilities", credential, {})
+        return await self.clients.call("messaging", "capabilities", credential, {})
 
     def selected(self, agent, revision, route):
         """The modules an MCP route may use: its path's modules narrowed by the principal's selection; None = all."""
@@ -715,6 +722,13 @@ class Dispatch:
             if tool['module'] == 'android' and tool['operation'] == 'task':
                 return await self.backend_capabilities(snapshot, agent, 'android', timeout=6,
                                                        operation='task_capabilities')
+            # Always ask the backend again. Without local messenger actions neither
+            # this read nor its suggested next calls can depend on account opt-ins.
+            if (tool["module"] == "messaging" and read_only
+                    and tool["operation"] in ("search", "get_messages", "get_context", "list_chats",
+                                               "get_subscription_events", "wait_for_subscription_events")
+                    and not self.policy.actions(snapshot, agent)):
+                return await self.backend_capabilities(snapshot, agent, "messaging", timeout=6, admission=True)
             return await self.backend_capabilities(snapshot, agent, tool["module"], timeout=6)
         except Denied as error:
             if error.code == "backend_unavailable":
