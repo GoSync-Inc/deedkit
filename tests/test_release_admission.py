@@ -2,6 +2,8 @@
 import fcntl
 import json
 import os
+from pathlib import Path
+import re
 import signal
 import time
 
@@ -42,6 +44,23 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setattr(p, "run", run)
     monkeypatch.setattr(p, "active_calls", lambda _: [])
     return settings, block, state
+
+
+# spec: ANYM-913, ANYM-443
+def test_call_admission_enrollment_preserves_applied_digest_and_bootstraps_all_tool_files(host):
+    settings, _, _ = host
+    previous = {k: v for k, v in settings.items() if k != "call_signaling"}
+    assert p.settings_digest(settings) == p.settings_digest(previous)
+    assert p.settings_digest({**settings, "projects": [VOICE]}) != p.settings_digest(previous)
+
+    # The manual bootstrap copies the modules, then records each path and its matching blob.
+    docs = (Path(__file__).resolve().parents[1] / "docs/operations/production.md").read_text()
+    block = docs.split("Bootstrap, once, by hand", 1)[1].split("sudo chmod 0644", 1)[0]
+    copied = block.split("for f in ", 1)[1].split("; do", 1)[0].split()
+    recorded = re.findall(r'"(scripts/[^"]+\.py)": "%s"', block)
+    resolved = re.findall(r'rev-parse \$sha:(scripts/[^)]+\.py)\)', block)
+    assert sorted(copied) == sorted(p.TOOL_FILES.values())
+    assert recorded == resolved and sorted(recorded) == sorted(p.TOOL_FILES)
 
 
 # spec: ANYM-913

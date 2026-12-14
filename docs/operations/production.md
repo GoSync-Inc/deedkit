@@ -3360,11 +3360,26 @@ project's receipt separately after upgrading or rolling back Calls.
 
 With no `call_signaling` in production.json all runtime services count, including API,
 file maintenance and subscriptions. This blocks new calls during unrelated changes.
-Before the production tool update, save the private config for undo, set
-`"call_signaling": ["telegram"]` on the host that has that service, validate the
-names, read back the config and retain a receipt. Include `telegram-holder` at its
-cutover. The paired holder inherits protection from its collector in either case.
-Keep the prior config and tool together for rollback. Do not change active receipts.
+For the first upgrade, leave the private configuration unchanged until the new tool is active.
+The previous tool includes a newly added `call_signaling` key in the configuration digest.
+It would halt on drift before it could update itself.
+
+1. Save the private config and current tool identity together. Reserve the deployment window,
+   stop only the autodeploy timer and wait for any outstanding deployment to finish. Check
+   the existing pause and the applied baseline. Respect any independent pause.
+2. With the old config, require a dry run predicting the exact tool update. The pause file
+   makes even a dry run return `paused`, so release only the window's own pause while the
+   timer is stopped. Run the ordinary locked deploy once. Require `tool-updated` for the
+   approved SHA and verify its active files and self-test. On any other result, keep the
+   window closed and reconcile the state before changing configuration.
+3. Under the pause and deployment locks, set `"call_signaling": ["telegram"]` on the host
+   with that service. Validate service names and read back the config. With the new tool,
+   require the original applied digest, successful self-test and no configuration drift.
+   Record the result. Release the window's own pause, check the dry run before application
+   and restore the timer to its previous state. Preserve the pause on failure.
+4. At Telegram cutover include `telegram-holder`. The paired holder inherits protection
+   from its collector in either case. For a tool rollback restore the matching prior config
+   under the pause before activating the previous tool. Preserve the original receipts.
 
 `admission_lock_busy` means the operator could not wait out a shared lock within
 30 seconds. Investigate a stuck Calls process before retrying. `admission_unverified`
@@ -3533,15 +3548,16 @@ with the timer paused (`<mirror>` is `<plan A state>/deploy-source.git`):
 ```sh
 sha=<40-character main sha>; root=/usr/local/lib/deedkit; release=$root/releases/$sha
 sudo install -d -o root -g root -m 0755 $root/releases $release
-for f in production.py seamless_release.py release_enroll.py release_copies.py release_migrations.py release_sessions.py; do  # TOOL_FILES
+for f in production.py seamless_release.py release_enroll.py release_copies.py release_migrations.py release_admission.py release_sessions.py; do  # TOOL_FILES
   sudo git -C <mirror> cat-file blob $sha:scripts/$f | sudo tee $release/$f >/dev/null
 done
-printf '{"sha": "%s", "blobs": {"scripts/production.py": "%s", "scripts/seamless_release.py": "%s", "scripts/release_enroll.py": "%s", "scripts/release_copies.py": "%s", "scripts/release_migrations.py": "%s", "scripts/release_sessions.py": "%s"}, "installed_at": "%s"}\n' \
+printf '{"sha": "%s", "blobs": {"scripts/production.py": "%s", "scripts/seamless_release.py": "%s", "scripts/release_enroll.py": "%s", "scripts/release_copies.py": "%s", "scripts/release_migrations.py": "%s", "scripts/release_admission.py": "%s", "scripts/release_sessions.py": "%s"}, "installed_at": "%s"}\n' \
   $sha $(sudo git -C <mirror> rev-parse $sha:scripts/production.py) \
   $(sudo git -C <mirror> rev-parse $sha:scripts/seamless_release.py) \
   $(sudo git -C <mirror> rev-parse $sha:scripts/release_enroll.py) \
   $(sudo git -C <mirror> rev-parse $sha:scripts/release_copies.py) \
   $(sudo git -C <mirror> rev-parse $sha:scripts/release_migrations.py) \
+  $(sudo git -C <mirror> rev-parse $sha:scripts/release_admission.py) \
   $(sudo git -C <mirror> rev-parse $sha:scripts/release_sessions.py) $(date -u +%Y-%m-%dT%H:%M:%SZ) \
   | sudo tee $release/tool.json >/dev/null
 sudo chmod 0644 $release/*
