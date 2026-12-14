@@ -188,11 +188,27 @@ def hint_forward_origin(c, rows):
 REPLY_SNIPPET_CHARS = 80
 
 
+def native_reply_matches(row,hit):
+    """Both the stanza and participant can contain underscores. Never split at the first one."""
+    ref=str(row['reply_to_provider_id'])
+    if not re.fullmatch(r'[a-zA-Z0-9_.:-]{1,256}',ref):
+        return False
+    native=hit['provider_id'].partition('_')[2]
+    expected=row['provider_chat_id']+'_'+ref
+    if native==expected:
+        return True
+    suffix=native[len(expected)+1:]
+    if '@' in hit['sender']:
+        return suffix==hit['sender'] and bool(re.fullmatch(r'[a-zA-Z0-9_.:-]{1,140}@(c\.us|lid)',suffix))
+    # Older archives may only have a bare sender. Accept a simple serialized JID.
+    return bool(re.fullmatch(r'[a-zA-Z0-9.:-]{1,140}@(c\.us|lid)',suffix))
+
+
 def reply_context(c, p, rows):
     """Rows that answer an archived message gain reply_to: {message_id, snippet, sender_name}.
 
     The target is looked up inside the replying message's own account and chat and the caller's
-    scope. A missing, deleted or unreadable target adds nothing, so those cases look alike.
+    scope. A missing, ambiguous, deleted or unreadable target adds nothing.
     The snippet is untrusted message text, cut to REPLY_SNIPPET_CHARS.
     """
     asking=[r for r in rows if r.get('reply_to_provider_id') and r.get('account') and r.get('chat')]
@@ -200,26 +216,39 @@ def reply_context(c, p, rows):
         return rows
     where,scope=scope_filter(p,'m')
     # WhatsApp stores a native reference as true|false_<chat>_<stanza>[_<participant>].
-    native='''EXISTS(SELECT 1 FROM unnest(ARRAY['true_','false_']) side
-        WHERE left(m.provider_id,length(side||r.pchat||'_'))=side||r.pchat||'_'
-          AND split_part(substr(m.provider_id,length(side||r.pchat||'_')+1),'_',1)=r.ref)'''
+    # Strip only a proven participant suffix. An inconsistent one still competes for
+    # the reference, but native_reply_matches will never return it as the parent.
+    native="""(m.provider_id=r.ref OR (right(r.pchat,5)='@g.us'
+        AND starts_with(m.provider_id,r.ref||'_')
+        AND CASE WHEN position('@' in m.sender)>0 AND right(m.provider_id,length(m.sender)+1)='_'||m.sender
+            THEN m.provider_id=r.ref||'_'||m.sender
+            ELSE position('@' in substr(m.provider_id,length(r.ref)+2))>0 END))"""
     found={}
     for exact in (True,False):
         todo=[(i,r) for i,r in enumerate(asking) if i not in found
             and (exact or r.get('platform')=='whatsapp' and r.get('provider_chat_id'))]
         if not todo:
             continue
-        for hit in c.execute('''SELECT r.idx,m.id,m.account,m.chat,m.sender,left(m.body,400) AS body,nullif(sp.display_name,'') AS sender_name
+        refs=[(i,r['account'],r['chat'],prefix+str(r['reply_to_provider_id']),r.get('provider_chat_id') or '')
+              for i,r in todo for prefix in ([''] if exact else
+                  [side+r['provider_chat_id']+'_' for side in ('true_','false_')])]
+        # A short stanza can identify several participants. Count before filtering deleted
+        # targets so that a deletion cannot redirect a quote to another participant.
+        for hit in c.execute('''WITH targets AS (
+            SELECT r.idx,min(m.id) AS id
             FROM unnest(%s::integer[],%s::text[],%s::text[],%s::text[],%s::text[]) AS r(idx,account,chat,ref,pchat)
-            JOIN messages m ON m.account=r.account AND m.chat=r.chat AND NOT m.deleted AND '''+where+'''
+            JOIN messages m ON m.account=r.account AND m.chat=r.chat AND '''+where+'''
               AND '''+('m.provider_id=r.ref' if exact else native)+'''
+            GROUP BY r.idx HAVING count(*)=1)
+            SELECT t.idx,m.id,m.account,m.chat,m.provider_id,m.sender,left(m.body,400) AS body,nullif(sp.display_name,'') AS sender_name
+            FROM targets t JOIN messages m ON m.id=t.id AND NOT m.deleted
             LEFT JOIN sender_profiles sp ON sp.account=m.account AND sp.chat=m.chat AND sp.sender=m.sender
               AND EXISTS(SELECT 1 FROM messages source WHERE source.id=sp.source_message
-                AND source.account=m.account AND source.chat=m.chat AND source.sender=m.sender AND NOT source.deleted)
-            ORDER BY r.idx,m.sent_at,m.id''',
-                [[i for i,_ in todo],[r['account'] for _,r in todo],[r['chat'] for _,r in todo],
-                 [r['reply_to_provider_id'] for _,r in todo],[r.get('provider_chat_id') or '' for _,r in todo],*scope]).fetchall():
-            found.setdefault(hit['idx'],hit)
+                AND source.account=m.account AND source.chat=m.chat AND source.sender=m.sender AND NOT source.deleted)''',
+                [*map(list,zip(*refs)),*scope]).fetchall():
+            if not exact and not native_reply_matches(asking[hit['idx']],hit):
+                continue
+            found[hit['idx']]=hit
     if found:
         resolve(c,p,list(found.values()))
     for index,hit in found.items():
