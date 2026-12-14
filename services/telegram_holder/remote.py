@@ -46,20 +46,31 @@ class RemoteTelegramClient(TelegramClient):
         # MemorySession guesses the peer type for a positive integer. Our IDs are marked:
         # a cached group with the same number must never stand in for a user.
         marked = utils.get_peer_id(key)
+        peer = await self.cached_input_peer(marked)
+        if peer is not None:
+            return peer
+        raw, kind = utils.resolve_id(marked)
+        peer = await super().get_input_entity(kind(raw))
+        if utils.get_peer_id(peer) != marked:
+            raise RequestRefused('telegram_holder_wrong_peer')
+        return peer
+
+    async def cached_input_peer(self, marked):
+        """Read the reader and holder caches without falling back to a Telegram request."""
         raw, kind = utils.resolve_id(marked)
         try:
             return self.session.get_input_entity(kind(raw))
         except ValueError:
             pass
+        if not self.remote_entities:
+            return None
         result = unpack(await self.invoke('entities', {'ids': [marked]}, None))
-        if result:
-            peer = utils.get_input_peer(result[0], allow_self=False)
-        else:
-            peer = await super().get_input_entity(kind(raw))
+        if not result:
+            return None
+        peer = utils.get_input_peer(result[0], allow_self=False)
         if utils.get_peer_id(peer) != marked:
             raise RequestRefused('telegram_holder_wrong_peer')
-        if result:
-            self.session.process_entities(result)
+        self.session.process_entities(result)
         return peer
 
     async def dispatch_next(self, captured, *, observer=None):

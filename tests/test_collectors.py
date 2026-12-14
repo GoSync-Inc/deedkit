@@ -2321,3 +2321,37 @@ def test_delayed_group_limit_and_spacing(worker):
         await poll.step()
         assert len(client.calls)==6 and client.calls[-1].peer.channel_id==1
     asyncio.run(run())
+
+
+# spec: ANYM-840
+@pytest.mark.parametrize('cached',[True,False])
+def test_new_reader_polls_from_holder_cache_without_resolving_over_telegram(worker,cached):
+    from telethon import types,functions
+    from services.telegram_holder.remote import RemoteTelegramClient
+    from services.telegram_holder.peers import Peers
+    from services.telegram_holder.wire import pack,unpack
+    from messaging_service.telegram_timely import GroupPoll
+    w,_,_=worker
+    warmed=delayed_group_worker(w)
+    peers=Peers()
+    if not cached:
+        from telethon.sessions import MemorySession
+        warmed.session=MemorySession()
+    calls=[];reports=[]
+    async def invoke(lane,frame,dc):
+        calls.append(lane)
+        if lane=='entities':return peers.lookup(warmed,frame,dc)
+        request=unpack(frame)
+        assert lane=='read' and isinstance(request,functions.messages.GetHistoryRequest)
+        assert request.peer==types.InputPeerChannel(1,1)
+        item=types.Message(3,types.PeerChannel(1),date=datetime.now(timezone.utc),message='new',
+                           from_id=types.PeerUser(42))
+        return pack(types.messages.Messages(messages=[item],topics=[],chats=[warmed.group],users=[]))
+    w.provider.client=RemoteTelegramClient(invoke)
+    w.provider.channel_event=reports.append
+    poll=GroupPoll(w)
+    asyncio.run(poll.step())
+    assert calls==(['entities','read'] if cached else ['entities'])
+    assert not poll.errors and reports[-1]['result']==('ok' if cached else 'uncached')
+    assert reports[-1]['slot']==1
+    assert w.spool.drain(w.state.apply)==int(cached)
