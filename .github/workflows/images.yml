@@ -43,6 +43,7 @@ jobs:
             services/gateway/
             services/recordings/
             services/messaging/
+            services/telegram_holder/
             whatsapp/
             scripts/production.py
             scripts/publish_images.py

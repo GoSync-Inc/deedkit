@@ -23,6 +23,20 @@ FRAME_LIMIT = MAX_BASE64_BYTES + 4096
 WIRE = {'protocol': 1, 'telethon': telethon.__version__, 'tl_layer': LAYER}
 
 
+POLICY_TTL = 45
+POLICY_EPOCH_BITS = 20
+METHODS = ('read', 'media')
+
+
+def compatible(frame):
+    wire, supported = frame.get('wire'), frame.get('supported')
+    return (isinstance(wire, dict) and type(wire.get('protocol')) is int
+            and wire.get('telethon') == WIRE['telethon'] and type(wire.get('tl_layer')) is int
+            and wire['tl_layer'] == WIRE['tl_layer'] and isinstance(supported, list) and len(supported) == 2
+            and all(type(n) is int for n in supported) and supported[0] == 1 <= supported[1]
+            and supported[0] <= wire['protocol'] <= supported[1])
+
+
 def require_private_directory(path):
     try:
         info = path.parent.lstat()
@@ -70,7 +84,8 @@ async def close(writer):
             await writer.wait_closed()
 
 
-async def serve(path, token, *, authorize, main, exported, handlers=None, waits=None, peers=None):
+async def serve(path, token, *, authorize, main, exported, handlers=None, waits=None, peers=None,
+                journal=None, authorize_updates=None, steps=None, confirm=None):
     path = Path(path)
     require_private_directory(path)
     if not isinstance(token, str) or not 32 <= len(token) <= 256 or not token.isascii():
@@ -82,6 +97,16 @@ async def serve(path, token, *, authorize, main, exported, handlers=None, waits=
     if peers is None:
         peers = Peers()
     lanes = {name: asyncio.Lock() for name in ('read', 'media', 'entities')}
+
+    if steps is not None:
+        lanes['mutation'] = asyncio.Lock()
+        lanes['receipt'] = asyncio.Lock()
+        if confirm and journal is not None:
+            lanes['ready'] = asyncio.Lock()
+    if journal is not None:
+        from .journal import Delivery
+        delivery = Delivery(journal)
+        lanes['updates'] = asyncio.Lock()
 
     async def handle(reader, writer):
         try:
@@ -101,9 +126,29 @@ async def serve(path, token, *, authorize, main, exported, handlers=None, waits=
                 if lanes[lane].locked():
                     raise RequestRefused('telegram_holder_busy')
                 async with lanes[lane]:
-                    if await authorize() is not True:
+                    check = authorize_updates if lane == 'updates' and authorize_updates is not None else authorize
+                    if await check() is not True:
                         raise RequestRefused('telegram_holder_attach_refused')
-                    if lane == 'entities':
+                    if lane == 'updates':
+                        if request['dc_id'] is not None:
+                            raise RequestRefused('telegram_holder_request_refused')
+                        result = await delivery.request(request['payload'], check)
+                    elif lane == 'ready':
+                        if request['dc_id'] is not None:
+                            raise RequestRefused('telegram_holder_request_refused')
+                        result = confirm(request['payload'])
+                    elif lane in ('mutation', 'receipt'):
+                        if request['dc_id'] is not None:
+                            raise RequestRefused('telegram_holder_request_refused')
+                        if lane == 'receipt':
+                            frame = request['payload']
+                            if isinstance(frame, dict) and set(frame) == {'send_id'}:
+                                result = steps.send_receipt(frame['send_id'])
+                            else:
+                                result = steps.receipt(frame)
+                        else:
+                            result = await steps.run(main, request['payload'], waits=waits)
+                    elif lane == 'entities':
                         result = peers.lookup(main, request['payload'], request['dc_id'])
                     else:
                         result = await invoke(main, exported, lane, request['payload'],

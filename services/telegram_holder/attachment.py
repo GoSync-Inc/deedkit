@@ -7,24 +7,10 @@ from pathlib import Path
 import stat
 import time
 
-from .local_socket import (WIRE, close, read_frame, request, require_peer, require_private_directory,
-                           write_frame)
+from .local_socket import (METHODS, POLICY_EPOCH_BITS, POLICY_TTL, WIRE, close, compatible, read_frame, request,
+                           require_peer, require_private_directory, write_frame)
 from .remote import RemoteTelegramClient
 from .wire import RequestRefused, unpack
-
-POLICY_TTL = 45
-POLICY_EPOCH_BITS = 20
-METHODS = ('read', 'media')
-
-
-def compatible(frame):
-    wire, supported = frame.get('wire'), frame.get('supported')
-    return (isinstance(wire, dict) and type(wire.get('protocol')) is int
-            and wire.get('telethon') == WIRE['telethon'] and type(wire.get('tl_layer')) is int
-            and wire['tl_layer'] == WIRE['tl_layer'] and isinstance(supported, list) and len(supported) == 2
-            and all(type(n) is int for n in supported) and supported[0] == 1 <= supported[1]
-            and supported[0] <= wire['protocol'] <= supported[1])
-
 
 def read_token(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as src:
@@ -42,18 +28,24 @@ async def response(reader):
     return frame
 
 
-async def policy(epoch, read_policy):
+async def policy(epoch, read_policy, revision=0):
     # CollectorState.policy reads the enabled policy under its write lease. Timestamp the read,
     # not its completion: a stalled DB request must not extend an old decision.
     expires = time.time() + POLICY_TTL
     snapshot = await asyncio.to_thread(read_policy)
-    return {'version': epoch << POLICY_EPOCH_BITS, 'expires_at': expires, 'enabled': snapshot['enabled']}
+    if revision >= 1 << POLICY_EPOCH_BITS:
+        raise RequestRefused('policy_version_exhausted')
+    return {'version': (epoch << POLICY_EPOCH_BITS) + revision, 'expires_at': expires, 'enabled': snapshot['enabled'],
+            'include': list(snapshot.get('include_chats', [])), 'exclude': list(snapshot.get('exclude_chats', [])),
+            'discover': snapshot.get('discover_chats', False)}
 
 
 @dataclass
 class Attachment:
     client: RemoteTelegramClient
     generation: int
+    updates: bool = False
+    draining: bool = False
 
 
 @asynccontextmanager
@@ -76,26 +68,32 @@ async def attach(directory, account, owner, epoch, *, read_policy):
         key = ready['attachment']
         client = RemoteTelegramClient(
             lambda lane, frame, dc: request(directory/'read.sock', key, lane, frame, dc),
+            mutation_account=account if not ready.get('draining') and
+            {'mutation', 'receipt'}.issubset(hello['methods']) else None,
             entities='entities' in hello['methods'], me=unpack(ready['me']) if 'me' in ready else None)
 
         finishing = asyncio.Event()
 
         async def keepalive():
+            revision = 0
             while True:
                 try:
                     await asyncio.wait_for(finishing.wait(), 15)
                 except TimeoutError:
                     pass
                 async with asyncio.timeout(5):
-                    await write_frame(writer, {'policy': await policy(epoch, read_policy)})
-                    await response(reader)
+                    revision += 1
+                    await write_frame(writer, {'policy': await policy(epoch, read_policy, revision)})
+                    reply = await response(reader)
                 if finishing.is_set():
                     return
+                if reply.get('reconnect'):
+                    raise RequestRefused('holder_reconnect')
 
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(keepalive())
             try:
-                yield Attachment(client, ready['generation'])
+                yield Attachment(client, ready['generation'], 'updates' in hello['methods'], ready.get('draining', False))
             finally:
                 finishing.set()
     finally:

@@ -47,6 +47,7 @@ def document(relative):
     # reads: deploy/compose.operator.yaml
     # reads: deploy/compose.recordings.yaml
     # reads: deploy/compose.telemetry.yaml
+    # reads: deploy/compose.telegram-holder.yaml
     # reads: deploy/compose.whatsapp.yaml
     # reads: deploy/compose.whatsapp-native.yaml
     # reads: deploy/compose.whatsapp-pair.yaml
@@ -75,7 +76,7 @@ def volumes(unit):
 
 def test_application_units_enforce_sandbox_resource_and_log_bounds():
     applications = units()
-    assert set(applications) == {'api', 'db', 'telegram', 'whatsapp1', 'whatsapp2', 'whatsapp1-holder', 'whatsapp2-holder',
+    assert set(applications) == {'api', 'db', 'telegram', 'telegram-holder', 'whatsapp1', 'whatsapp2', 'whatsapp1-holder', 'whatsapp2-holder',
         'indexer', 'enricher', 'enricher-local', 'enricher-mini', 'operator', 'subscriptions',
         'calendar-db', 'calendar-api', 'calendar-worker', 'recordings-api', 'recordings-omi-hint', 'recordings-omi-relay', 'gateway', 'calls',
         'file-lifecycle', 'file-understanding', 'cold-archive', 'cold-restore', 'message-purge', 'delivery',

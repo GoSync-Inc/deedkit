@@ -84,6 +84,20 @@ MUTATIONS = frozenset({
 })
 
 
+# Only the fixed errors mapped by the callback executor. Never transmit RPC text.
+# Only definitive per-user join decisions can let the collector advance the batch.
+JOIN_ERRORS = {code: errors.rpcerrorlist.rpc_errors_dict[code] for code in (
+    'HIDE_REQUESTER_MISSING', 'USER_ALREADY_PARTICIPANT', 'INPUT_USER_DEACTIVATED',
+    'USER_ID_INVALID', 'USER_CHANNELS_TOO_MUCH', 'CHANNELS_TOO_MUCH',
+)}
+
+CALLBACK_ERRORS = {error.__name__: error for error in (
+    errors.DataInvalidError, errors.PasswordMissingError, errors.MessageIdInvalidError,
+    errors.MsgIdInvalidError, errors.PeerIdInvalidError, errors.ChannelInvalidError,
+    errors.ChannelPrivateError, errors.BotResponseTimeoutError, errors.rpcerrorlist.TimeoutError,
+)}
+
+
 def request_lane(request):
     if type(request) in READ_REQUESTS:
         return 'read'

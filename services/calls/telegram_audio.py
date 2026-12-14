@@ -175,6 +175,7 @@ class TelegramCalls:
         from pytgcalls.types.raw import AudioParameters
         cid=call['id'];user=int(call['brief']['destination'])
         client=BrokerClient(self.config['socket'],self.token(),user)
+        client.call_row=str(cid)
         await client.connect()
         py=PyTgCalls(client,workers=2)
         state={'service':self.service,'call_id':cid,'brief':call['brief'],'supervisor':self.supervisor,

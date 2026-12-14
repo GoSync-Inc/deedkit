@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import json
 import sys
 
@@ -81,6 +82,32 @@ def test_schema73_snapshot_round_trips_the_wake_targets(database,tmp_path):
                 assert {name:manifest[name] for name in before}==before
 
 
+@contextmanager
+def temporary_restore_roles(database):
+    """Roles outlive the two disposable databases. Do not leave a matcher without grants in the next test."""
+    from psycopg import sql
+    from messaging_service.backup_restore_worker import RESTORE_ROLES
+
+    def identities(c):
+        rows = c.execute('SELECT oid,rolname FROM pg_roles WHERE NOT rolcanlogin AND rolname=ANY(%s)',
+                         (list(RESTORE_ROLES),))
+        return {(row['oid'], row['rolname']) for row in rows}
+
+    created = set()
+
+    def install(c, ddl):
+        before = identities(c)
+        c.execute(ddl)
+        created.update(identities(c) - before)
+
+    try:
+        yield install
+    finally:
+        with database.pool.connection() as c:
+            for _, name in sorted(created & identities(c)):
+                c.execute(sql.SQL('DROP ROLE {}').format(sql.Identifier(name)))
+
+
 # spec: ANYM-907
 def test_schema76_snapshot_round_trips_the_negotiations_and_restores_their_grants(database,tmp_path):
     from datetime import datetime,timedelta,timezone
@@ -89,7 +116,7 @@ def test_schema76_snapshot_round_trips_the_negotiations_and_restores_their_grant
     from messaging_service.negotiation_store import apply
     from test_subscription_retention import restore_database,snapshot_restored
     now=datetime.now(timezone.utc)
-    with restore_database(database,tmp_path/'source') as source:
+    with temporary_restore_roles(database) as install, restore_database(database,tmp_path/'source') as source:
         with source.pool.connection() as c:
             c.execute("INSERT INTO accounts(id,platform,label) VALUES('neg-backup','telegram','Synthetic')")
             c.execute("INSERT INTO chats(id,account,provider_chat,title,chat_type) VALUES('neg-chat','neg-backup','5','Synthetic','private')")
@@ -106,7 +133,7 @@ def test_schema76_snapshot_round_trips_the_negotiations_and_restores_their_grant
         with snapshot_restored(source,tmp_path) as restored:
             # As the restore worker: every RESTORE_ROLES role first, then migrate re-applies 076's grants (a restore
             # runs without ACLs).
-            with restored.pool.connection() as c:c.execute(restore_roles_sql())
+            with restored.pool.connection() as c:install(c,restore_roles_sql())
             restored.migrate()
             with restored.pool.connection() as c:
                 manifest=database_manifest(c)
@@ -180,9 +207,9 @@ def test_a_snapshot_keeps_the_negotiation_heartbeat_and_its_policy_and_the_role_
     from test_subscription_retention import restore_database,snapshot_restored
     role_sql=(Path(__file__).resolve().parents[1]/'services/messaging/messaging_service/negotiation_role.sql').read_text()
     assert RUNTIME_SCHEMA in SCHEMAS
-    with restore_database(database,tmp_path/'source') as source:
+    with temporary_restore_roles(database) as install, restore_database(database,tmp_path/'source') as source:
         with source.pool.connection() as c:
-            c.execute(role_sql)
+            install(c,role_sql)
             assert c.execute("SELECT value FROM probe_metadata WHERE name='schema_version'").fetchone()['value']==str(RUNTIME_SCHEMA)
             c.execute("SET LOCAL ROLE messaging_negotiations")
             assert heartbeats.beat(c,'negotiations') is True
@@ -192,7 +219,7 @@ def test_a_snapshot_keeps_the_negotiation_heartbeat_and_its_policy_and_the_role_
         with snapshot_restored(source,tmp_path) as restored:
             # As the restore worker: the roles first; a restore runs without ACLs, so the operator installs the role
             # files again (BACKUP.md), this one included. Row-level security and its policy come with the dump.
-            with restored.pool.connection() as c:c.execute(restore_roles_sql())
+            with restored.pool.connection() as c:install(c,restore_roles_sql())
             restored.migrate()
             with restored.pool.connection() as c:
                 assert database_manifest(c)['component_heartbeats']==before

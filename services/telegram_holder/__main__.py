@@ -1,4 +1,4 @@
-"""Explicit standalone Telegram read holder. No production service selects this entry point."""
+"""Own a Telegram session and serve the attached collector over its private socket."""
 import argparse
 import asyncio
 import logging
@@ -27,8 +27,8 @@ async def run(args, client_type):
         loop.add_signal_handler(sig, stopping.set)
 
     def make_client():
-        # This slice cannot catch up, journal mutations or count internal reconnects.
-        return client_type(str(args.session), auth['api_id'], auth['api_hash'], receive_updates=False,
+        return client_type(str(args.session), auth['api_id'], auth['api_hash'], receive_updates=args.capture_updates,
+                           catch_up=args.capture_updates,
                            auto_reconnect=False, connection_retries=0, request_retries=0,
                            flood_sleep_threshold=0, raise_last_call_error=True)
 
@@ -49,7 +49,8 @@ async def run(args, client_type):
     try:
         await run_holder(account=args.account, session=args.session, locks=args.lock_directory,
                          directory=args.socket_directory, expected_user_id=auth['expected_user_id'],
-                         pool=pool, make_client=make_client, stopping=stopping)
+                         pool=pool, make_client=make_client, stopping=stopping, capture_updates=args.capture_updates,
+                         mutations=args.mutations)
     finally:
         pool.close()
 
@@ -57,6 +58,8 @@ async def run(args, client_type):
 def main(argv=None, *, client_type=TelegramClient):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--account', required=True)
+    parser.add_argument('--mutations', action='store_true')
+    parser.add_argument('--capture-updates', action='store_true')
     parser.add_argument('--lock-directory', type=Path)
     for option in ('session', 'socket-directory', 'credentials-file', 'permit-file', 'database-url-file'):
         parser.add_argument('--' + option, required=True, type=Path)

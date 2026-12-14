@@ -1,13 +1,14 @@
 """One holder owns the provider; a sequence of leased collectors may use its read transport.
 
-This component accepts a client factory. Production collector bootstrap and update/mutation
-handling belong to the cutover and are intentionally not wired into this read-only path.
+Update capture is opt-in. Only a verified account with a current collector policy can start
+publishing a journal. The read transport never submits mutations.
 """
 import asyncio
 from contextlib import asynccontextmanager, contextmanager, suppress
 import fcntl
 import hmac
-import logging
+import json
+import sys
 import os
 from pathlib import Path
 import secrets
@@ -21,14 +22,14 @@ from telethon import errors, functions
 from messaging_service import session_claim
 from messaging_service.session_files import private_session_directory, session_lock
 
-from .attachment import METHODS, POLICY_EPOCH_BITS, POLICY_TTL, compatible
-from .local_socket import (WIRE, close, read_frame, require_peer, require_private_directory, serve,
-                           write_frame)
+from .local_socket import (METHODS, POLICY_EPOCH_BITS, POLICY_TTL, WIRE, close, compatible, read_frame, require_peer,
+                           require_private_directory, serve, write_frame)
 from .peers import Peers
 from .storage import FloodWaits, private_write
 from .wire import RequestRefused, pack
 
-log = logging.getLogger(__name__)
+def event(name, generation, **fields):
+    print(json.dumps(dict(event='holder.'+name, generation=generation, **fields)), file=sys.stderr, flush=True)
 
 
 def lease_remaining(pool, account, owner, epoch):
@@ -58,6 +59,8 @@ class Holder:
         self.make_client = make_client
         self.client = None
         self.disconnect_uncertain = False
+        self.journal = None
+        self.steps = None
         self.generation = None
         self.version = 0
         self.token = secrets.token_hex(32)
@@ -87,6 +90,12 @@ class Holder:
         left = min(POLICY_TTL, expires - time.time())
         if left <= 0:
             raise RequestRefused('policy_expired')
+        if self.journal is not None:
+            if type(value.get('discover')) is not bool or any(
+                    not isinstance(value.get(k), list) or any(not isinstance(v, str) or not v for v in value[k])
+                    for k in ('include', 'exclude')):
+                raise RequestRefused('invalid_policy')
+            self.policy = {**value, 'expires_at': min(expires, time.time() + left)}
         self.version = version
         timer.reschedule(asyncio.get_running_loop().time() + left)
 
@@ -101,13 +110,13 @@ class Holder:
                 raise RuntimeError('telegram_holder_disconnect_unverified')
             self.disconnect_uncertain = False
             self.client = None
-            log.info('holder.provider_disconnected account=%s generation=%s', self.account, self.generation)
+            event('provider_disconnected', self.generation)
 
     async def start(self):
         if self.client is not None:
             if self.client.is_connected():
                 return
-            raise RuntimeError('provider_disconnected')
+            await self.disconnect()
         # A terminal session remains blocked across holder restarts. Pairing replaces the session file.
         marker = self.session.parent / '.holder-terminal'
         info = self.session.stat()
@@ -118,6 +127,11 @@ class Holder:
         self.waits = FloodWaits(self.session.parent)
         self.client = self.make_client()
         try:
+            verified = asyncio.Event()
+            if self.journal is not None:
+                from .journal import install_capture
+                install_capture(self.client, self.journal, lambda: self.policy, verified=verified,
+                                account=self.account)
             try:
                 if self.client.session.auth_key is None:
                     terminal = 'telegram_pairing_required'
@@ -141,19 +155,20 @@ class Holder:
                 terminal = 'provider_auth_failed'
             if terminal:
                 private_write(marker, identity)
-                log.warning('holder.session_terminal account=%s reason=%s', self.account, terminal)
+                event('session_terminal', self.generation, reason=terminal)
                 raise RequestRefused(terminal)
         except BaseException:
             # A socket error or cancellation during identity verification cannot leave a reusable connection.
             await self.disconnect()
             raise
+        verified.set()
         self.me = me
         self.peers = Peers()
         self.peers.observe([me])
         counter = self.session.parent / '.holder-generation'
         self.generation = 1 + (int(counter.read_text()) if counter.exists() else 0)
         private_write(counter, str(self.generation))
-        log.info('holder.provider_connected account=%s generation=%s', self.account, self.generation)
+        event('provider_connected', self.generation)
 
     @asynccontextmanager
     async def exported(self, dc):
@@ -166,9 +181,14 @@ class Holder:
 
     async def conversation(self, reader, writer, timer):
         require_peer(writer)
+        methods = (*METHODS, 'entities', 'me')
+        if self.steps is not None:
+            methods += ('mutation', 'receipt')
+        if self.journal is not None:
+            methods += ('updates',)
         async with asyncio.timeout(5):
             await write_frame(writer, {'wire': WIRE, 'supported': [1, 1], 'account': self.account,
-                                       'methods': (*METHODS, 'entities', 'me'), 'holder_source_sha': os.getenv('DEEDKIT_SOURCE_SHA','unknown')})
+                                       'methods': methods, 'holder_source_sha': os.getenv('DEEDKIT_SOURCE_SHA','unknown')})
             hello = await read_frame(reader)
         if not compatible(hello) or hello.get('account') != self.account:
             raise RequestRefused('holder_protocol_unsupported')
@@ -180,27 +200,57 @@ class Holder:
             raise RequestRefused('collector_lease_invalid')
         verified_until = await self.verify(owner, epoch)
         self.apply_policy(hello.get('policy'), epoch, timer)
-        await self.start()
+        draining = self.journal is not None and self.journal.full
+        if draining:
+            await self.disconnect()
+        else:
+            await self.start()
+
+        async def leased():
+            return time.monotonic() < verified_until and asyncio.get_running_loop().time() < timer.when()
 
         async def admitted():
-            return (self.client.is_connected() and time.monotonic() < verified_until
-                    and asyncio.get_running_loop().time() < timer.when())
+            return self.client is not None and self.client.is_connected() and await leased()
 
-        if not await admitted():
+        if not await leased() or (not draining and not await admitted()):
             raise RequestRefused('collector_lease_invalid')
+        confirmed = False
+
+        def confirm(generation):
+            nonlocal confirmed
+            if type(generation) is not int or generation != self.generation or draining:
+                raise RequestRefused('telegram_holder_attach_refused')
+            if not confirmed:
+                event('attached', generation)
+                confirmed = True
+            return {'generation': generation}
+
         key = secrets.token_hex(32)
         handlers = set()
         data = await serve(self.directory/'read.sock', key, authorize=admitted, main=self.client,
-                           exported=self.exported, handlers=handlers, waits=self.waits, peers=self.peers)
+                           exported=self.exported, handlers=handlers, waits=None if draining else self.waits,
+                           peers=None if draining else self.peers, journal=self.journal, authorize_updates=leased,
+                           steps=None if draining else self.steps, confirm=confirm)
         try:
-            await write_frame(writer, {'generation': self.generation, 'attachment': key, 'me': pack(self.me)})
+            ready = {'generation': self.generation or 0, 'attachment': key, 'draining': draining}
+            if not draining:
+                ready['me'] = pack(self.me)
+            await write_frame(writer, ready)
             while True:
                 async with asyncio.timeout_at(verified_until):
                     frame = await read_frame(reader)
                 verified_until = await self.verify(owner, epoch, cached=verified_until)
                 self.apply_policy(frame.get('policy'), epoch, timer)
+                if draining and not self.journal.full:
+                    await write_frame(writer, {'ok': True, 'reconnect': True})
+                    return
+                if not draining and not self.client.is_connected():
+                    await self.disconnect()
+                    raise RequestRefused('provider_disconnected')
                 await write_frame(writer, {'ok': True})
         finally:
+            if confirmed:
+                event('detached', self.generation)
             data.close()
             for task in list(handlers):
                 task.cancel()
@@ -280,7 +330,8 @@ def stop_aware_sleep(stopping):
     return sleep
 
 
-async def run_holder(*, account, session, locks, directory, pool, expected_user_id, make_client, stopping):
+async def run_holder(*, account, session, locks, directory, pool, expected_user_id, make_client, stopping,
+                     capture_updates=False, mutations=False):
     """Run the independent socket service. The factory is called only under claim and fresh attachment policy."""
     session = Path(session)
     info = session.lstat()
@@ -290,6 +341,12 @@ async def run_holder(*, account, session, locks, directory, pool, expected_user_
         claim = await session_claim.acquire_waiting(pool, host, 'holder', sleep=stop_aware_sleep(stopping))
         holder = Holder(account, session, Path(directory), pool, expected_user_id, make_client)
         try:
+            if mutations:
+                from .steps import Steps
+                holder.steps = Steps(session.parent, account)
+            if capture_updates:
+                from .journal import Journal
+                holder.journal = Journal(session.parent)
             async with asyncio.TaskGroup() as group:
                 keep = group.create_task(session_claim.keep(pool, claim))
                 service = group.create_task(holder.run())
