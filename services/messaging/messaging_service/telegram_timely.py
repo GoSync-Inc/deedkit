@@ -45,6 +45,7 @@ class GroupPoll:
             await self.step()
 
     async def step(self):
+        self.slot=None
         try:
             await self.poll()
         except ProviderRateLimited as exc:
@@ -56,7 +57,7 @@ class GroupPoll:
             self.report(type(exc).__name__)
 
     def report(self,result,count=0):
-        self.worker.provider.channel_event({'event':'telegram_group_poll','result':result,
+        self.worker.provider.channel_event({'event':'telegram_group_poll','result':result,'slot':self.slot,
                                             'captured':count,'errors':self.errors})
 
     def busy(self):
@@ -83,6 +84,7 @@ class GroupPoll:
         chat=min((c for c in self.groups if self.due[c]<=now<self.groups[c]),key=self.due.get,default=None)
         if chat is None or await w.provider.governor.account_remaining()>0:return
         self.due[chat]=self.clock()+1
+        self.slot=list(self.groups).index(chat)+1
         if not await self.ready(chat):return
         self.due[chat]=self.clock()+45
         await self.page(chat)
@@ -92,8 +94,15 @@ class GroupPoll:
         w=self.worker
         client=w.provider.client
         # Resolve locally only. A cold holder cache must not cause another network request.
-        peer=client.session.get_input_entity(int(chat))
-        if not isinstance(peer,types.InputPeerChannel) or str(utils.get_peer_id(peer))!=chat:return
+        lookup=getattr(client,'cached_input_peer',None)
+        if lookup:
+            peer=await lookup(int(chat))
+        else:
+            try:peer=client.session.get_input_entity(int(chat))
+            except ValueError:peer=None
+        if not isinstance(peer,types.InputPeerChannel) or str(utils.get_peer_id(peer))!=chat:
+            self.report('uncached')
+            return
 
         async def read():
             if not await self.ready(chat):return None
