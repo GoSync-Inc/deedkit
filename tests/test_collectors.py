@@ -2247,3 +2247,77 @@ def test_conversation_preserves_whatsapp_call_outcomes_in_compact_and_full_reads
 
     context=store.get_context(key,rows[0]['id'],view='conversation',include_system=True)
     assert context['message']['call_outcome']==rows[0]['call_outcome']
+
+
+def delayed_group_worker(w):
+    from telethon import TelegramClient,types,utils
+    from telethon.sessions import MemorySession
+    from messaging_service.telegram_collector import TelethonProvider
+    from messaging_service.telegram_governor import RequestGovernor
+    class Client(TelegramClient):
+        async def __call__(self,request):
+            self.calls.append(request)
+            if self.error:raise self.error
+            return NS(users=[],chats=[self.group],messages=self.items)
+    client=Client(MemorySession(),1,'fixture')
+    client.calls=[];client.error=None;client.items=[]
+    now=datetime.now(timezone.utc)
+    for i in range(1,9):
+        group=types.Channel(id=i,title='Group',photo=types.ChatPhotoEmpty(),date=now,megagroup=True,access_hash=i)
+        client.session.process_entities([group])
+        if i==1:client.group=group
+        m=message(1,str(utils.get_peer_id(group)),kind='channel')
+        m.chat=group;m.date=now-timedelta(seconds=120 if i!=7 else 1)
+        if i==8:m.edit_date=now
+        asyncio.run(w.capture(NS(message=m)))
+    w.spool.drain(w.state.apply)
+    w.provider=TelethonProvider.__new__(TelethonProvider)
+    w.provider.client=client;w.provider.governor=RequestGovernor(w.state,interval=0)
+    w.provider.channel_event=lambda event:None
+    return client
+
+
+# spec: ANYM-840
+def test_delayed_group_history_is_one_live_capture_even_after_push(worker):
+    from telethon import types,functions
+    from messaging_service.telegram_timely import GroupPoll
+    w,s,key=worker
+    client=delayed_group_worker(w)
+    poll=GroupPoll(w)
+    now=datetime.now(timezone.utc)
+    def item(mid,age,group=1):
+        return types.Message(id=mid,peer_id=types.PeerChannel(group),date=now-timedelta(seconds=age),
+                             message='fresh',from_id=types.PeerUser(42))
+    fresh=item(3,2)
+    client.items=[fresh,item(2,105),item(4,1,2)]
+    asyncio.run(poll.step())
+    assert len(client.calls)==1 and isinstance(client.calls[0],functions.messages.GetHistoryRequest)
+    assert client.calls[0].peer.channel_id==1
+    assert w.spool.drain(w.state.apply)==1
+    asyncio.run(w.capture(NS(message=fresh)))
+    assert w.spool.drain(w.state.apply)==1
+    events=s.get_updates(key,'events')['items']
+    assert len(events)==9 and not any(e['historical'] for e in events)
+
+
+# spec: ANYM-840
+def test_delayed_group_limit_and_spacing(worker):
+    from messaging_service.telegram_timely import GroupPoll,delayed_groups
+    w,_,_=worker
+    client=delayed_group_worker(w)
+    tick=[0.]
+    poll=GroupPoll(w,clock=lambda:tick[0])
+    assert list(delayed_groups(w))==[str(-1000000000000-i) for i in range(1,6)]
+    async def run():
+        w.capture_count=1
+        await poll.step()
+        w.capture_count=0
+        assert not client.calls
+        for _ in range(7):await poll.step()
+        tick[0]=44.99
+        await poll.step()
+        assert [r.peer.channel_id for r in client.calls]==list(range(1,6))
+        tick[0]=45
+        await poll.step()
+        assert len(client.calls)==6 and client.calls[-1].peer.channel_id==1
+    asyncio.run(run())

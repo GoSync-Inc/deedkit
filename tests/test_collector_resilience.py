@@ -749,3 +749,48 @@ def test_history_page_skips_an_item_the_spool_validator_rejects(worker,monkeypat
     for _ in range(3):asyncio.run(w.sync_once())
     assert len(s.search(key)['items'])==4 and w.invalid_messages==1
     assert w.state.chat('100','user')['high_water']==5
+
+
+# spec: ANYM-840
+def test_group_poll_survives_errors_and_yields_to_push_under_flood(worker):
+    from telethon.errors import FloodWaitError
+    from messaging_service.telegram_timely import GroupPoll
+    from test_collectors import delayed_group_worker
+    w,_,_=worker
+    client=delayed_group_worker(w)
+    poll=GroupPoll(w)
+    async def run():
+        client.error=OSError()
+        await poll.step()
+        assert poll.errors==1
+        client.error=FloodWaitError(request=None,capture=120)
+        await poll.step()
+        assert w.state.cooldown_remaining()>0
+        client.error=None
+        await asyncio.wait_for(poll.step(),1)
+        assert len(client.calls)==2 and not w.failed.is_set()
+        await w.capture(NS(message=message(90)))
+        assert w.spool.drain(w.state.apply)==1
+    asyncio.run(run())
+
+
+# spec: ANYM-840
+def test_group_poll_checks_current_scope_and_full_spool(worker,monkeypatch):
+    from telethon import types
+    from messaging_service.telegram_timely import GroupPoll
+    from test_collectors import delayed_group_worker
+    w,_,_=worker
+    client=delayed_group_worker(w)
+    client.items=[types.Message(id=3,peer_id=types.PeerChannel(2),date=datetime.now(timezone.utc),
+                               message='new',from_id=types.PeerUser(42))]
+    poll=GroupPoll(w)
+    policy={**w.policy,'exclude_chats':['-1000000000001']}
+    monkeypatch.setattr(w.state,'policy',lambda:policy)
+    async def run():
+        await poll.step()
+        assert not client.calls
+        monkeypatch.setattr(w.spool,'max_entries',0)
+        await poll.step()
+        assert len(client.calls)==1 and client.calls[0].peer.channel_id==2
+        assert poll.errors==1 and not w.failed.is_set() and not w.spool.backlog()['pending']
+    asyncio.run(run())
