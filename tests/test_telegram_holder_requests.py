@@ -231,3 +231,102 @@ def test_wait_is_specific_to_rpc_even_on_the_same_main_dc(tmp_path):
         assert provider.await_count == 2
 
     asyncio.run(scenario())
+
+
+# spec: ANYM-938
+def test_replacement_telegram_reader_resolves_peers_from_holder_without_a_provider_lookup(socket_dir):
+    from telethon.sessions import MemorySession
+
+    class Provider:
+        def __init__(self):
+            self.session = MemorySession()
+            self.calls = []
+            self.user = types.User(22, access_hash=234, first_name='Fixture')
+            self.session.process_entities([self.user])
+
+        async def __call__(self, req):
+            self.calls.append(type(req))
+            assert isinstance(req, functions.users.GetUsersRequest)
+            assert req.id == [types.InputUser(22, 234)]
+            return [self.user]
+
+    async def scenario():
+        provider = Provider()
+        path = socket_dir/'read.sock'
+        authorize = AsyncMock(return_value=True)
+        server = await serve(path, 'a'*32, authorize=authorize, main=provider, exported=None)
+
+        async def transport(lane, frame, dc):
+            return await request(path, 'a'*32, lane, frame, dc)
+
+        async with server:
+            client = RemoteTelegramClient(transport)
+            assert await client.get_input_entity(types.PeerUser(22)) == types.InputPeerUser(22, 234)
+            assert not provider.calls
+            assert (await client.get_entity(22)).first_name == 'Fixture'
+            fresh = RemoteTelegramClient(transport)
+            assert await fresh.get_input_entity(22) == types.InputPeerUser(22, 234)
+            assert await fresh.get_input_entity('Fixture') == types.InputPeerUser(22, 234)
+            assert provider.calls == [functions.users.GetUsersRequest]
+            with pytest.raises(RequestRefused, match='telegram_holder_request_refused'):
+                await transport('entities', {'ids': [22]*65}, None)
+            with pytest.raises(RequestRefused, match='telegram_holder_request_refused'):
+                await transport('entities', {'ids': [True]}, None)
+            authorize.return_value = False
+            with pytest.raises(RequestRefused, match='telegram_holder_attach_refused'):
+                await transport('entities', {'ids': [22]}, None)
+
+    asyncio.run(scenario())
+
+
+# spec: ANYM-938
+def test_dialog_and_group_access_hashes_survive_replacing_the_telegram_consumer(socket_dir):
+    from telethon.sessions import MemorySession
+
+    async def scenario():
+        path = socket_dir/'read.sock'
+        now = datetime.now(timezone.utc)
+        channel = types.Channel(15, 'Channel', types.ChatPhotoEmpty(), now, access_hash=678, megagroup=True)
+        chat = types.Chat(16, 'Group', types.ChatPhotoEmpty(), 2, now, 1)
+        me = types.User(17, is_self=True, bot=False, access_hash=12, first_name='Self')
+        dialog = types.Dialog(types.PeerChannel(15), 11, 0, 0, 1, 0, 0, 0, types.PeerNotifySettings())
+        packet = types.Message(11, types.PeerChannel(15), date=now, message='fixture')
+        main = AsyncMock(side_effect=[
+            messages.Dialogs([dialog], [packet], [channel, chat], []),
+            messages.Chats([chat]), messages.Chats([channel])])
+        main.session = MemorySession()
+        server = await serve(path, 'f'*32, authorize=AsyncMock(return_value=True), main=main, exported=None)
+
+        async def transport(lane, frame, dc):
+            return await request(path, 'f'*32, lane, frame, dc)
+
+        async with server:
+            first = RemoteTelegramClient(transport, me=me)
+            assert first._self_id == 17
+            assert [d.title async for d in first.iter_dialogs(limit=1)] == ['Channel']
+            fresh = RemoteTelegramClient(transport, me=me)
+            channel_peer = await fresh.get_input_entity(types.PeerChannel(15))
+            assert channel_peer == types.InputPeerChannel(15, 678)
+            assert await fresh.get_input_entity(-16) == types.InputPeerChat(16)
+            assert main.await_count == 1
+            assert (await fresh.get_entity(-16)).title == 'Group'
+            assert (await fresh.get_entity(-1000000000015)).title == 'Channel'
+            assert main.await_count == 3
+            assert main.await_args.args[0].id == [types.InputChannel(15, 678)]
+            assert fresh.session.auth_key is None
+
+    asyncio.run(scenario())
+
+
+# spec: ANYM-938
+def test_telegram_reader_never_substitutes_a_cached_group_for_a_user_with_the_same_number():
+    async def scenario():
+        transport = AsyncMock(return_value=pack([types.InputPeerUser(22, 234)]))
+        client = RemoteTelegramClient(transport)
+        client.session.process_entities([types.InputPeerChat(22)])
+        assert await client.get_input_entity(22) == types.InputPeerUser(22, 234)
+        assert await client.get_input_entity(-22) == types.InputPeerChat(22)
+        assert await client.get_input_entity(22) == types.InputPeerUser(22, 234)
+        transport.assert_awaited_once_with('entities', {'ids': [22]}, None)
+
+    asyncio.run(scenario())

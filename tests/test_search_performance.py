@@ -319,13 +319,16 @@ def seed_attention_groups(s):
             UNION ALL SELECT 'ga-wa-'||n,'whatsapp-demo-1','ga-wa','false_'||%s||'_S'||n||'_'||(n%%40)||'@lid',
               'peer-'||(n%%40),'Synthetic chatter '||n,now()-(50001-n)*interval '1 second','incoming'
             FROM generate_series(1,50000) n""",(wa,))
-        c.execute("""INSERT INTO message_metadata(message,revision,metadata)
-            SELECT 'ga-'||p||'-'||n,1,CASE
-              WHEN n IN (100,20000,49990) THEN jsonb_build_object('reply_to_provider_id',CASE WHEN p='tg' THEN '1' ELSE 'OWNERSTANZA' END)
-              WHEN n IN (7,3001,25003,40009,49999) THEN '{"mentions_owner":true}'::jsonb
-              ELSE jsonb_build_object('reply_to_provider_id',CASE WHEN p='tg' THEN n::text ELSE 'S'||(n-1) END) END
-            FROM generate_series(1,50000) n,unnest(ARRAY['tg','wa']) p
-            WHERE n IN (100,20000,49990,7,3001,25003,40009,49999) OR (n%5 IN (0,1) AND n>=5)""")
+        # Bound the number of pending FK checks per statement during a busy checkpoint.
+        # Keep the full population in the same transaction before measuring either query.
+        for first in range(1,50001,5000):
+            c.execute("""INSERT INTO message_metadata(message,revision,metadata)
+                SELECT 'ga-'||p||'-'||n,1,CASE
+                  WHEN n IN (100,20000,49990) THEN jsonb_build_object('reply_to_provider_id',CASE WHEN p='tg' THEN '1' ELSE 'OWNERSTANZA' END)
+                  WHEN n IN (7,3001,25003,40009,49999) THEN '{"mentions_owner":true}'::jsonb
+                  ELSE jsonb_build_object('reply_to_provider_id',CASE WHEN p='tg' THEN n::text ELSE 'S'||(n-1) END) END
+                FROM generate_series(%s::integer,%s::integer) n,unnest(ARRAY['tg','wa']) p
+                WHERE n IN (100,20000,49990,7,3001,25003,40009,49999) OR (n%%5 IN (0,1) AND n>=5)""",(first,first+4999))
         # 400 boolean-key rows in 20 other groups of both accounts.
         c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at,direction)
             SELECT 'gn-'||n||'-'||k,CASE WHEN n%2=0 THEN 'telegram-demo' ELSE 'whatsapp-demo-1' END,'gn-'||n,
