@@ -410,11 +410,21 @@ backend tests, load budgets, server restore evidence and Tiden readback; see
 ### Android devices
 
 The optional `android` module connects to a USB host through private HTTP.
-`/mcp/modules/android` lists its eleven tools when the profile, deployment,
-backend credentials and scopes grant access. `android_observe` returns a native
-MCP image alongside structured UI elements. `android_execute` retains its request
-UUID across retries and exposes command receipts through `android_get_operation`.
-A lost command response includes that UUID for recovery.
+On a conversation-only profile, give the phone agent goals and clarifications
+through `android_task`. Read `action=receipt` with the original request UUID
+after an uncertain handoff. Never resend it. If offered, `android_agent`
+only fetches updates and acknowledges reading them on this profile.
+
+Use `tools/list` or Compact discovery to check the current task schema.
+When the conversation supports pictures, `/mcp/modules/android` accepts one
+PNG or JPEG via `image_base64` (256 KiB). For `image_attachment_id` (4 MiB)
+use `/mcp/modules/android,messaging` with `messages_get_attachment` and access
+to the original. Retrieve each shared `image_id` separately with `action=image`
+within one hour. Refresh discovery when switching routes.
+
+For profiles with direct controls, `android_observe` returns a native MCP image
+alongside structured UI elements. After a lost `android_execute` response,
+use the original request UUID with `android_get_operation` to check the outcome.
 
 The USB service, configuration, limits and deployment order are described in
 [the Android service guide](../android/README.md).

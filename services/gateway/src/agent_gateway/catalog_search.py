@@ -1,5 +1,6 @@
 """Bounded, request-scoped tool discovery from the effective catalog."""
 
+from .adapters import android
 from .catalog import CATALOG, caller_tool, public, routed
 
 # Words an agent uses for operations whose names do not say it (ANYM-982): the buttons are a bot's inline keyboard.
@@ -29,6 +30,19 @@ def operation_texts(tool, actions):
     return {op: f"{op} {op.replace('_', ' ')} {OPERATION_TERMS.get(op, '')}".casefold() for op in routed(tool, actions)}
 
 
+async def search_catalog(dispatch, key, args, lookup):
+    selected = lookup.modules
+    if args["module"] is not None:
+        lookup.modules = {args["module"]} if selected is None else selected & {args["module"]}
+    snapshot, agent, visible, details = await dispatch.discover(key, lookup)
+    # Filtering results by module does not narrow the route used by platform_call_tool.
+    if args["module"] == "android" and "android_task" in visible and "images" in details["phone_features"]:
+        if await android.has_originals(dispatch, snapshot, agent, selected):
+            details["phone_features"].add("originals")
+        dispatch.readmit(key, "platform_search_tools", snapshot, agent)
+    return search_tools(visible, details, args)
+
+
 def search_tools(visible, details, args):
     names = sorted(name for name in visible if CATALOG[name]["module"] != "gateway")
     modules = {}
@@ -45,7 +59,7 @@ def search_tools(visible, details, args):
         priority = {}
         matches = []
         for name in names:
-            tool = caller_tool(name, visible)
+            tool = caller_tool(name, visible, details.get("phone_features"))
             text = (name + " " + tool["description"] + " " + tool.get("guidance", "")).casefold()
             # The words must all sit in one operation's text: words of two operations never add up to a match.
             found = [op for op, op_text in operation_texts(tool, details["actions"]).items()
@@ -65,7 +79,7 @@ def search_tools(visible, details, args):
     start, end = args["offset"], args["offset"] + args["limit"]
     rows = []
     for name in matches[start:end]:
-        tool = caller_tool(name, visible)
+        tool = caller_tool(name, visible, details.get("phone_features"))
         published = public(tool, details["actions"])
         row = {"name": name, "module": tool["module"], "description": published["description"],
                "read_only": tool.get("annotations", {}).get("readOnlyHint", False)}
