@@ -44,8 +44,31 @@ CATALOG["platform_capabilities"] = {
 }
 
 
+def wake_schema(action=None):
+    """Discovery describes both wake actions. A call needs just the fields of the selected one."""
+    fields = {'action': {'type': 'string', 'enum': [action] if action else ['fetch', 'read_receipt']},
+              'wake_id': {'type': 'string', 'minLength': 1}}
+    schema = {'type': 'object', 'additionalProperties': False, 'required': list(fields), 'properties': fields}
+    if action != 'fetch':
+        fields['wake_digest'] = {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}
+    if action == 'read_receipt':
+        schema['required'].append('wake_digest')
+    elif action is None:
+        schema.update({'if': {'properties': {'action': {'const': 'read_receipt'}}},
+                       'then': {'required': ['wake_digest']}, 'else': {'not': {'required': ['wake_digest']}}})
+    return schema
+
+
+def argument_tool(tool, value):
+    """Wake inputs are identical for native sessions and conversation-only callers."""
+    if (tool.get('name') == 'android_agent' and isinstance(value, dict)
+            and value.get('action') in ('fetch', 'read_receipt')):
+        return {**tool, 'inputSchema': wake_schema(value['action'])}
+    return tool
+
+
 def arguments(tool, value):
-    return validate_arguments(tool, value, CATALOG)
+    return validate_arguments(argument_tool(tool, value), value, CATALOG)
 
 
 def scopes_met(tool, granted):
@@ -142,14 +165,7 @@ def _profile_tool(name, visible):
         return {**tool, 'description': (
             'Updates only. Fetch a wake by wake_id, then read_receipt with that ID and the fetched wake_digest. '
             'A receipt only acknowledges reading. Send goals and answers through android_task.'),
-            'inputSchema': {
-                'type': 'object', 'additionalProperties': False, 'required': ['action', 'wake_id'],
-                'properties': {'action': {'type': 'string', 'enum': ['fetch', 'read_receipt']},
-                               'wake_id': {'type': 'string', 'minLength': 1},
-                               'wake_digest': {'type': 'string', 'pattern': '^[a-f0-9]{64}$'}},
-                'if': {'properties': {'action': {'const': 'read_receipt'}}},
-                'then': {'required': ['wake_digest']}, 'else': {'not': {'required': ['wake_digest']}},
-            }}
+            'inputSchema': wake_schema()}
     if name == 'android_task':
         return {**tool, 'description': (
             "Use this one ongoing phone conversation for all goals and clarifications. "
