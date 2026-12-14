@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from .adapters import telegram_message
 from .archive import Archive
 from .blobs import BlobWriter
-from .envelope import stable_id
+from .telegram_differences import DifferenceObserver
 from .collector_state import CaptureSpool,CollectorState,PeerKindConflict,private_session_directory,session_lock
 from .spool import DurableSpool,InvalidCapture,KeepItem,PoisonItem
 from .collector_common import DbBackoff,commit_items,validate_common,validate_ranges
@@ -126,14 +126,19 @@ def configuration(path):
     fields={'enabled','account','credentials_file','session_file','permit_file','spool_directory',
             'batch_size','scan_interval_seconds','max_media_bytes','disk_reserve_bytes',
             'max_dialogs','history_since','media_backfill','live_search_budget','head_pages_per_pass',
-            'session_lock_directory'}|MEDIA_POLICY_FIELDS
+            'session_lock_directory','session_holder','holder_socket_directory'}|MEDIA_POLICY_FIELDS
     validate_common(cfg,fields)
-    for key in ['credentials_file','session_file','permit_file','spool_directory']:
+    remote=cfg.get('session_holder',False)
+    local={'credentials_file','session_file','session_lock_directory'}
+    if type(remote) is not bool or (remote and local.intersection(cfg)) or (not remote and 'holder_socket_directory' in cfg):
+        raise ValueError('invalid_collector_config')
+    paths=['holder_socket_directory'] if remote else ['credentials_file','session_file']
+    for key in [*paths,'permit_file','spool_directory']:
         if not isinstance(cfg.get(key),str) or not Path(cfg[key]).is_absolute(): raise ValueError('invalid_private_path')
     lock_directory=cfg.get('session_lock_directory')  # ANYM-914; default session_claim.LOCK_DIRECTORY
     if lock_directory is not None and (not isinstance(lock_directory,str) or not Path(lock_directory).is_absolute()):
         raise ValueError('invalid_private_path')
-    if not cfg['session_file'].endswith('.session'): raise ValueError('invalid_session_filename')
+    if not remote and not cfg['session_file'].endswith('.session'): raise ValueError('invalid_session_filename')
     validate_ranges(cfg,[('batch_size',100,1,100),('scan_interval_seconds',60,10,3600),
                          ('max_media_bytes',512*1024**2,1,4*1024**3),
                          ('disk_reserve_bytes',1024**3,1024**3,100*1024**3),HEAD_PAGES_RANGE])
@@ -144,7 +149,14 @@ def configuration(path):
         raise ValueError('invalid_max_dialogs')
     cfg['history_since']=history_bound(cfg.get('history_since'))
     cfg['live_search_budget']=live_search_budget(cfg.get('live_search_budget'))
-    auth=read_identity(cfg['account'],cfg['credentials_file'],cfg['permit_file'])
+    if remote:
+        permit=private_json(cfg['permit_file'])
+        if (not isinstance(permit,dict) or permit.get('account')!=cfg['account'] or
+            type(permit.get('expected_user_id')) is not int or permit['expected_user_id']<=0
+            or permit.get('prior_clients_stopped') is not True):
+            raise RuntimeError('session_handover_not_confirmed')
+        auth={'expected_user_id':permit['expected_user_id']}
+    else:auth=read_identity(cfg['account'],cfg['credentials_file'],cfg['permit_file'])
     return cfg,auth
 
 
@@ -186,7 +198,8 @@ def peer_kind(message):
     raise ValueError('unsupported_telegram_peer')
 
 
-class TelethonProvider(PollProvider,BirthdayProvider):
+class TelethonProvider(PollProvider,BirthdayProvider,DifferenceObserver):
+    holder=None
     supports_receipts=True
     supports_owner_reads=True
     supports_group_receipts=True
@@ -197,7 +210,11 @@ class TelethonProvider(PollProvider,BirthdayProvider):
         from .security_logging import redact_library_logs
         redact_library_logs()
         logger=logging.getLogger('personal_os.telegram.transport')
-        self.client=TelegramClient(cfg['session_file'],auth['api_id'],auth['api_hash'],
+        if cfg.get('session_holder'):
+            from .telegram_attached import Reader
+            self.holder=Reader(cfg['holder_socket_directory'])
+            self.client=self.holder.client
+        else:self.client=TelegramClient(cfg['session_file'],auth['api_id'],auth['api_hash'],
             request_retries=0,connection_retries=3,auto_reconnect=True,
             flood_sleep_threshold=0,raise_last_call_error=True,base_logger=logger,
             catch_up=False,receive_updates=receive_updates)
@@ -217,54 +234,15 @@ class TelethonProvider(PollProvider,BirthdayProvider):
         # updates such as inbox reads, or ends the fetch early. So every difference
         # fetch Telethon starts ends the read-state continuity (ANYM-275).
         self._read_gap_tasks=set()
+        if self.holder:return
         sender=self.client._sender
         reconnected=sender._auto_reconnect_callback
         async def auto_reconnect():
             await self.record_read_gap()
             if reconnected:return await reconnected()
         sender._auto_reconnect_callback=auto_reconnect
-        box=self.client._message_box;base=type(box);provider=self
-        class WatchedBox(base):
-            # MessageBox has __slots__: an empty-slot subclass keeps its layout.
-            __slots__=()
-            def get_difference(self):
-                request=base.get_difference(self)
-                if request is not None:provider.read_gap_soon()
-                return request
-            def get_channel_difference(self,*args):
-                # Also covers the early end when the channel's access hash is missing.
-                if any(isinstance(entry,int) for entry in self.getting_diff_for):provider.read_gap_soon()
-                entry=next((entry for entry in self.getting_diff_for if isinstance(entry,int)),None)
-                request=base.get_channel_difference(self,*args)
-                provider.channel_fetch_request(self,entry,request)
-                return request
-            def check_deadlines(self):
-                # Entries whose no-updates deadline expired (Telethon NO_UPDATES_TIMEOUT, 15 min) or whose
-                # possible gap expired start a difference fetch here.
-                before=set(self.getting_diff_for);gaps={entry:gap.deadline for entry,gap in self.possible_gaps.items()}
-                deadline=base.check_deadlines(self)
-                provider.channel_fetch_begun(self,before,gaps)
-                return deadline
-            def try_begin_get_diff(self,entry,reason):
-                before=entry in self.getting_diff_for
-                result=base.try_begin_get_diff(self,entry,reason)
-                if not before:provider.channel_fetch_begun(self,{*self.getting_diff_for}-{entry},{},'channel_too_long')
-                return result
-            def apply_channel_difference(self,request,diff,*args):
-                result=base.apply_channel_difference(self,request,diff,*args)
-                provider.channel_fetch_page(self,request.channel.channel_id,diff)
-                return result
-            def end_channel_difference(self,request,*args):
-                result=base.end_channel_difference(self,request,*args)
-                provider.channel_fetch_page(self,request.channel.channel_id,None,'ended_early')
-                return result
-        box.__class__=WatchedBox
+        self.watch_differences()
 
-    # ANYM-840 gate: one log line per channel difference request Telethon makes, with the stored chat id, why the
-    # fetch began (timeout: the channel's no-updates deadline expired; gap: a pts gap expired; channel_too_long:
-    # Telegram said so; unknown: begun before the hooks), the page, the message count and timings only: never a
-    # title, text or provider id. Every hook runs inside Telethon's update loop and never raises.
-    CHANNEL_FETCHES_MAX=1000
     CHANNEL_EVENTS_MAX=1000
 
     @cached_property
@@ -288,65 +266,6 @@ class TelethonProvider(PollProvider,BirthdayProvider):
         import queue
         try:self.channel_events.put_nowait(json.dumps(event))
         except queue.Full:self.channel_events_dropped=getattr(self,'channel_events_dropped',0)+1
-
-    @cached_property
-    def channel_fetches(self):
-        # channel id -> [trigger, began, page, page started or None]; an entry leaves when its fetch ends.
-        return {}
-
-    def channel_fetch_begun(self,box,before,gaps,trigger=None):
-        try:
-            now=asyncio.get_running_loop().time();fetches=self.channel_fetches
-            for entry in box.getting_diff_for:
-                if not isinstance(entry,int) or entry in before or entry in fetches:continue
-                if len(fetches)>=self.CHANNEL_FETCHES_MAX:fetches.clear()
-                fetches[entry]=[trigger or ('gap' if entry in gaps and gaps[entry]<=now else 'timeout'),now,0,None]
-        except Exception:return
-
-    def channel_fetch_request(self,box,entry,request):
-        try:
-            now=asyncio.get_running_loop().time();fetches=self.channel_fetches
-            if request is None:
-                # Telethon dropped the channel (no access hash) without a request.
-                if entry is not None and entry not in box.getting_diff_for and entry in fetches:
-                    self.channel_fetch_log(entry,fetches.pop(entry),'no_access_hash',None,now)
-                return
-            entry=request.channel.channel_id
-            if entry not in fetches:
-                if len(fetches)>=self.CHANNEL_FETCHES_MAX:fetches.clear()
-                fetches[entry]=['unknown',now,0,None]
-            fetch=fetches[entry]
-            # A request that never got a response (Telethon sleeps on OSError and asks again).
-            if fetch[3] is not None:self.channel_fetch_log(entry,fetch,'no_response',None,now)
-            fetch[2]+=1;fetch[3]=now
-        except Exception:return
-
-    def channel_fetch_page(self,box,entry,diff,result=None):
-        try:
-            from telethon import types
-            now=asyncio.get_running_loop().time();fetch=self.channel_fetches.get(entry)
-            if fetch is None:return
-            if result is None:
-                result=('empty' if isinstance(diff,types.updates.ChannelDifferenceEmpty) else 'too_long'
-                    if isinstance(diff,types.updates.ChannelDifferenceTooLong) else 'difference')
-            self.channel_fetch_log(entry,fetch,result,diff,now);fetch[3]=None
-            if entry not in box.getting_diff_for:self.channel_fetches.pop(entry,None)
-        except Exception:return
-
-    def channel_fetch_log(self,entry,fetch,result,diff,now):
-        from telethon import types
-        trigger,began,page,page_started=fetch
-        # ChannelDifferenceTooLong carries the latest messages in `messages`, a difference in `new_messages`.
-        field='messages' if isinstance(diff,types.updates.ChannelDifferenceTooLong) else 'new_messages'
-        messages=list(getattr(diff,field,None) or ())
-        dates=[m.date for m in messages if isinstance(getattr(m,'date',None),datetime)]
-        oldest=round((datetime.now(timezone.utc)-min(dates)).total_seconds()) if dates else None
-        elapsed=round((now-page_started)*1000) if page_started is not None else None
-        chat=stable_id('chat',getattr(getattr(self,'read_gap_state',None),'account',None),str(-1000000000000-entry))
-        # A JSON event like the collector's others (the service configures no INFO logging), written off the loop.
-        self.channel_event({'event':'telegram_channel_difference','chat':chat,'trigger':trigger,'result':result,
-            'page':page,'messages':len(messages),'final':getattr(diff,'final',None),'elapsed_ms':elapsed,
-            'fetch_ms':round((now-began)*1000),'oldest_age_s':oldest})
 
     def read_gap_soon(self):
         # Called inside Telethon's update loop: never block or raise there.
@@ -410,6 +329,7 @@ class TelethonProvider(PollProvider,BirthdayProvider):
 
     async def connect(self):
         self.verified_self=None
+        if self.holder:return await self.holder.connect(self)
         await self.rpc(self.client.connect,'provider_connect')
         # is_user_authorized() catches every RPCError, including FloodWait, and
         # caches False. get_me() catches only UnauthorizedError: required waits
@@ -420,14 +340,22 @@ class TelethonProvider(PollProvider,BirthdayProvider):
         self.verified_self=me
         await self.rpc(self.client.catch_up,'provider_connect')
 
-    async def disconnect(self): await self.client.disconnect()
+    async def disconnect(self):
+        if self.holder:return await self.holder.disconnect()
+        await self.client.disconnect()
 
     def self_provider_id(self):
         # Set by connect() only after get_me() matched expected_user_id.
         me=self.verified_self
         return str(me.id) if me is not None and type(getattr(me,'id',None)) is int else None
 
-    async def wait_disconnected(self): await self.client.disconnected
+    async def wait_disconnected(self):
+        if self.holder:return await self.holder.wait_disconnected()
+        await self.client.disconnected
+
+    def job_scope(self,kind,job):
+        factory=getattr(type(self.client),'job',None)
+        return factory(self.client,kind,job['id']) if factory else nullcontext()
 
     async def send_text(self,job):
         from .outgoing import SendRejected,dispatch_payload
@@ -471,7 +399,9 @@ class TelethonProvider(PollProvider,BirthdayProvider):
                 from .telegram_open_chat import send_peer
                 peer=await send_peer(self.client,job)
             if report is not None:report('started')
-            try:message=await self.client.send_message(peer,payload['text'],**options)
+            try:
+                with self.job_scope('outgoing',job):
+                    message=await self.client.send_message(peer,payload['text'],**options)
             except FloodError:
                 # 420 FLOOD answers reject the request before Telegram acts on it.
                 if report is not None:report('refused')
@@ -487,7 +417,8 @@ class TelethonProvider(PollProvider,BirthdayProvider):
 
     async def execute_operation(self,job):
         from .telegram_operations import execute
-        return await execute(self.client,job,verified_self=self.verified_self,governor=self.governor)
+        with self.job_scope('press' if job.get('operation')=='press_button' else 'operation',job):
+            return await execute(self.client,job,verified_self=self.verified_self,governor=self.governor)
 
     async def dialogs(self,limit):
         result=[]
@@ -1090,6 +1021,23 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
             await self.refresh_policy()
             await self.publish_disk_floors()
 
+    def subscribe_handlers(self):
+        if hasattr(self.provider,'bind_state'):self.provider.bind_state(self.state)
+        if getattr(self.provider,'holder',None):
+            self.provider.holder.captured=lambda:not (self.failed.is_set() or self.stopping.is_set())
+        if getattr(self.provider,'supports_owner_reads',False) is True:
+            groups={'group_receipts':self.group_receipt} if getattr(self.provider,'supports_group_receipts',False) is True else {}
+            self.provider.subscribe(self.capture,self.deleted,self.receipt,owner_reads=self.owner_read,**groups)
+        elif getattr(self.provider,'supports_receipts',False) is True:
+            self.provider.subscribe(self.capture,self.deleted,self.receipt)
+        else:self.provider.subscribe(self.capture,self.deleted)
+        polls=hasattr(self.provider,'subscribe_polls') and hasattr(self.provider,'poll_votes')  # ANYM-920
+        if polls:self.provider.subscribe_polls(self.poll_update)
+        from . import scheduled_send  # ANYM-464: only records what Telegram reports; never sends.
+        scheduled=hasattr(self.provider,'subscribe_scheduled')
+        if scheduled:self.provider.subscribe_scheduled(scheduled_send.handler(self.state))
+        return polls,scheduled
+
     async def run(self):
         started=time.monotonic()
         epoch=await asyncio.to_thread(self.archive.acquire,self.account,self.owner,self.lease_ttl)
@@ -1110,18 +1058,8 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
             if sweep is not None:
                 # Best effort: leftovers only waste disk, they never block capture.
                 with suppress(OSError):await asyncio.to_thread(sweep)
-            if hasattr(self.provider,'bind_state'):self.provider.bind_state(self.state)
-            if getattr(self.provider,'supports_owner_reads',False) is True:
-                groups={'group_receipts':self.group_receipt} if getattr(self.provider,'supports_group_receipts',False) is True else {}
-                self.provider.subscribe(self.capture,self.deleted,self.receipt,owner_reads=self.owner_read,**groups)
-            elif getattr(self.provider,'supports_receipts',False) is True:
-                self.provider.subscribe(self.capture,self.deleted,self.receipt)
-            else:self.provider.subscribe(self.capture,self.deleted)
-            polls=hasattr(self.provider,'subscribe_polls') and hasattr(self.provider,'poll_votes')  # ANYM-920
-            if polls:self.provider.subscribe_polls(self.poll_update)
-            from . import scheduled_send  # ANYM-464: only records what Telegram reports; never sends.
-            scheduled=hasattr(self.provider,'subscribe_scheduled')
-            if scheduled:self.provider.subscribe_scheduled(scheduled_send.handler(self.state))
+            from . import scheduled_send
+            polls,scheduled=self.subscribe_handlers()
             # Renew ownership and honor shutdown during a slow network connect.
             tasks=[asyncio.create_task(self.heartbeat()),asyncio.create_task(self.stopping.wait())]
             if self.session_claim is not None:
@@ -1212,6 +1150,10 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
     async def outgoing_dispatch_loop(self):
         from .outgoing import OutgoingWorker
         from .commands import CommandWorker
+        client=getattr(self.provider,'client',None)
+        if getattr(type(client),'send_receipt',None) and client.mutation_account==self.state.account:
+            from .telegram_send_recovery import reconcile
+            await reconcile(self.state,client.send_receipt)
         worker=OutgoingWorker(self.state,self.send_outgoing,getattr(self.provider,'send_gate',None))
         commands=CommandWorker(self.state,self.execute_operation,getattr(self.provider,'send_gate',None))
         backoff=DbBackoff(self)
@@ -1289,6 +1231,7 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
             try:
                 await asyncio.to_thread(self.state.phase,'connection','connecting','collector_starting')
                 await asyncio.wait_for(self.provider.connect(),self.connect_timeout)
+                if getattr(self.provider,'holder',None):await self.provider.holder.confirm()
                 await asyncio.to_thread(self.state.phase,'connection','connected','provider_ready',
                     self_provider_id=self.verified_self_id())
                 await asyncio.to_thread(self.state.phase,'live_capture','receiving','capture_ready')
@@ -1303,8 +1246,11 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
                 await asyncio.to_thread(self.state.connection_failed,code)
 
 
-async def run_config(path):
-    cfg,auth=configuration(path)
+@contextmanager
+def session_owner(cfg):
+    if cfg.get('session_holder'):
+        yield None
+        return
     session=Path(cfg['session_file'])
     try: info=session.lstat()  # A symlink is refused here, never followed.
     except OSError: raise RuntimeError('private_session_required') from None
@@ -1313,6 +1259,12 @@ async def run_config(path):
     # File ownership spans client construction, which opens the SQLite session. ANYM-914: the canonical host lock
     # first, then the session flock, then the claim, and only then the TelegramClient (it opens the session store).
     with session_claim.host_lock(cfg.get('account'),cfg.get('session_lock_directory')) as host,session_lock(session):
+        yield host
+
+
+async def run_config(path):
+    cfg,auth=configuration(path)
+    with session_owner(cfg) as host:
         def open_store():
             return Store(Path(os.environ['DATABASE_URL_FILE']).read_text().strip(),
                          Path(os.environ['PROBE_FILES']),'http://collector.invalid')
@@ -1323,7 +1275,7 @@ async def run_config(path):
         store=await session_claim.open_waiting(open_store,check,cfg['account'])
         try:
             archive=Archive(store)
-            claim=await session_claim.acquire_waiting(store.pool,host,'collector')
+            claim=await session_claim.acquire_waiting(store.pool,host,'collector') if host is not None else None
             spool=CaptureSpool(cfg['spool_directory'],reserve_bytes=cfg['disk_reserve_bytes'])
             live_writer=(BlobWriter(store.files,max_bytes=cfg['media_live_max_bytes'],
                 reserve_bytes=cfg['media_live_disk_reserve_bytes'])
@@ -1334,9 +1286,9 @@ async def run_config(path):
                 live_writer=live_writer,live_window_seconds=cfg['media_live_window_seconds'],
                 media_backfill=cfg['media_backfill'],
                 writer=BlobWriter(store.files,max_bytes=cfg['max_media_bytes'],reserve_bytes=cfg['media_disk_reserve_bytes']))
-            worker.session_claim=(store.pool,claim)
-            # Only a verified disconnect releases (run's finally); a failed or timed-out one keeps the row for this kernel.
-            worker.release_claim=lambda: session_claim.release_bounded(store.pool,claim)
+            if claim is not None:
+                worker.session_claim=(store.pool,claim)
+                worker.release_claim=lambda: session_claim.release_bounded(store.pool,claim)
             loop=asyncio.get_running_loop()
             for sig in [signal.SIGTERM,signal.SIGINT]: loop.add_signal_handler(sig,worker.stopping.set)
             await worker.run()

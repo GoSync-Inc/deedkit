@@ -14,11 +14,12 @@ MESSAGING = ROOT / 'services' / 'messaging' / 'messaging_service'
 # reads: services/calls/telegram_broker.py
 # reads: services/messaging/messaging_service/telegram_operations.py
 # reads: services/messaging/messaging_service/telegram_collector.py
+# reads: services/messaging/messaging_service/telegram_differences.py
 # reads: services/messaging/messaging_service/button_press_executor.py
 # reads: services/messaging/messaging_service/telegram_open_chat.py
 def surface():
     methods, constructors, dynamic = set(), set(), []
-    for path in [MESSAGING/'telegram_collector.py', MESSAGING/'telegram_operations.py',
+    for path in [MESSAGING/'telegram_collector.py', MESSAGING/'telegram_differences.py', MESSAGING/'telegram_operations.py',
                  MESSAGING/'button_press_executor.py', MESSAGING/'telegram_open_chat.py',
                  ROOT/'services'/'calls'/'telegram_broker.py']:
         for node in ast.walk(ast.parse(path.read_text())):
@@ -40,7 +41,7 @@ def surface():
 def test_holder_classifies_real_telegram_calls_and_keeps_account_security_out():
     methods, constructors, dynamic = surface()
     assert methods == set('''_message_box _sender add_event_handler remove_event_handler catch_up connect disconnect
-        disconnected get_input_entity get_entity get_me get_messages iter_dialogs iter_download iter_messages session
+        disconnected mutation_account send_receipt get_input_entity get_entity get_me get_messages iter_dialogs iter_download iter_messages session
         send_message delete_messages edit_folder edit_message forward_messages pin_message unpin_message'''.split())
     assert dynamic == [('telegram_broker.py', 'self.provider.client(request)'),
                        *[('telegram_operations.py', 'client(request)')]*3]

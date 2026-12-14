@@ -1243,9 +1243,43 @@ tables gets `permission denied for table session_holder_accounts`. The logins ar
 bindings are (backup inventory): such a binding names a login the fresh cluster does not have and passes no row,
 and step 4's binding statement moves it to the restored host's new login.
 
+### Telegram first cutover and return (ANYM-940)
+
+Keep the in-process Telegram client until the ANYM-913 call admission lock, readback and
+recovery path are installed. A single check for active calls leaves a race with a new dial. The collector still
+owns the voice broker. Both services must participate in call signaling protection.
+
+For a future first transition, preserve the previous applied project, child image, configuration, credentials,
+permit, input digests and session directory. Use a new verified main revision and the same pause and isolated
+role procedure as for a first WhatsApp holder. Only the holder mounts the original session and lock directory,
+the unchanged credentials and its own account-scoped DSN. Its command selects the same account and session,
+with `--capture-updates` and `--mutations`. Give the paired reader a separate config with `session_holder: true`,
+`holder_socket_directory: /run/deedkit/holder`, the existing permit and spool, and no credentials, session or lock paths.
+Preserve the collector's existing broker and file mounts. Confirm the holder socket directory is private to the pair.
+
+For the stock layout, append `deploy/compose.telegram-holder.yaml` after `compose.collectors.yaml`.
+Keep the old config untouched. Derive a new private `telegram-reader.json` from that config using
+`deploy/telegram-reader.example.json` for the ownership fields. Preserve media, history and scan settings.
+Set `TELEGRAM_HOLDER_ACCOUNT` and `TELEGRAM_HOLDER_SESSION` to the original account and container path.
+The same permit must already attest that the earlier owner was stopped. Never mint a permit for the transition.
+Prepare the separate `telegram-holder.dsn` and the private `telegram-holder/` socket directory as UID 10001.
+The overlay replaces the reader volume list. Include any additional broker, telemetry or host-specific binds
+in the final rendered reader and compare the old and new volumes before preparing the release.
+Mark `"telegram-holder": {"target":"telegram-holder","session":true,"collector":"telegram"}`
+and set `call_signaling` to include both `telegram` and `telegram-holder` in the host configuration.
+Save and verify the prior files and settings for undo. Removing the overlay alone does not stop a running holder.
+
+Before any stop, verify the exact previous child and the call admission block. Stop the collector first. Start
+the holder, then the attached reader. Require both a live provider generation and a reader ready event for this
+attachment. Independently check identity, single claim, lease, an ordinary captured update, and the broker.
+A first attachment failure may restore only the verified prior child after both attempted containers have
+stopped. A terminal marker, another opener or an unresolved attempt requires operator recovery. Restore the
+prior configuration under the pause and verify the child baseline before another cutover. Never copy a session
+or replay an action. Keep the seven-day generation and duplicate checks open after a live cutover.
+
 ### Session holders (ANYM-896)
 
-A session holder (`whatsapp-holder`, later `telegram-holder`: a target that copies no messaging_service code) holds a
+A session holder (`whatsapp-holder` or `telegram-holder`) holds a
 provider connection, so recreating it is a provider reconnect. It is marked in the configuration's `services` as an
 object, `"whatsapp1-holder": {"target": "whatsapp-holder", "session": true, "collector": "whatsapp1"}`; `config()`
 refuses the mark on any other target (`session_target_unsupported`), unknown keys and a missing or shared collector
@@ -1277,6 +1311,14 @@ again on its own checked container (kept, so rollback leaves the pair). Otherwis
   stopped (a holder check, an attach, a log read that timed out) restores those pairs on their previous images,
   holder first, before `apply` returns; the release is `unhealthy` with them as kept services, so its rollback (which
   `deploy` runs at once) leaves them as they are.
+- When only the collector changes, both apply and rollback must see it attach to the retained holder within
+  120 seconds. Read the holder events starting after the previous reader stopped. A later detach or provider
+  disconnect cancels that evidence. A WhatsApp attachment at generation zero needs a subsequent provider
+  connection. Check all changed readers in the group on the same poll. A failed reader check leaves the
+  holder in place. Follow the unhealthy release or interrupted rollback procedure as applicable.
+  On success, compare each project's `reader_attachments` entry in `result.json` with the last verified
+  generation and container. `provider_connected_seen` records a connection event during startup. A false
+  value alone cannot establish continuity across missing logs, a host reboot or earlier disconnects.
 - Night pass. A `deploy --auto` run that finds nothing new to deploy, when a deferred change is recorded, runs one
   session-only pass a night from its per-night start (inside 03:30-04:30, derived from the date) until the window
   ends. It uses the current applied release, recomputes every digest (a change a rollback undid is `nothing

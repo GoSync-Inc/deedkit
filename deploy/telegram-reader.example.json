@@ -1,0 +1,18 @@
+{
+  "enabled": false,
+  "account": "telegram-primary",
+  "session_holder": true,
+  "holder_socket_directory": "/run/deedkit/holder",
+  "permit_file": "/run/secrets/telegram_permit",
+  "spool_directory": "/spool/telegram",
+  "batch_size": 100,
+  "scan_interval_seconds": 60,
+  "max_media_bytes": 536870912,
+  "disk_reserve_bytes": 1073741824,
+  "media_prefetch_days": 7,
+  "media_live_disk_reserve_bytes": null,
+  "media_live_max_bytes": 33554432,
+  "media_live_window_seconds": 86400,
+  "media_backfill": true,
+  "max_dialogs": 2000
+}

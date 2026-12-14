@@ -111,6 +111,7 @@ class SessionBroker:
 
     async def _accept(self,reader,writer):
         task=asyncio.current_task();self.handlers.add(task);state=None
+        scope=contextlib.ExitStack()
         try:
             hello=json.loads(await asyncio.wait_for(reader.readline(),5))
             user=hello.get('user')
@@ -124,6 +125,11 @@ class SessionBroker:
             if self.current: raise BrokerError('another_call_active')
             # No recipient list (ANYM-288): the authenticated calls service owns the destination policy.
             if type(user) is not int or user<=0: raise BrokerError('recipient_not_allowed')
+            job=getattr(type(self.provider.client),'job',None)
+            if job:
+                row=hello.get('call_row')
+                if not isinstance(row,str) or not 1<=len(row)<=128: raise BrokerError('call_row_required')
+                scope.enter_context(job(self.provider.client,'call',row))
             state={'writer':writer,'write_lock':asyncio.Lock(),'user':user,'call':None}
             self.current=state
             await self._send(state,{'ready':True,'account_id':self.provider.expected_user_id,'protocol':1})
@@ -149,6 +155,7 @@ class SessionBroker:
                     # Dropped/crashed audio worker owns only this one call.
                     await asyncio.wait_for(self.provider.rpc(lambda:self.provider.client(DiscardCallRequest(
                         state['call'],0,PhoneCallDiscardReasonHangup(),0,video=False)),'provider_call'),10)
+            scope.close()
             if self.current is state: self.current=None
             writer.close()
             with contextlib.suppress(Exception): await writer.wait_closed()
@@ -178,7 +185,7 @@ class BrokerClient:
     async def connect(self):
         try:
             self.reader,self.writer=await asyncio.open_unix_connection(self.socket,limit=65536)
-            self.writer.write(json.dumps({'token':self.token,'user':self.user}).encode()+b'\n');await self.writer.drain()
+            self.writer.write(json.dumps({'token':self.token,'user':self.user,'call_row':getattr(self,'call_row',None)}).encode()+b'\n');await self.writer.drain()
             hello=json.loads(await asyncio.wait_for(self.reader.readline(),5))
             if not hello.get('ready'): raise BrokerError(hello.get('error','broker_unavailable'))
             self.account_id=hello['account_id']

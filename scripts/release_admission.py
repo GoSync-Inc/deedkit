@@ -42,6 +42,8 @@ def bound(project, services, document):
     grace = sum(p.grace_seconds(document["services"].get(s, {}).get("stop_grace_period")) or 10 for s in services)
     groups = 2 if p.holder_collectors(project, services) else 1
     checks = p.CALL_PROBE + 60 + groups * p.APPLY_SETTLE_SECONDS
+    if p.retained_holders(project, services):
+        checks += p.HOLDER_ATTACH_S
     if set(services).intersection(project.get("sessions", {})):
         return math.ceil(checks + 2 * (grace + groups * 180 + p.HOLDER_ATTACH_S + groups * p.APPLY_SETTLE_SECONDS))
     return math.ceil(checks + grace + 180)
@@ -242,23 +244,34 @@ def _supervise(seconds, step):
         return result
 
 
-def protect(settings, sha, project, services, document, receipts, work, *, deadline=None):
-    if not guarded(settings, project, services):
-        return work()
-    ensure_open(settings)
+def voice_paths(settings, *, required):
+    def unsupported(reason):
+        if required:
+            raise p.Refused("admission_unverified: first Telegram transition requires protected Calls: " + reason)
+        return {}, reason
+
     paths = {}
     for cid, path, running, capable in _stores(settings):
         if not running:
             continue
         if not capable or not path or not (path / LOCK).exists():
             reason = "old image" if not capable else "no data bind" if not path else "no lock"
-            receipts.append({"project": project["name"], "admission_block": "unsupported", "reason": reason})
-            return work()
+            return unsupported(reason)
         if path in paths:
             raise p.Refused("admission_unverified: multiple owners of the same calls bind")
         paths[path] = cid
     if not paths:
-        receipts.append({"project": project["name"], "admission_block": "unsupported", "reason": "no calls service"})
+        return unsupported("no calls service")
+    return paths, None
+
+
+def protect(settings, sha, project, services, document, receipts, work, *, deadline=None, required=False):
+    if not required and not guarded(settings, project, services):
+        return work()
+    ensure_open(settings)
+    paths, reason = voice_paths(settings, required=required)
+    if reason:
+        receipts.append({"project": project["name"], "admission_block": "unsupported", "reason": reason})
         return work()
     seconds = bound(project, services, document)
     deadline = deadline or time.monotonic() + p.CALL_WAIT

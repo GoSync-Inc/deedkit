@@ -75,6 +75,7 @@ BUILDS = {
     "enricher-local": (".", "services/messaging/Dockerfile", "enricher-local", "import messaging_service.enrichment"),
     "whatsapp-native": (".", "services/messaging/Dockerfile", "whatsapp-native", "import messaging_service.whatsapp_collector"),
     # ANYM-937: the session holder; its own context (whatsapp/whatsmeow only) and no Python, so the smoke is --version.
+    "telegram-holder": (".", "services/messaging/Dockerfile", "telegram-holder", "import telegram_session_holder.__main__"),
     "whatsapp-holder": ("whatsapp/whatsmeow", "whatsapp/whatsmeow/Dockerfile", "whatsapp-holder", "--version"),
     "gateway": (".", "services/gateway/Dockerfile", "", "import agent_gateway, platform_contracts.release"),
     "calendar": ("services/calendar", "services/calendar/Dockerfile", "", "import family_calendar"),
@@ -692,7 +693,8 @@ def validate_argv(argv, *, healthcheck=False):
         if separator and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and unsafe_variable(name, value):
             raise Refused(IMPORT_REFUSED)
         if (previous not in DATA_OPTIONS and not (separator and name in DATA_OPTIONS)
-                and (mounted(item) or MOUNT_REFERENCE.search(item))):
+                and (mounted(item) or MOUNT_REFERENCE.search(item))
+                and not telegram_data_option(argv, previous, item)):
             raise Refused(CODE_REFUSED)
         previous = item
     code = interpreter_code(argv)
@@ -2332,7 +2334,8 @@ def apply(settings, sha, *, backup_waited=0, pre_claim=None):
 
         observed, updated = admission.protect(
             settings, sha, project, changing, documents[project["name"]], blocks,
-            lambda: apply_project(settings, documents, release, receipt, evidence, touched, decisions.get(project["name"])))
+            lambda: apply_project(settings, documents, release, receipt, evidence, touched, decisions.get(project["name"])),
+            required=any(project["services"][s] == "telegram-holder" for s in holder_fresh(item, changing)))
         item.update(updated)
         started.update({(project["name"], name): value for name, value in observed.items()})
     # What rollback must find unchanged before it stops anything, captured the way prepare captures the baseline.
@@ -2358,6 +2361,10 @@ def apply(settings, sha, *, backup_waited=0, pre_claim=None):
         result["call_admission"] = blocks
     if outcomes := service_outcomes(receipt):
         result.update(services=outcomes, boot_id=boot_id())
+    attachments = {item["name"]: item["reader_attachments"] for item in receipt["projects"]
+                   if item.get("reader_attachments")}
+    if attachments:
+        result["reader_attachments"] = attachments
     if backup_waited:  # ANYM-744: only a release that waited for a running backup says so
         result["backup_wait_seconds"] = backup_waited
     if pre_claim:  # ANYM-914: the reason a by-hand apply returned to a tree without session claims
@@ -2664,7 +2671,9 @@ def wait_for_calls(settings, deadline):
 
 
 # The images that carry the messaging migration inventory: plan B's serving API depends on what their workers run.
-MESSAGING_TARGETS = frozenset(target for target, build in BUILDS.items() if build[1] == "services/messaging/Dockerfile")
+# Session owners only use the claim role. Neither holder image contains the archive schema inventory.
+MESSAGING_TARGETS = frozenset(target for target, build in BUILDS.items()
+                              if build[1] == "services/messaging/Dockerfile" and target != "telegram-holder")
 
 
 def serving_generation(settings, http):
@@ -2871,10 +2880,13 @@ def rollback_restore(settings, release, sha, serving, plan):
             if later:
                 run(command + ["stop", *later])
             run(command + ["stop", *[service for service in services if service not in later]])
+            reader_since = holder_clock().isoformat(timespec="microseconds")
             for group in ([service for service in services if service not in later], later):
                 if group:
                     run(command + ["up", "-d", "--no-build", "--pull", "never", "--no-deps",
                                    "--wait", "--wait-timeout", "180", *group])
+            if failure := holder_attached(command, project, retained_holders(project, services), reader_since):
+                raise Refused(failure)
             for service, image in previous.items():
                 ids = run(command + ["ps", "-q", service]).split()
                 if len(ids) != 1:
@@ -3074,15 +3086,25 @@ def holder_counts(events):
     return {kind: sum(event["kind"] == kind for event in events) for kind in HOLDER_KINDS}
 
 
-def protocol_range(image, role):
-    """`(min, max)` of an image's socket protocol labels; None when they are absent or malformed."""
+def protocol_range(image, role, *, telegram=False):
+    """Socket range and wire format of this exact image. Unknown formats cannot participate in a swap."""
     try:
         labels = (json.loads(run(["docker", "image", "inspect", image]))[0].get("Config") or {}).get("Labels") or {}
     except (Refused, ValueError, LookupError, AttributeError):
         return None
     found = [labels.get(PROTOCOL_LABEL.format(role=role, end=end)) for end in ("min", "max")]
     numbers = [int(value) for value in found if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,5}", value)]
-    return (numbers[0], numbers[1]) if len(numbers) == 2 and numbers[0] <= numbers[1] else None
+    if len(numbers) != 2 or numbers[0] > numbers[1]:
+        return None
+    wire = None
+    if telegram:
+        version = labels.get("io.deedkit.telegram.telethon")
+        layer = labels.get("io.deedkit.telegram.layer")
+        if (not isinstance(version, str) or not re.fullmatch(r"[0-9]+[.][0-9]+[.][0-9]+", version)
+                or not isinstance(layer, str) or not re.fullmatch(r"[1-9][0-9]*", layer)):
+            return None
+        wire = (version, layer)
+    return numbers[0], numbers[1], wire
 
 
 def holder_speaks(project, running, images, holder, collector, group):
@@ -3091,9 +3113,9 @@ def holder_speaks(project, running, images, holder, collector, group):
     running holder's protocol, a holder alone the running collector's; a pair, each candidate the other candidate's."""
     def protocols(service, role):
         image = images[project["services"][service]] if service in group else running[service]["image"]
-        return protocol_range(image, role)
+        return protocol_range(image, role, telegram=project["services"][holder] == "telegram-holder")
     def includes(outer, inner):
-        return outer is not None and inner is not None and outer[0] <= inner[1] <= outer[1]
+        return outer is not None and inner is not None and outer[2] == inner[2] and outer[0] <= inner[1] <= outer[1]
     new_holder, new_collector = protocols(holder, "holder"), protocols(collector, "collector")
     return includes(new_holder, new_collector) and includes(new_collector, new_holder) if len(group) == 2 else (
         includes(new_collector, new_holder) if group == [collector] else includes(new_holder, new_collector))
@@ -3200,12 +3222,6 @@ def holder_admit(settings, state, decision, item):
         holder_record(state, events=events, pending=pending)
 
 
-def holder_collectors(project, services):
-    """The collectors in `services` whose holders are there too: they start after their holders and stop first."""
-    return [mark["collector"] for holder, mark in (project.get("sessions") or {}).items()
-            if holder in services and mark["collector"] in services]
-
-
 class TerminalSession(Refused):
     """A terminal provider error forbids starting another client on this session."""
 
@@ -3237,6 +3253,8 @@ def holder_apply(settings, documents, project, item, release, services, command,
         if not later:
             raise
         failing(exc)
+    # The previous reader is stopped. A rounded-back timestamp could count its last attach.
+    reader_since = holder_clock().isoformat(timespec="microseconds")
     since = holder_since()
     try:
         run(up + first)
@@ -3252,6 +3270,11 @@ def holder_apply(settings, documents, project, item, release, services, command,
             since = holder_since()
             run(up + later)
             if failure := holder_attached(command, project, pairs, since, fresh=holder_fresh(item, pairs)):
+                raise Refused(failure)
+        if retained := retained_holders(project, services):
+            item["reader_attachments"] = {}
+            if failure := holder_attached(command, project, retained, reader_since,
+                                          observations=item["reader_attachments"]):
                 raise Refused(failure)
     except TerminalSession:
         raise
@@ -3273,21 +3296,6 @@ def holder_steady(command, project, running, images):
         unproven.append((service, ids[0], actual))
     if failure := restart_loop(project, {"running": running}, unproven):
         raise Refused(failure)
-
-
-def holder_since():
-    return (holder_clock() - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def holder_log(container, since):
-    """The holder's log lines since `since` (its JSON events go to stderr). Only event names are read; nothing of it is
-    printed or kept."""
-    try:
-        result = subprocess.run(["docker", "logs", "--since", since, container], capture_output=True, text=True,
-                                timeout=30)
-    except (subprocess.TimeoutExpired, OSError):  # a failed read is no attach seen; the deadline decides
-        return []
-    return (result.stdout + result.stderr).splitlines() if result.returncode == 0 else []
 
 
 def holder_marker(document, holder, planned_end):
@@ -4197,8 +4205,8 @@ def tool_module(name):
 admission = tool_module("release_admission")
 tool_module("release_sessions")
 from release_sessions import (  # noqa: E402, F401  callers and tests use production.<name>
-    check_cutover_inputs, holder_fresh, holder_child, check_child_session, prior_child, restore_replaced_child,
-    holder_restore, holder_attached,
+    telegram_data_option, check_cutover_inputs, holder_fresh, holder_child, check_child_session, check_telegram_child, prior_child, restore_replaced_child,
+    holder_restore, holder_attached, retained_holders, holder_collectors, holder_log, holder_since,
 )
 
 

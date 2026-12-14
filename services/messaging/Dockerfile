@@ -33,17 +33,23 @@ RUN groupadd -g 10001 probe && useradd -u 10001 -g probe -M probe \
 # hadolint ignore=DL3066
 USER probe
 
-# Standalone read holder. Only the shared lock/claim and private handover helpers accompany the socket package.
+# Only the session owner and shared protocol belong here. Reader changes must not restart this stage.
 FROM python-dependencies AS telegram-holder
+LABEL io.deedkit.holder.protocol.min="1" io.deedkit.holder.protocol.max="1"
+LABEL io.deedkit.telegram.telethon="1.46.0" io.deedkit.telegram.layer="233"
 COPY services/messaging/messaging_service/session_claim.py services/messaging/messaging_service/session_files.py services/messaging/messaging_service/identifiers.py services/messaging/messaging_service/telegram_handover.py services/messaging/messaging_service/security_logging.py ./messaging_service/
-COPY services/telegram_holder ./telegram_session_holder
+COPY services/messaging/messaging_service/spool.py services/messaging/messaging_service/envelope.py services/messaging/messaging_service/telegram_differences.py services/messaging/messaging_service/telegram_replay.py ./messaging_service/
+COPY services/telegram_holder/__main__.py services/telegram_holder/journal.py services/telegram_holder/lifecycle.py services/telegram_holder/local_socket.py services/telegram_holder/peers.py services/telegram_holder/requests.py services/telegram_holder/steps.py services/telegram_holder/storage.py services/telegram_holder/wire.py ./telegram_session_holder/
 CMD ["python", "-m", "telegram_session_holder"]
 ARG DEEDKIT_SOURCE_SHA
 ENV DEEDKIT_SOURCE_SHA=$DEEDKIT_SOURCE_SHA
 
 FROM python-dependencies AS runtime
+LABEL io.deedkit.collector.protocol.min="1" io.deedkit.collector.protocol.max="1"
+LABEL io.deedkit.telegram.telethon="1.46.0" io.deedkit.telegram.layer="233"
 COPY packages/platform-contracts/src/platform_contracts ./platform_contracts
 COPY services/messaging/messaging_service ./messaging_service
+COPY services/telegram_holder ./services/telegram_holder
 # Existing Telegram owner extension uses the collector's session and governor.
 COPY services/calls/telegram_broker.py services/calls/telegram_session_owner.py ./
 EXPOSE 8080
@@ -81,6 +87,7 @@ COPY .github/workflows ./.github/workflows
 COPY scripts ./scripts
 COPY config ./config
 COPY services/messaging ./services/messaging
+COPY services/calls/telegram_broker.py ./services/calls/
 COPY services/telegram_holder ./services/telegram_holder
 COPY services/messaging/anymsg ./anymsg
 COPY pyproject.toml README.md LICENSE .dockerignore ./

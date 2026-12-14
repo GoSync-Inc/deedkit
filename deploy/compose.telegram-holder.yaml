@@ -1,0 +1,60 @@
+# ANYM-938/940. Opt in only at the verified first transition, after compose.collectors.yaml.
+# Render and compare the final mounts, including any host-specific telemetry and broker overlays.
+# Removing this file restores the original in-process config. Never run both owners.
+services:
+  telegram-holder:
+    image: anymsg-telegram-holder:${MESSAGING_VERSION:-0.9.19}
+    profiles: [collectors]
+    init: true
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+    networks: [backend, collector_egress]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:size=32m,noexec,nosuid"]
+    mem_limit: ${PROBE_TELEGRAM_HOLDER_MEMORY:-768m}
+    cpu_shares: ${PROBE_TELEGRAM_HOLDER_CPU_SHARES:-512}
+    pids_limit: 64
+    stop_grace_period: 25s
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "2"}
+    command:
+      - python
+      - -m
+      - telegram_session_holder
+      - --account
+      - ${TELEGRAM_HOLDER_ACCOUNT:-telegram-primary}
+      - --session
+      - ${TELEGRAM_HOLDER_SESSION:-/sessions/telegram.session}
+      - --socket-directory
+      - /run/deedkit/holder
+      - --lock-directory
+      - /run/deedkit/session-locks
+      - --credentials-file
+      - /run/secrets/telegram_credentials
+      - --permit-file
+      - /run/secrets/telegram_permit
+      - --database-url-file
+      - /run/secrets/holder_dsn
+      - --capture-updates
+      - --mutations
+    volumes:
+      - ./private/telegram.credentials.json:/run/secrets/telegram_credentials:ro
+      - ./private/telegram.permit.json:/run/secrets/telegram_permit:ro
+      - ./private/telegram-holder.dsn:/run/secrets/holder_dsn:ro
+      - ./private/telegram-session:/sessions
+      - ./private/session-locks:/run/deedkit/session-locks
+      - ./private/telegram-holder:/run/deedkit/holder
+  telegram:
+    volumes: !override
+      - ./private/collector.dsn:/run/secrets/database_url:ro
+      - ./private/telegram-reader.json:/run/secrets/telegram_config:ro
+      - ./private/telegram.permit.json:/run/secrets/telegram_permit:ro
+      - ./private/telegram-holder:/run/deedkit/holder
+      - collector_spool:/spool
+      - files:/data
+      - file_uploads:/data/files/.uploads:ro

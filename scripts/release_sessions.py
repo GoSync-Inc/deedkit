@@ -1,6 +1,8 @@
 """Session cutover preflight, connection evidence and recovery (ANYM-896, ANYM-937)."""
 from contextlib import suppress
+from datetime import timedelta
 import json
+import os
 from pathlib import Path
 import stat
 
@@ -18,9 +20,13 @@ def check_cutover_inputs(settings, receipt, documents, state, release):
         recorded = p.recorded_inputs(state, project["name"])
         fresh = p.holder_fresh(item, pairs)
         for holder, pair in pairs.items():
-            if project["services"][holder] != "whatsapp-holder":
+            if project["services"][holder] not in p.HOLDER_TARGETS:
                 continue
             if holder in fresh:
+                if project["services"][holder] == "telegram-holder":
+                    if not {holder, pair["collector"]}.issubset(settings.get("call_signaling", [])):
+                        raise p.Refused("call_signaling must include both the Telegram collector and holder")
+                    p.admission.voice_paths(settings, required=True)
                 p.prior_child(project, item, release, holder, receipt, documents)
             elif pair["collector"] in recorded and holder not in recorded:
                 # A failed first cutover can leave an exited holder beside a restored child.
@@ -76,6 +82,65 @@ def check_child_session(mounts, owner, reader):
     raise p.Refused("terminal session requires operator recovery")
 
 
+def telegram_data_option(argv, option, value):
+    """Only the packaged Telegram owner may receive these data paths via its command."""
+    if argv[:3] != ["python", "-m", "telegram_session_holder"]:
+        return False
+    if option == "--session":
+        path = Path(value)
+        return (path.is_relative_to("/sessions") and ".." not in path.parts
+                and path.suffix == ".session" and str(path) == value)
+    return value == {"--socket-directory": p.HOLDER_SOCKETS, "--lock-directory": p.SESSION_LOCKS,
+                     "--credentials-file": "/run/secrets/telegram_credentials",
+                     "--permit-file": "/run/secrets/telegram_permit",
+                     "--database-url-file": "/run/secrets/holder_dsn"}.get(option)
+
+
+def check_telegram_child(mounts, owner, reader, command):
+    """Bind the new owner and rollback to the previous child, without opening its SQLite file."""
+    try:
+        config = "/run/secrets/telegram_config"
+        old, new = p.read(mounts[config]), p.read(reader[config])
+        relative = Path(old["session_file"]).relative_to("/sessions")
+        session = Path(mounts["/sessions"]) / relative
+        credentials, permit = old["credentials_file"], old["permit_file"]
+        transferred = {"/sessions", p.SESSION_LOCKS, credentials}
+        retained = set(mounts) - transferred - {config}
+        if (any(reader.get(k) != mounts[k] for k in retained)
+                or ("/run/secrets/holder_dsn" in owner and owner["/run/secrets/holder_dsn"] in reader.values())
+                or ".." in relative.parts or not relative.name.endswith(".session")
+                or session.resolve(strict=True) != session or not stat.S_ISREG(session.stat().st_mode)
+                or new["account"] != old["account"] or new["session_holder"] is not True
+                or new["holder_socket_directory"] != p.HOLDER_SOCKETS or new["permit_file"] != permit
+                or reader[permit] != mounts[permit] or reader[p.HOLDER_SOCKETS] != owner[p.HOLDER_SOCKETS]
+                or any(mounts[k] != owner[k] for k in ("/sessions", p.SESSION_LOCKS, credentials, permit))
+                or {"/sessions", p.SESSION_LOCKS, credentials, "/run/secrets/holder_dsn"}.intersection(reader)
+                or {mounts["/sessions"], mounts[credentials], mounts[p.SESSION_LOCKS]}.intersection(reader.values())):
+            raise ValueError
+        required = {"--session": old["session_file"], "--account": old["account"],
+                    "--credentials-file": credentials, "--permit-file": permit,
+                    "--socket-directory": p.HOLDER_SOCKETS, "--lock-directory": p.SESSION_LOCKS,
+                    "--database-url-file": "/run/secrets/holder_dsn"}
+        if command[:3] != ["python", "-m", "telegram_session_holder"]:
+            raise ValueError
+        flags = {"--mutations", "--capture-updates"}
+        args = iter(command[3:])
+        for option in args:
+            if option in flags:
+                flags.remove(option)
+            elif required.pop(option) != next(args, None):
+                raise ValueError
+        if required or flags:
+            raise ValueError
+        try:
+            (session.parent / ".holder-terminal").lstat()
+        except FileNotFoundError:
+            return
+    except (TypeError, ValueError, KeyError, OSError, RuntimeError):
+        raise p.Refused("cannot verify the previous Telegram session and ownership") from None
+    raise p.Refused("terminal session requires operator recovery")
+
+
 def prior_child(project, item, release, holder, receipt, documents):
     """Return the exact applied child Compose command or refuse. The cutover's own before-file already has
     the new mounts. Only the preceding applied release can supply the original session and child configuration."""
@@ -108,7 +173,10 @@ def prior_child(project, item, release, holder, receipt, documents):
         raise p.Refused("previous child does not match its image, inputs or session")
     p.check_inputs(project, {"inputs": {collector: recorded}}, document)
     reader = {target: source for source, target in p.binds(documents[name]["services"][collector])}
-    p.check_child_session(mounts, owner, reader)
+    if project["services"][holder] == "telegram-holder":
+        p.check_telegram_child(mounts, owner, reader, documents[name]["services"][holder].get("command"))
+    else:
+        p.check_child_session(mounts, owner, reader)
     if json.loads(p.run(["docker", "image", "inspect", identity["image"]]))[0]["Id"] != identity["image"]:
         raise p.Refused("previous child image missing")
     return command, child
@@ -126,7 +194,13 @@ def restore_replaced_child(settings, documents, project, item, release, holder, 
                    for s in (holder, collector))):
         raise p.Refused("the attempted pair cannot be identified")
     p.prior_child(project, item, release, holder, receipt, documents)
-    p.wait_for_calls(settings, p.time.monotonic() + p.CALL_WAIT)
+    if project["services"][holder] == "telegram-holder":
+        # The same guarded step covers the in-place return. Never sleep on call admission.
+        if not any(row["held"] and row.get("owner_pid") == os.getpid()
+                   for row in p.admission.status(settings)) or p.active_calls(settings):
+            raise p.Refused("admission_unverified: cannot restore the Telegram child")
+    else:
+        p.wait_for_calls(settings, p.time.monotonic() + p.CALL_WAIT)
     p.run(before + ["stop", collector, holder])
     for service in (collector, holder):
         stopped = json.loads(p.run(["docker", "inspect", actual[service]["container"]]))[0]
@@ -150,14 +224,16 @@ def holder_restore(settings, documents, project, item, release, pairs, later, fa
     fresh = p.holder_fresh(item, pairs)
     children = [project["sessions"][holder]["collector"] for holder in fresh]
     code = "first_cutover_unrestored: " if fresh else ""
-    undo = "undo it by hand (docs/whatsapp-native.md, Session holder cutover, Undo of one account)"
+    undo = ("inspect the pair under the pause (production.md, Telegram first cutover and return)"
+            if any(project["services"][h] == "telegram-holder" for h in fresh) else
+            "undo it by hand (docs/whatsapp-native.md, Session holder cutover, Undo of one account)")
     try:
         lost = [(collector, p.holder_child(project, item, collector)) for collector in children]
     except Exception as exc:
         lost = [(", ".join(children), f"it could not be read ({type(exc).__name__})")]
     lost = [f"{project['name']}/{collector}: {why}" for collector, why in lost if why]
     rebuild = (bool(lost) and len(pairs) == len(fresh) == 1 and (release.parent / "current.json").exists()
-               and project["services"][fresh[0]] == "whatsapp-holder")
+               and project["services"][fresh[0]] in p.HOLDER_TARGETS)
     if lost and not rebuild:
         raise p.Refused(f"{code}{failure}; the first cutover cannot go back to child mode ({'; '.join(lost)}); nothing more "
                       f"was stopped or started: {undo}")
@@ -167,7 +243,7 @@ def holder_restore(settings, documents, project, item, release, pairs, later, fa
         else:
             p.run(before + ["stop", *later, *pairs])
             for holder in fresh:
-                if project["services"][holder] == "whatsapp-holder" and (release.parent / "current.json").exists():
+                if project["services"][holder] in p.HOLDER_TARGETS and (release.parent / "current.json").exists():
                     p.prior_child(project, item, release, holder, receipt, documents)
         for members in ([holder for holder in pairs if holder not in fresh], [service for service in later
                                                                               if service not in children]):
@@ -196,40 +272,83 @@ def holder_restore(settings, documents, project, item, release, pairs, later, fa
                       + (f", then {undo}" if fresh else "")) from exc
 
 
-def holder_attached(command, project, holders, since, *, fresh=()):
-    """A first WhatsApp attachment authenticates the socket before starting the provider. Wait for both."""
-    def seen(container, first):
-        attached = connected = False
+def retained_holders(project, services):
+    """Only the reader is replaced. The running provider client must accept the new reader."""
+    return [name for name, pair in (project.get("sessions") or {}).items()
+            if name not in services and pair["collector"] in services]
+
+
+def holder_collectors(project, services):
+    """The collectors in `services` whose holders are there too: they start after their holders and stop first."""
+    return [mark["collector"] for holder, mark in (project.get("sessions") or {}).items()
+            if holder in services and mark["collector"] in services]
+
+
+def holder_since():
+    return (p.holder_clock() - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def holder_log(container, since):
+    """The holder's log lines since `since` (its JSON events go to stderr). Only event types and numeric generations
+    contribute to release evidence. Do not retain log lines."""
+    try:
+        result = p.subprocess.run(["docker", "logs", "--since", since, container], capture_output=True, text=True,
+                                timeout=30)
+    except (p.subprocess.TimeoutExpired, OSError):  # a failed read is no attach seen; the deadline decides
+        return []
+    return (result.stdout + result.stderr).splitlines() if result.returncode == 0 else []
+
+
+def holder_attached(command, project, holders, since, *, fresh=(), observations=None):
+    """First attachment requires both provider connection and collector readiness, in either order."""
+    def seen(container, holder, first):
+        attached = connected_seen = False
+        connected = not first  # The retained owner can have connected long before this release.
+        generation = None
         for line in p.holder_log(container, since):
             with suppress(ValueError, RecursionError):
                 event = json.loads(line)
                 if not isinstance(event, dict):
                     continue
                 name = event.get("event")
-                if not first:
+                if name in ("holder.attached", "holder.provider_connected"):
+                    number = event.get("generation")
+                    if type(number) is int and number > 0:
+                        generation = number
                     if name == "holder.attached":
-                        return True
-                    continue
-                if name == "holder.attached":
-                    attached = True
-                elif name == "holder.provider_connected":
-                    connected = type(event.get("generation")) is int and event["generation"] > 0
+                        # WhatsApp accepts a reader before its first provider start (generation zero).
+                        attached = True
+                        if "generation" in event and (type(number) is not int or number <= 0):
+                            connected = False
+                            generation = None
+                    else:
+                        connected = type(number) is int and number > 0
+                        connected_seen = connected_seen or connected
                 elif name == "holder.detached":
                     attached = False
                 elif name == "holder.provider_disconnected":
                     connected = False
                 elif name == "holder.session_terminal":
-                    raise p.TerminalSession("first_cutover_unrestored: terminal session requires operator recovery")
+                    prefix = "first_cutover_unrestored: " if first else ""
+                    raise p.TerminalSession(prefix + "terminal session requires operator recovery")
                 elif name == "holder.claimed":
                     attached = connected = False
+                    generation = None
+        if attached and connected and observations is not None:
+            observations[holder] = {"generation": generation, "provider_connected_seen": connected_seen}
         return attached and connected
     deadline = p.time.monotonic() + p.HOLDER_ATTACH_S
-    for holder in holders:
-        ids = p.run(command + ["ps", "-q", holder]).split()
-        first = holder in fresh and project["services"][holder] == "whatsapp-holder"
-        while not (len(ids) == 1 and seen(ids[0], first)):
-            if len(ids) != 1 or p.time.monotonic() >= deadline:
-                reason = "no connected provider and collector" if first else "no collector attached"
-                return f"{reason} to the recreated {project['name']}/{holder} within {p.HOLDER_ATTACH_S} s"
-            p.time.sleep(p.HOLDER_ATTACH_POLL)
-    return None
+    containers = {h: p.run(command + ["ps", "-q", h]).split() for h in holders}
+    # Recheck the whole group on each poll: the first reader can detach while the second starts.
+    while True:
+        ready = True
+        for holder, ids in containers.items():
+            first = holder in fresh and project["services"][holder] in p.HOLDER_TARGETS
+            if len(ids) != 1 or not seen(ids[0], holder, first):
+                if len(ids) != 1 or p.time.monotonic() >= deadline:
+                    reason = "no connected provider and collector" if first else "no collector attached"
+                    return f"{reason} to {project['name']}/{holder} within {p.HOLDER_ATTACH_S} s"
+                ready = False
+        if ready:
+            return None
+        p.time.sleep(p.HOLDER_ATTACH_POLL)
