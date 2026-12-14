@@ -11,7 +11,7 @@ dependencies = [
   "mcp==2.3.0",
   "py-tgcalls==3.0.0",
   "ntgcalls==3.0.3",
-  "telethon==1.45.0",
+  "telethon==1.46.0",
   "python-multipart>=0.0.20,<0.1",
   "phonenumbers==9.0.40",
 ]

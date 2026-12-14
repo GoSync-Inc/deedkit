@@ -179,7 +179,7 @@ func groupChangeStep(op string) int {
 	return 1
 }
 
-// Golden nodes transcribed from the pinned group.go (f16f9ca30d6a): getGroupInfo,
+// Golden nodes transcribed from the pinned group.go (c9d56b97bb4c): getGroupInfo,
 // CreateGroup with default ReqCreateGroup options, SetGroupName, SetGroupTopic,
 // UpdateGroupParticipants, LeaveGroup and GetGroupInviteLink; for ANYM-242
 // SetGroupAnnounce, SetGroupLocked, SetGroupJoinApprovalMode,
@@ -201,6 +201,7 @@ func goldenGroupQueries(op string) []whatsmeow.DangerousInfoQuery {
 		return []whatsmeow.DangerousInfoQuery{q("set", types.GroupServerJID, waBinary.Node{Tag: "create", Attrs: waBinary.Attrs{"subject": "New group"}, Content: []waBinary.Node{
 			added,
 			{Tag: "member_add_mode", Content: "all_member_add"},
+			{Tag: "member_share_group_history_mode", Content: "all_member_share"},
 			{Tag: "ephemeral", Attrs: waBinary.Attrs{"expiration": 0}},
 			{Tag: "membership_approval_mode", Content: []waBinary.Node{{Tag: "group_join", Attrs: waBinary.Attrs{"state": "off"}}}},
 		}})}
@@ -317,7 +318,7 @@ func TestGroupOperationsUseNoReplayIQ(t *testing.T) {
 	})
 	t.Run("pinned whatsmeow version", func(t *testing.T) {
 		raw, err := os.ReadFile("go.mod")
-		if err != nil || !bytes.Contains(raw, []byte("go.mau.fi/whatsmeow v0.0.0-20261014094007-f16f9ca30d6a\n")) {
+		if err != nil || !bytes.Contains(raw, []byte("go.mau.fi/whatsmeow v0.0.0-20261209130540-c9d56b97bb4c\n")) {
 			t.Fatal("whatsmeow changed: re-derive the golden group nodes from the new group.go, then update this pin")
 		}
 	})

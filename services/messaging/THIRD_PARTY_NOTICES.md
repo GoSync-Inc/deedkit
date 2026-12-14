@@ -38,5 +38,5 @@ files. Source archives retain the adapter sources and Go locks. Native container
 images retain the module inventory and dependency license texts under
 `/app/whatsmeow-licenses`; the Python wheel does not bundle a Go executable.
 The corresponding pinned upstream source is
-https://github.com/tulir/whatsmeow/tree/f16f9ca30d6a . Preserve the upstream source
+https://github.com/tulir/whatsmeow/tree/c9d56b97bb4c . Preserve the upstream source
 availability and license obligations when redistributing a native binary.
