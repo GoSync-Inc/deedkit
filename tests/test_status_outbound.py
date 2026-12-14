@@ -100,11 +100,14 @@ def test_outbound_block_counts_the_queue_and_its_age(out):
     assert 'next_action' not in empty
 
 
-# spec: ANYM-159, ANYM-671
+# spec: ANYM-96, ANYM-115, ANYM-159, ANYM-671
 @pytest.mark.parametrize('account', ['out-tg', 'out-wa'])
 def test_successor_cannot_inherit_an_expired_readers_connection(out, account):
     old, epoch = out.states[account]
     old.phase('live_capture', 'receiving', 'capture_ready')
+    with pytest.raises(RuntimeError, match='collector_already_owned'):
+        out.archive.acquire(account, 'successor')
+    assert out.outbound(account)['sender'] == 'ready'
     queued, = out.send(account)
     out.sql("UPDATE collector_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE account=%s", account)
     assert out.outbound(account)['sender'] == 'not_ready'
@@ -115,6 +118,12 @@ def test_successor_cannot_inherit_an_expired_readers_connection(out, account):
         replacement = CollectorState(out.archive, account, lease)
         block = out.outbound(account)
         assert block['sender'] == 'not_ready' and block['reason_code'] == 'collector_starting'
+        with out.store.pool.connection() as c:
+            health = c.execute('SELECT operations, receiving_since FROM collector_health WHERE account=%s',
+                (account,)).fetchone()
+        assert health['receiving_since'] is None
+        assert health['operations']['connection']['state'] == 'connecting'
+        assert health['operations']['live_capture']['state'] == 'starting'
         with pytest.raises(APIError) as error:
             out.send(account)
         assert error.value.code == 'sender_not_ready'
@@ -129,7 +138,7 @@ def test_successor_cannot_inherit_an_expired_readers_connection(out, account):
         out.archive.release(account, *lease)
 
 
-# spec: ANYM-159, ANYM-671
+# spec: ANYM-96, ANYM-115, ANYM-671
 def test_failed_readiness_reset_cannot_publish_the_successor_lease(out, monkeypatch):
     account = 'out-tg'
     state, epoch = out.states[account]
@@ -148,7 +157,7 @@ def test_failed_readiness_reset_cannot_publish_the_successor_lease(out, monkeypa
     out.archive.release(account, 'successor', replacement)
 
 
-# spec: ANYM-159, ANYM-671
+# spec: ANYM-115, ANYM-671
 @pytest.mark.parametrize('state', ['blocked', 'retry_wait'])
 def test_lease_change_preserves_the_provider_gate(out, state):
     account = 'out-tg'
