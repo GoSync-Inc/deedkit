@@ -376,15 +376,11 @@ class Archive:
             c.execute('INSERT INTO source_status(account) VALUES(%s) ON CONFLICT DO NOTHING',(account,))
 
     def acquire(self,account,owner,ttl=60):
+        from .collector_state import CollectorState
         if not 10<=ttl<=300 or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,64}',owner):
             raise ValueError('invalid_lease')
         with self.store.pool.connection() as c:
-            row=c.execute('''INSERT INTO collector_leases(account,owner,epoch,expires_at)
-                VALUES(%s,%s,1,clock_timestamp()+%s*interval '1 second') ON CONFLICT(account)
-                DO UPDATE SET owner=excluded.owner,epoch=collector_leases.epoch+1,expires_at=excluded.expires_at
-                WHERE collector_leases.expires_at<clock_timestamp() RETURNING *''',(account,owner,ttl)).fetchone()
-            if not row: raise RuntimeError('collector_already_owned')
-            return row['epoch']
+            return CollectorState.acquire_lease(c,self,account,owner,ttl)
 
     def renew(self,account,owner,epoch,ttl=60):
         if not 10<=ttl<=300: raise ValueError('invalid_lease')

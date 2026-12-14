@@ -100,6 +100,71 @@ def test_outbound_block_counts_the_queue_and_its_age(out):
     assert 'next_action' not in empty
 
 
+# spec: ANYM-159, ANYM-671
+@pytest.mark.parametrize('account', ['out-tg', 'out-wa'])
+def test_successor_cannot_inherit_an_expired_readers_connection(out, account):
+    old, epoch = out.states[account]
+    old.phase('live_capture', 'receiving', 'capture_ready')
+    queued, = out.send(account)
+    out.sql("UPDATE collector_leases SET expires_at=clock_timestamp()-interval '1 second' WHERE account=%s", account)
+    assert out.outbound(account)['sender'] == 'not_ready'
+    owner = 'successor'
+    lease = (owner, out.archive.acquire(account, owner))
+    try:
+        assert lease[1] > epoch
+        replacement = CollectorState(out.archive, account, lease)
+        block = out.outbound(account)
+        assert block['sender'] == 'not_ready' and block['reason_code'] == 'collector_starting'
+        with pytest.raises(APIError) as error:
+            out.send(account)
+        assert error.value.code == 'sender_not_ready'
+        assert out.store.get_send_status(out.key, queued)['status'] == 'queued'
+        assert out.store_send_ids(account) == [queued]
+        with pytest.raises(RuntimeError, match='collector_lease_lost'):
+            old.phase('connection', 'connected', 'provider_ready')
+        replacement.phase('connection', 'connected', 'provider_ready')
+        assert out.outbound(account)['sender'] == 'ready'
+        assert out.send(account)
+    finally:
+        out.archive.release(account, *lease)
+
+
+# spec: ANYM-159, ANYM-671
+def test_failed_readiness_reset_cannot_publish_the_successor_lease(out, monkeypatch):
+    account = 'out-tg'
+    state, epoch = out.states[account]
+    out.archive.release(account, *state.lease)
+
+    def fail(*args):
+        raise RuntimeError('synthetic health failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CollectorState, '_save_operations', fail)
+        with pytest.raises(RuntimeError, match='synthetic health failure'):
+            out.archive.acquire(account, 'successor')
+    assert out.outbound(account)['sender'] == 'not_ready'
+    replacement = out.archive.acquire(account, 'successor')
+    assert replacement == epoch + 1
+    out.archive.release(account, 'successor', replacement)
+
+
+# spec: ANYM-159, ANYM-671
+@pytest.mark.parametrize('state', ['blocked', 'retry_wait'])
+def test_lease_change_preserves_the_provider_gate(out, state):
+    account = 'out-tg'
+    deadline = '2099-01-01T00:00:00+00:00' if state == 'retry_wait' else None
+    out.connection(account, state, 'provider_temporarily_unavailable', retry_at=deadline)
+    out.archive.release(account, *out.states[account][0].lease)
+    lease = ('successor', out.archive.acquire(account, 'successor'))
+    try:
+        gate = CollectorState(out.archive, account, lease).connection_gate()
+        assert gate['blocked'] == (state == 'blocked')
+        assert (gate['remaining_seconds'] > 0) == (state == 'retry_wait')
+        assert out.outbound(account)['reason_code'] == 'provider_temporarily_unavailable'
+    finally:
+        out.archive.release(account, *lease)
+
+
 # spec: ANYM-671
 @pytest.mark.parametrize('case,code,reason_code', [
     ('policy', 'sending_disabled', 'sending_disabled'),
