@@ -699,8 +699,8 @@ def helper_failure(payload):
 # The only phrases backup_restore_worker.restore_detail writes: fixed words, never a name or message text.
 DETAIL_SHAPE=re.compile(r'(?:role|relation|schema|extension|type|table|column|constraint|index|policy|trigger|sequence|view|database) '
                         r'(?:does not exist|already exists)|extension is not available|COPY failed|permission denied|out of memory|'
-                        r'could not extend file|could not write to file|deadlock detected|'
-                        r'canceling statement due to (?:statement timeout|user request)|unclassified pg_restore error')
+                        r'deadlock detected|could not (?:extend file|write to file|create unique index|read from input file: end of file)|'
+                        r'canceling statement due to (?:statement timeout|lock timeout|user request)|unclassified pg_restore error')
 
 
 def helper_detail(value):

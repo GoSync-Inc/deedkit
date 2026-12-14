@@ -99,6 +99,30 @@ def test_restore_detail_keeps_only_the_object_name_of_a_known_template():
 
 
 # spec: ANYM-285
+@pytest.mark.parametrize(('message', 'expected'), [
+    ('could not read from input file: end of file', 'could not read from input file: end of file'),
+    ('could not execute query: ERROR:  could not create unique index "' + SENTINEL + '"',
+     'could not create unique index'),
+    ('could not execute query: ERROR:  canceling statement due to lock timeout',
+     'canceling statement due to lock timeout'),
+])
+def test_parallel_restore_failure_keeps_only_the_first_fixed_category(tmp_path, monkeypatch, message, expected):
+    from messaging_service import backup_r2_verifier as v
+    prefix = 'pg_restore: error: '
+    raw = (prefix + message + '\nDETAIL: ' + SENTINEL + '\n' + prefix + 'permission denied\n').encode()
+    failure = worker.RestoreStageError('restore_database_failed')
+    failure.detail = worker.restore_detail(raw)
+    assert worker.write_failure(tmp_path, failure) == 'restore_database_failed'
+    monkeypatch.setattr(v, 'private_file', lambda path, limit: path.read_bytes())
+    result = v.helper_failure(tmp_path)
+    assert str(result) == 'restore_database_failed' and result.detail == expected
+    assert SENTINEL.encode() not in (tmp_path / 'failure-detail.json').read_bytes()
+    assert v.helper_detail({'v': 1, 'detail': expected + '\n' + SENTINEL}) is None
+    assert worker.restore_detail((prefix + 'unknown\n').encode() + raw) == 'unclassified pg_restore error'
+    assert worker.restore_detail((prefix + message + ' ' + SENTINEL).encode()) == 'unclassified pg_restore error'
+
+
+# spec: ANYM-285
 def test_verifier_keeps_a_shaped_helper_detail_beside_the_unchanged_failure_fact(tmp_path, monkeypatch):
     from messaging_service import backup_r2_receiver as r2
     from messaging_service import backup_r2_verifier as v
