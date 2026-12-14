@@ -2220,3 +2220,30 @@ def test_backup_covers_collector_positions_and_pending_deletions(worker,tmp_path
     assert verify_snapshot(s,directory)['status']=='verified'
     with s.pool.connection() as c: c.execute('DELETE FROM provider_tombstones WHERE account=%s',(w.account,))
     with pytest.raises(RuntimeError,match='restored_database_mismatch'): verify_snapshot(s,directory)
+
+
+# spec: ANYM-923
+def test_conversation_preserves_whatsapp_call_outcomes_in_compact_and_full_reads(wa_groups):
+    from messaging_service.presentation import lean_message, message_summary
+    state,store,key=wa_groups
+    labels={'answered':'Принятый звонок','missed':'Пропущенный звонок',
+        'rejected':'Отклонённый звонок','unknown':'Звонок, исход неизвестен'}
+    for i,outcome in enumerate([*labels,'missed']):
+        capture=call_capture(f'READ{i}',1700001000+80*i,outcome,ended=1700001030+80*i)
+        state.apply(capture)
+        assert state.apply(capture)['outcome']=='duplicate'
+    chat=stable_id('chat','wa-groups',WA_CALLER)
+    assert not store.get_messages(key,chat,view='conversation')['items']
+    rows=store.get_messages(key,chat,view='conversation',include_system=True)['items']
+    assert sorted(row.get('call_outcome','') for row in rows)==sorted([*labels,'missed'])
+    for row in rows:
+        assert row['kind']=='call' and row['is_service'] is True
+        for value in (row,lean_message(row),message_summary(row)):
+            assert value['call_outcome']==row['call_outcome']
+            assert labels[row['call_outcome']] in value['display_text']
+            assert 'call_id' not in value
+    filtered=store.search(key,call_outcome='missed',view='conversation',include_system=True)['items']
+    assert [lean_message(row,search=True)['call_outcome'] for row in filtered]==['missed','missed']
+
+    context=store.get_context(key,rows[0]['id'],view='conversation',include_system=True)
+    assert context['message']['call_outcome']==rows[0]['call_outcome']

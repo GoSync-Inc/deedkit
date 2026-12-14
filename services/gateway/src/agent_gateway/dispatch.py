@@ -18,7 +18,7 @@ from .field_errors import root_refusal
 from .http_clients import WAIT_POOL, WAIT_RETRY_AFTER_S
 from .policy import Denied, key_from_file
 from . import recipes
-from .sections import capabilities_view, subscription_blocks  # noqa: F401
+from .sections import capabilities_view, messaging_capabilities, needs_only_identity_and_manifest, subscription_blocks  # noqa: F401
 from .tiers import ADVANCED, default_list, REPLACED_BY
 from .catalog_search import search_tools
 from .dispatch_shaping import (  # noqa: F401  (the moved names stay importable from here)
@@ -284,19 +284,19 @@ class Dispatch:
         action = tool.get("required_action")
         return not action or action in self.actions(snapshot, agent, caps, account)
 
-    async def backend_capabilities(self, snapshot, agent, module, timeout=2, operation="capabilities"):
-        target = snapshot["deployment"]["backends"].get(module)
-        if target != self.clients.deployment["backends"].get(module):
-            raise Denied("backend_configuration_requires_restart", 503)
-        binding = agent["credentials"][module]
-        credential = key_from_file(binding["key_file"], binding["key_sha256"])
+    async def backend_capabilities(self, snapshot, agent, module, timeout=2, operation="capabilities", *, admission=False):
+        credential = self.call_credential(snapshot, agent, module)
         if module == agents.MODULE:
             # ANYM-820: admission asks the runner nothing (adapters/agents.py); agents_capabilities reads it.
             return dict(agents.ADMISSION_CAPABILITIES)
         try:
             async with asyncio.timeout(timeout):
-                result = (await self.full_capabilities(module, credential) if operation == 'capabilities'
-                          else await self.clients.call(module, operation, credential, {}))
+                if module == "messaging" and admission:
+                    result = await messaging_capabilities(self.clients, credential, admission=True)
+                elif operation == "capabilities":
+                    result = await self.full_capabilities(module, credential)
+                else:
+                    result = await self.clients.call(module, operation, credential, {})
         except TimeoutError:
             error = Denied("backend_unavailable", 503)
             error.detail = {"error": "backend_unavailable", "reason": "capabilities_timeout"}
@@ -307,15 +307,8 @@ class Dispatch:
         return result
 
     async def full_capabilities(self, module, credential):
-        """Messaging is asked for its full payload by name (ANYM-270); a backend from before
-        `detail` rejects the argument, so it is asked once more with none, as before."""
-        if module != "messaging":
-            return await self.clients.call(module, "capabilities", credential, {})
-        try:
-            return await self.clients.call(module, "capabilities", credential, {"detail": "full"})
-        except Denied as error:
-            if error.code != "backend_denied" or (getattr(error, "detail", None) or {}).get("error") != "invalid_parameters":
-                raise
+        if module == "messaging":
+            return await messaging_capabilities(self.clients, credential)
         return await self.clients.call(module, "capabilities", credential, {})
 
     def selected(self, agent, revision, route):
@@ -715,6 +708,8 @@ class Dispatch:
             if tool['module'] == 'android' and tool['operation'] == 'task':
                 return await self.backend_capabilities(snapshot, agent, 'android', timeout=6,
                                                        operation='task_capabilities')
+            if needs_only_identity_and_manifest(tool, read_only) and not self.policy.actions(snapshot, agent):
+                return await self.backend_capabilities(snapshot, agent, "messaging", timeout=6, admission=True)
             return await self.backend_capabilities(snapshot, agent, tool["module"], timeout=6)
         except Denied as error:
             if error.code == "backend_unavailable":

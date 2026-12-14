@@ -171,3 +171,29 @@ def test_gateway_omits_a_transport_whose_tools_the_profile_lacks(tmp_path):
         # Long polling also names the gateway's wait pool.
         assert all(("wait_pool" in row) is (row["name"] == "long_poll") for row in rows)
         assert all(row["wait_pool"] == {"active": 2, "waiting": 4} for row in rows if row["name"] == "long_poll")
+
+
+# spec: ANYM-270
+def test_read_admission_requests_only_scope_and_manifest_and_rechecks_revocation(tmp_path):
+    _, value, path, _ = setup(tmp_path, selected=[], permissions=["read"])
+    value["profiles"]["reader"]["tools"] = ["messages_search"]
+    value["revision"] += 1
+    path.write_text(json.dumps(value))
+    seen = []
+    permissions = ["read"]
+
+    def backend(request):
+        if request.url.path == "/v1/capabilities":
+            seen.append(json.loads(request.content))
+            return httpx.Response(200, json={"permissions": permissions, "tool_manifest": {"names": ["search"]}})
+        seen.append(request.url.path)
+        return httpx.Response(200, json={"items": []})
+
+    app = create_app(path, "http://testserver", transports={"messaging": httpx.MockTransport(backend)})
+    with TestClient(app) as client:
+        for expected in (200, 403):
+            response = client.post("/v1/messages_search", json={"query": "meeting"}, headers=HEADERS)
+            assert response.status_code == expected, response.text
+            permissions.clear()
+    admission = {"sections": ["identity", "tool_manifest"]}
+    assert seen == [admission, "/v1/search", admission]

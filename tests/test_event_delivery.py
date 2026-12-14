@@ -2730,3 +2730,32 @@ def test_match_wake_covers_the_read_sleep_gap_and_cancellation(seeded):
             assert not listener._waiters
 
     asyncio.run(scenario())
+
+
+# spec: ANYM-217
+def test_wait_issues_only_the_returned_receipt_when_excluded_matches_advance(seeded):
+    from messaging_service.subscription_consumption import wait_for_subscription_events
+    store, _, _ = seeded
+    store.set_dynamic_subscriptions(True)
+    store.set_source_exclusions(True)
+    try:
+        roles = ['read', 'subscription-write', 'subscription-ack']
+        token = store.issue_key('hidden-wait', ['telegram-demo'], permissions=roles, key_permissions=roles)
+        sid = store.create_subscription(token, sources={'all_visible_chats': True})['subscription_id']
+        emit(store)
+        match_subscriptions(store)
+        version = store.get_subscription(token, sid)['version']
+        store.update_subscription(token, sid, version, action='set_exclusions',
+            exclude_chats=[{'account': 'telegram-demo', 'chat': 'telegram-demo-chat'}], exclusions_revision=0)
+        old = store.fetch_subscription_events(token, sid)
+        assert old['receipt'] and not old['items']
+        page = asyncio.run(wait_for_subscription_events(store, token, sid, timeout=0.8))
+        assert page['wait_status'] == 'timeout' and not page['items']
+        assert page['receipt'] and page['receipt'] != old['receipt']
+        assert page['acked_through'] == old['acked_through'] and page['next_after'] == old['next_after']
+        with store.pool.connection() as c:
+            assert c.execute('SELECT count(*) AS n FROM subscription_receipts WHERE subscription=%s',
+                (sid,)).fetchone()['n'] == 2
+    finally:
+        store.set_dynamic_subscriptions(False)
+        store.set_source_exclusions(False)

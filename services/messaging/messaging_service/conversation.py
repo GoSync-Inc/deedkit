@@ -157,7 +157,8 @@ def cap_display_text(row,cap):
 def present_message(row,position,*,lost=()):
     body=row.get('body',row.get('snippet','')) or ''
     observed=row.get('message_kind')
-    if row.get('is_service') is True:kind='system'
+    if observed=='call' and row.get('call_outcome'):kind='call'
+    elif row.get('is_service') is True:kind='system'
     elif observed in KINDS:kind=observed
     elif row.get('media_kind') in KINDS:kind=row['media_kind']
     elif row.get('media_kind')=='animation':kind='video'
@@ -165,9 +166,12 @@ def present_message(row,position,*,lost=()):
     elif body:kind='text'
     elif row.get('attachments'):kind='document' if any(f.get('filename') for f in row['attachments']) else 'unknown'
     else:kind='unknown'
-    row['kind']=kind;row['is_service']=kind=='system';row['position']=position
+    row['kind']=kind;row['is_service']=kind=='system' or row.get('is_service') is True;row['position']=position
     row['conversation_view_version']=1
     label=LABELS.get(kind)
+    if kind=='call':
+        label={'answered':'Принятый звонок','missed':'Пропущенный звонок',
+            'rejected':'Отклонённый звонок','unknown':'Звонок, исход неизвестен'}.get(row.get('call_outcome'),label)
     if (kind=='unknown' and row.get('platform')=='whatsapp'
             and row.get('provider_message_type') in ('placeholder','biz_content_placeholder')
             and not (body or row.get('attachments') or row.get('deleted'))):

@@ -2,7 +2,7 @@
 import re
 
 MESSAGE_FIELDS = ('id','message','account','chat','sender','sent_at','revision','direction',
-    'provider_message_id','kind','origin','historical','is_backfill','event_sequence','sender_name','sender_name_basis','username',
+    'provider_message_id','kind','call_outcome','origin','historical','is_backfill','event_sequence','sender_name','sender_name_basis','username',
     'sender_name_observed_on','sender_name_unavailable','chat_title','chat_type','reply_to_provider_id','reply_to','mentions_owner','reply_to_owner','forwarded','media_kind','body_truncated',
     'sender_identity_basis','agent_send','delivery_receipt','formatting','body_rendered','body_rendered_unavailable','matched_in','media_matches')
 CONVERSATION_FIELDS = ('body','kind','is_service','display_text','position','order_basis',
@@ -133,8 +133,9 @@ def lean_file(row):
 
 def lean_message(row, *, search=False, files=True):
     """One readable text; order and integrity details only when they qualify it."""
-    result={k:row[k] for k in ('id','account','chat','sender','sender_name','sent_at','direction','kind','revision')
+    result={k:row[k] for k in ('id','account','chat','sender','sender_name','sent_at','direction','kind','call_outcome','revision')
         if row.get(k) is not None}
+    if result.get('call_outcome') and row.get('is_service'):result['is_service']=True
     if 'sender_name' not in result and row.get('username'):result['username']=row['username']
     if (result.get('sender_name') or result.get('username')) and _fallback_basis(row):result['sender_name_basis']=row['sender_name_basis']
     # ANYM-831: only a get_context anchor carries these (sender_names.anchor).

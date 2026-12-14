@@ -39,6 +39,9 @@ META = '''nullif(sp.display_name,'') AS sender_name,nullif(sp.username,'') AS us
     coalesce(mm.metadata,mr.snapshot->'metadata')->>'sender_identity_basis' AS sender_identity_basis,
     coalesce(mm.metadata,mr.snapshot->'metadata')->'is_service'='true'::jsonb AS is_service,
     coalesce(mm.metadata,mr.snapshot->'metadata')->>'message_kind' AS message_kind,
+    CASE WHEN NOT m.deleted AND coalesce(mm.metadata,mr.snapshot->'metadata')->>'message_kind'='call'
+        AND coalesce(mm.metadata,mr.snapshot->'metadata')->'call'->>'outcome' IN ('answered','rejected','missed','unknown')
+      THEN coalesce(mm.metadata,mr.snapshot->'metadata')->'call'->>'outcome' END AS call_outcome,
     coalesce(mm.metadata,mr.snapshot->'metadata')->>'provider_message_type' AS provider_message_type,
     coalesce(mm.metadata,mr.snapshot->'metadata')->>'timestamp_resolution' AS timestamp_resolution,
     CASE WHEN jsonb_typeof(coalesce(mm.metadata,mr.snapshot->'metadata')->'media_duration_seconds')='number'
@@ -104,31 +107,37 @@ def collapse_ctes(position):
     (position), so a fresh forward of an old original is not pushed back by the original's date.
     Members are matches only, so they already passed the caller's scope and the search filters.
     """
-    return ['''keyed AS MATERIALIZED (SELECT x.*,m.chat AS member_chat,m.sender AS member_sender,'''+FORWARD_KEY+''' AS fkey,
-          coalesce(md.v->'forwarded'='true'::jsonb,false) AS is_forward,
-          a.platform||'|p|'||ch.provider_chat||'|'||m.provider_id AS post_key,
-          CASE WHEN m.sender<>'' THEN a.platform||'|u|'||m.sender||'|'||to_char(m.sent_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS')||'|'||md5(m.body) END AS person_key
-        FROM matches x JOIN messages m ON m.id=x.id JOIN chats ch ON ch.id=m.chat AND ch.account=m.account
-        JOIN accounts a ON a.id=m.account
-        LEFT JOIN message_revisions mr ON mr.message=m.id AND mr.revision=m.revision
-        LEFT JOIN message_metadata mm ON mm.message=m.id AND mm.revision=m.revision
-        CROSS JOIN LATERAL (SELECT coalesce(mm.metadata,mr.snapshot->'metadata') AS v) md)''',
-        '''forward_keys AS MATERIALIZED (SELECT DISTINCT fkey FROM keyed WHERE fkey IS NOT NULL)''',
-        '''originals AS MATERIALIZED (SELECT o.*,coalesce(fp.fkey,fu.fkey) AS okey FROM keyed o
-          LEFT JOIN forward_keys fp ON fp.fkey=o.post_key LEFT JOIN forward_keys fu ON fu.fkey=o.person_key
-          WHERE NOT o.is_forward)''',
-        '''members AS MATERIALIZED (SELECT k.*,CASE WHEN k.is_forward THEN k.fkey
-            WHEN o.okey IS NOT NULL AND o.rank=1 THEN o.okey END AS gkey FROM keyed k
-          LEFT JOIN (SELECT id,okey,row_number() OVER (PARTITION BY okey ORDER BY sent_at,id) AS rank
-            FROM originals WHERE okey IS NOT NULL) o ON o.id=k.id)''',
+    # Use the matched revision, including restored records. Only forwards of a
+    # known origin can form groups. Keep unrelated hits out of the windows.
+    return ['''forwarded AS MATERIALIZED (
+          SELECT x.*,coalesce(mm.metadata,(SELECT snapshot->'metadata' FROM message_revisions
+            WHERE message=x.id AND revision=x.revision)) AS v
+          FROM matches x LEFT JOIN message_metadata mm ON mm.message=x.id AND mm.revision=x.revision
+          WHERE coalesce(mm.metadata,(SELECT snapshot->'metadata' FROM message_revisions
+            WHERE message=x.id AND revision=x.revision))->'forwarded'='true'::jsonb)''',
+        '''copies AS MATERIALIZED (SELECT md.id,md.sent_at,md.revision,md.source_order,md.score,
+            m.chat AS member_chat,m.sender AS member_sender,'''+FORWARD_KEY+''' AS gkey FROM forwarded md
+          JOIN messages m ON m.id=md.id JOIN accounts a ON a.id=m.account)''',
+        '''forward_keys AS MATERIALIZED (SELECT DISTINCT gkey FROM copies WHERE gkey IS NOT NULL)''',
+        '''originals AS MATERIALIZED (SELECT x.*,m.chat AS member_chat,m.sender AS member_sender,
+          CASE WHEN a.platform||'|p|'||ch.provider_chat||'|'||m.provider_id IN (SELECT gkey FROM forward_keys)
+              THEN a.platform||'|p|'||ch.provider_chat||'|'||m.provider_id
+            WHEN m.sender<>'' AND EXISTS (SELECT FROM forward_keys WHERE split_part(gkey,'|',2)='u')
+              THEN a.platform||'|u|'||m.sender||'|'||to_char(m.sent_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS')||'|'||md5(m.body)
+          END AS gkey FROM matches x JOIN messages m ON m.id=x.id
+          JOIN chats ch ON ch.id=m.chat AND ch.account=m.account JOIN accounts a ON a.id=m.account
+          WHERE EXISTS (SELECT FROM forward_keys) AND x.id NOT IN (SELECT id FROM copies))''',
+        '''members AS MATERIALIZED (SELECT *,true AS is_forward FROM copies WHERE gkey IS NOT NULL
+          UNION ALL (SELECT DISTINCT ON (gkey) *,false FROM originals
+          WHERE gkey IN (SELECT gkey FROM forward_keys) ORDER BY gkey,sent_at,id))''',
         '''grouped AS MATERIALIZED (SELECT *,row_number() OVER (PARTITION BY gkey ORDER BY is_forward,sent_at,id) AS grank,
           row_number() OVER (PARTITION BY gkey ORDER BY '''+position+''') AS prank,
           first_value(id) OVER (PARTITION BY gkey ORDER BY is_forward,sent_at,id) AS shown,
           count(*) OVER (PARTITION BY gkey) AS group_size,max(sent_at) OVER (PARTITION BY gkey) AS latest_at FROM members)''',
         '''results AS NOT MATERIALIZED (SELECT id,sent_at,revision,source_order,score,gkey,
-          CASE WHEN gkey IS NOT NULL THEN shown END AS shown,
-          CASE WHEN gkey IS NOT NULL THEN group_size END AS copies_total,
-          CASE WHEN gkey IS NOT NULL THEN latest_at END AS latest_copy_at FROM grouped WHERE gkey IS NULL OR prank=1)''']
+          shown,group_size AS copies_total,latest_at AS latest_copy_at FROM grouped WHERE prank=1
+          UNION ALL SELECT id,sent_at,revision,source_order,score,NULL::text,NULL::text,NULL::bigint,NULL::timestamptz
+          FROM matches x WHERE x.id NOT IN (SELECT id FROM members))''']
 
 
 LISTED_CTE=('''listed AS MATERIALIZED (SELECT gkey,array_agg(id ORDER BY grank) AS copy_ids,
@@ -151,7 +160,7 @@ def attach_copies(items):
 def forward_presence(rows):
     # Only a forwarded message carries an origin and the authorship marker, in every detail level.
     for row in rows:
-        for key in ('forward_origin','authorship'):
+        for key in ('forward_origin','authorship','call_outcome'):
             if row.get(key) is None:row.pop(key,None)
     return rows
 
@@ -436,6 +445,14 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
         match_type="'trigram_fallback'::text"
     else:
         condition=plan.predicate('m')
+    # In date order only the returned page and its cursor need scores. Mark a
+    # body/contact hit above a media-only hit (zero). Score the positioning
+    # member, which can be a different message from the displayed original.
+    page_score='page.score'
+    if plan.query and order!='relevance' and not fuzzy_used and plan.mode!='exact':
+        score='1::bigint'
+        page_score=('CASE WHEN page.score=0 THEN 0 ELSE (SELECT '+plan.rank('ranked','ranked.body')+
+            ' FROM messages ranked WHERE ranked.id=page.id) END AS score')
     head='SELECT m.id,m.sent_at,m.revision,'+(numeric_order_sql('m') if conversation else '0::bigint')+' AS source_order,'+score+' AS score FROM '
     base_sql=head+'messages m '+extra_join+' CROSS JOIN search_query q WHERE '+\
         ' AND '.join(clauses)+' AND '+condition
@@ -525,7 +542,7 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
             " AND x.metadata ? 'contact' AND "+contact_match(plan)+') AS hit_contact'+\
             (',EXISTS(SELECT 1 FROM media_text t WHERE t.message=m.id AND t.source_revision=m.revision) AS hit_media' if media and not fuzzy_used else '')
         flag_args=[digits,digits,digits]
-    rows=run('WITH '+','.join(ctes)+' SELECT '+projection+','+META+',page.score,'+match_type+
+    rows=run('WITH '+','.join(ctes)+' SELECT '+projection+','+META+','+page_score+','+match_type+
         ' AS match_type,'+snippet+' AS snippet,page.source_order'+flag_sql+(',page.gkey,page.copies_total,page.latest_copy_at,page.id AS position_id,page.sent_at AS position_at,page.revision AS position_revision,listed.copy_ids,listed.copy_chats,listed.copy_senders,listed.copy_times' if collapsing else '')+(',view_snapshot.n AS snapshot_count,view_snapshot.checksum AS snapshot_checksum' if conversation else '')+' FROM page JOIN messages m ON m.id='+('coalesce(page.shown,page.id) ' if collapsing else 'page.id ')+JOINS+(' LEFT JOIN listed ON listed.gkey=page.gkey' if collapsing else '')+
         ' CROSS JOIN search_query q'+(' CROSS JOIN view_snapshot' if conversation else '')+' ORDER BY '+final_sort,[*plan.params,*media_params,*match_args,*cursor_args,limit+1,*flag_args]).fetchall()
     if conversation and rows:

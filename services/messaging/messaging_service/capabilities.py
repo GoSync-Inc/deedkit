@@ -76,28 +76,6 @@ def capabilities(self, token, detail='full', sections=None):
         from .messenger_operations import CATALOG_VERSION,OPERATIONS,operation_manifest
         from .event_delivery import delivery_transports
         from .commands import manifest
-        dataset=self.dataset(c,p)
-        file_policy=_file_policy(c,p,[r['id'] for r in dataset['sources']])
-        from .operational import identity_safe,self_provider_id
-        # Same visible accounts as before; each adds the owner's ID its collector
-        # verified at connect, or null (ANYM-470). Never derived from messages. Only
-        # identity's written shape leaves SQL: the driver never decodes another one.
-        accounts = c.execute('''SELECT a.id,a.platform,a.label,a.synthetic,
-                ('''+identity_safe('h.operations')+''')->'identity'->>'self_provider_id' AS self_provider_id FROM accounts a
-                LEFT JOIN collector_health h ON h.account=a.id WHERE a.id=ANY(%s) ORDER BY a.id''',
-            ([r['id'] for r in dataset['sources']],)).fetchall()
-        for account in accounts:
-            account['self_provider_id']=self_provider_id(account['platform'],account['self_provider_id'])
-        expires_at=p['key_expires_at']
-        supported_by_account={};permitted={}
-        for account in accounts:
-            # Same rows as list_messenger_operations: supported, plus what this key
-            # can use now (key permitted and opted in for the account).
-            listed=manifest(c,p,account['id'])
-            supported=[row['operation'] for row in listed['items']]
-            permitted[account['id']]=[row['operation'] for row in listed['items'] if row['key_permitted']]
-            supported_by_account[account['id']]={'provider':listed['provider'],'count':len(supported),
-                'operations':supported,'available_operations':[row['operation'] for row in listed['items'] if row['available']]}
         features={'read':['search','history','context','updates','reviews','search_people','search_files','get_file_text','get_file_occurrences','get_sync_status','get_file_segments','resolve_reference','resolve_target','preview_message'], 'download':['attachment','request_file_download'], 'cursor-write':['ack'], 'send':['send_message','messages_send','get_send_status']}
         if 'read' in p['permissions']:
             features['review-write']=['record_review']
@@ -122,9 +100,6 @@ def capabilities(self, token, detail='full', sections=None):
                 'get_subscription_events','fetch_subscription_events','wait_for_subscription_events']
             features['subscription-ack']=['ack_subscription_events']
             features['subscription-write']=['create_subscription','update_subscription']
-        # ANYM-566: module event kinds are named only to a key whose principal has a live module link.
-        from .module_links import advertised
-        module_events=advertised(c,p) if 'read' in p['permissions'] else None
         available=[feature for permission,names in features.items() if permission in p['permissions'] for feature in names]
         if {'read','send','upload'}<=set(p['permissions']):
             available.extend(['prepare_file_upload','upload_file_chunk','get_file_upload'])
@@ -133,18 +108,48 @@ def capabilities(self, token, detail='full', sections=None):
         if any(spec['permission'] in p['permissions'] for spec in OPERATIONS.values()):
             available.extend(operation_tools)
         else:available.append('list_messenger_operations')
-        return capability_view({'service': 'anymsg', 'version': __version__, 'build': _store.build(), **dataset,
-            **({'file_policy':file_policy} if file_policy is not None else {}),
+        expires_at=p['key_expires_at']
+        admission={'service': 'anymsg', 'version': __version__, 'build': _store.build(),
             'tool_manifest':{'version':__version__,'names':sorted(OPERATION_PERMISSIONS.keys()-{'download'}),
                 'discovery_action':'refresh_connection_if_tools_list_differs',
                 'rest_fallback':'POST /v1/{tool_name} with the same bearer and JSON parameters'},
-            'principal': p['id'], 'scope_version': p['scope_version'], 'accounts': accounts,
+            'principal': p['id'], 'scope_version': p['scope_version'],
             'credential_id':str(p['key_id']), 'permissions':p['permissions'],
             'expires_at':expires_at.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ') if expires_at else None,
             'key_permission_ceiling':p['key_permissions'] if p['key_permissions'] is not None else sorted(LEGACY_PERMISSIONS),
             'key_permission_version':p['key_permission_version'],
             'chat_scope':{'all_in_permitted_accounts':p['chat_ids'] is None,'chat_ids':p['chat_ids']},
             'auth_mode': 'managed_bearer_keys',
+            'available':available}
+        # A gateway read with no action grants needs neither coverage nor account manifests.
+        if sections and all(section in ('identity','tool_manifest') for section in sections):
+            return capability_view(admission,detail,sections)
+        dataset=self.dataset(c,p)
+        file_policy=_file_policy(c,p,[r['id'] for r in dataset['sources']])
+        from .operational import identity_safe,self_provider_id
+        # Same visible accounts as before; each adds the owner's ID its collector
+        # verified at connect, or null (ANYM-470). Never derived from messages. Only
+        # identity's written shape leaves SQL: the driver never decodes another one.
+        accounts = c.execute('''SELECT a.id,a.platform,a.label,a.synthetic,
+                ('''+identity_safe('h.operations')+''')->'identity'->>'self_provider_id' AS self_provider_id FROM accounts a
+                LEFT JOIN collector_health h ON h.account=a.id WHERE a.id=ANY(%s) ORDER BY a.id''',
+            ([r['id'] for r in dataset['sources']],)).fetchall()
+        for account in accounts:
+            account['self_provider_id']=self_provider_id(account['platform'],account['self_provider_id'])
+        supported_by_account={};permitted={}
+        for account in accounts:
+            # Same rows as list_messenger_operations: supported, plus what this key
+            # can use now (key permitted and opted in for the account).
+            listed=manifest(c,p,account['id'])
+            supported=[row['operation'] for row in listed['items']]
+            permitted[account['id']]=[row['operation'] for row in listed['items'] if row['key_permitted']]
+            supported_by_account[account['id']]={'provider':listed['provider'],'count':len(supported),
+                'operations':supported,'available_operations':[row['operation'] for row in listed['items'] if row['available']]}
+        # ANYM-566: module event kinds are named only to a key whose principal has a live module link.
+        from .module_links import advertised
+        module_events=advertised(c,p) if 'read' in p['permissions'] else None
+        return capability_view({**admission,**dataset,'accounts':accounts,
+            **({'file_policy':file_policy} if file_policy is not None else {}),
             'search_options':{'filters':['accounts','chats','senders','from_time','to_time','direction','exclude_channels',
                     'chat_types','include_channels'],
                 'search_channels_default':'excluded_unless_include_channels_chat_types_or_named_chats',
@@ -186,7 +191,6 @@ def capabilities(self, token, detail='full', sections=None):
                     'rule':'sender_is_the_forwarder_never_quote_forwarded_words_as_written_by_sender',
                     'origin_kinds':['user','chat','channel','hidden_user','status','newsletter','unknown','not_captured'],
                     'origin_grants_chat_access':False}},
-            'available':available,
             'file_uploads':{'implemented':True,'permission':'upload','required_permissions':['read','send','upload'],
                 'new_permission_inherited':False,'ownership':'originating_key_account_destination_chat',
                 'expires_seconds':3600,'chunk_bytes':262144,'max_bytes':32*1024**2,
