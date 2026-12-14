@@ -1059,6 +1059,7 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
                 # Best effort: leftovers only waste disk, they never block capture.
                 with suppress(OSError):await asyncio.to_thread(sweep)
             from . import scheduled_send
+            from .telegram_timely import GroupPoll
             polls,scheduled=self.subscribe_handlers()
             # Renew ownership and honor shutdown during a slow network connect.
             tasks=[asyncio.create_task(self.heartbeat()),asyncio.create_task(self.stopping.wait())]
@@ -1075,6 +1076,7 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
             tasks.extend(asyncio.create_task(coro) for coro in
                 [self.drain_loop(),self.reconcile_loop(),self.media_loop(),self.outgoing_loop(),
                  self.provider.wait_disconnected(),self.failed.wait(),*([self.poll_voters_loop()] if polls else []),*([self.birthdays_loop()] if hasattr(self.provider,'full_user_birthday') else []),
+                 *([GroupPoll(self).run()] if isinstance(self.provider,TelethonProvider) else []),
                  *([scheduled_send.loop(self.state,self.provider)] if scheduled else [])])
             done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
             for task in done: task.result()
