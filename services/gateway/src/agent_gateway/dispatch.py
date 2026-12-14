@@ -635,7 +635,7 @@ class Dispatch:
             if error.field_errors:
                 denied.detail = stale_arguments_hint(tool, {
                     "error": "invalid_arguments", "field_errors": error.field_errors,
-                    "next_action": "check_parameters"})
+                    "next_action": "check_parameters"}, values)
                 # ANYM-519: a signing secret or header values are never echoed back, even to their sender.
                 if (error.field_errors == [{"field": "request_id", "reason": "required"}]
                         and "request_id" in tool["inputSchema"].get("properties", {})
