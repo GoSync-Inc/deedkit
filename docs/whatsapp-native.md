@@ -417,8 +417,8 @@ soak. See `quality/whatsmeow-parity.md` for the current acceptance matrix.
 ## License
 
 Our adapter code is MIT. The whatsmeow library is MPL-2.0. The build uses the
-fork https://github.com/GoSync-Inc/whatsmeow (branch `deedkit/f16f9ca30d6a`,
-revision fa2ca87d4bd8): upstream f16f9ca30d6a plus `whatsapp/whatsmeow/fork.patch`
+fork https://github.com/GoSync-Inc/whatsmeow (branch `deedkit/c9d56b97bb4c`,
+revision 9583fcb6cf06): upstream c9d56b97bb4c plus `whatsapp/whatsmeow/fork.patch`
 (two hunks in `request.go`, one test file). `scripts/check_whatsmeow_fork.py`
 proves in CI that the pinned fork equals upstream plus that patch before its code
 is built. Upstream update: rebase the commit onto the new upstream commit, push

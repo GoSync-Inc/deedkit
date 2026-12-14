@@ -36,8 +36,8 @@ The optional native WhatsApp adapter uses [whatsmeow](https://github.com/tulir/w
 and `go.sum`. Serve mode (the session holder) adds the PostgreSQL client
 [pgx](https://github.com/jackc/pgx) (MIT) to the same locks. Our adapter is separate MIT source. The build replaces whatsmeow with
 a modified version: the fork https://github.com/GoSync-Inc/whatsmeow at revision
-fa2ca87d4bd8 (branch `deedkit/f16f9ca30d6a`), which is upstream commit f16f9ca30d6a
-(https://github.com/tulir/whatsmeow/tree/f16f9ca30d6a) plus one commit: two hunks in
+9583fcb6cf06 (branch `deedkit/c9d56b97bb4c`), which is upstream commit c9d56b97bb4c
+(https://github.com/tulir/whatsmeow/tree/c9d56b97bb4c) plus one commit: two hunks in
 `request.go` and the test file `deedkit_fork_test.go`, recorded exactly in
 `whatsapp/whatsmeow/fork.patch`. The modified files remain MPL-2.0 with their upstream
 notices; their source is the fork revision above and `fork.patch` in the source

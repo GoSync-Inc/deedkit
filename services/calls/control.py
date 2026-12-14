@@ -14,6 +14,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field, ValidationError
 
 from agent_api import OWNER_NOTICE, Dial, RaiseCap, call_origin, voice_engine
+import admission
 import destination_policy as policy
 from core import AgentBrief, ServiceError
 from outbound import AgentExternalBrief
@@ -24,8 +25,8 @@ ENGINE_REFUSALS={'voice_engine_unavailable','no_voice_engine_available'}
 
 
 def refusal(error):
-    """ToolError text: an engine refusal keeps its engine, reason and skipped engines (ANYM-584); others keep today's text."""
-    if error.code in ENGINE_REFUSALS:return json.dumps({'error':error.code,**error.detail},sort_keys=True)
+    """Keep structured engine and admission information in the MCP error text."""
+    if error.code in ENGINE_REFUSALS | admission.REFUSALS:return json.dumps({'error':error.code,**error.detail},sort_keys=True)
     return error.detail.get('message',error.code)
 
 
@@ -99,7 +100,7 @@ def create_control(service,prepare,start,stop,capabilities,outbound=None,browser
             v=await start(brief_id)
             return {**v,'browser_url':browser_url,'requires_browser_join':True}
         except ServiceError as error:
-            raise ToolError(error.code) from None
+            raise ToolError(refusal(error)) from None
 
     @tool(structured_output=True,annotations=read)
     async def get_call_status(call_id:str)->dict[str,Any]:
@@ -194,7 +195,7 @@ def create_control(service,prepare,start,stop,capabilities,outbound=None,browser
             except ValidationError:raise ToolError('invalid_arguments') from None
             try:return await outbound.dial(args.brief_id,args.instruction,origin={'destination_source':args.destination_source,
                                                                                'destination_evidence':args.destination_evidence})
-            except ServiceError as exc:raise ToolError(exc.detail.get('message',exc.code)) from None
+            except ServiceError as exc:raise ToolError(refusal(exc)) from None
 
         @tool(structured_output=True,annotations=ToolAnnotations(readOnlyHint=False,destructiveHint=False,idempotentHint=True,openWorldHint=False))
         async def raise_call_cap(owner_instruction:Annotated[str,Field(strict=True,min_length=3,max_length=1500)],

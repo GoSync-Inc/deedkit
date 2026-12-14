@@ -71,9 +71,10 @@ class CopyStuck(p.Refused):
 
 def settings_digest(settings):
     """The plan A configuration digest receipts record. The `migration` section (ANYM-588 C7) and the `backup` section
-    (ANYM-744) are not in it: adding either changes no prepared release."""
+    (ANYM-744) and the per-stop call_signaling list (ANYM-913) change no prepared image.
+    The live operator validates and uses the current policy at each stop."""
     return p.digest({key: value for key, value in settings.items()
-                   if key not in ("migration", "backup", "session_window", "session_timezone")})
+                   if key not in ("migration", "backup", "session_window", "session_timezone", "call_signaling")})
 
 
 def copy_source(settings, name):

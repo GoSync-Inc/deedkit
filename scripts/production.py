@@ -493,6 +493,7 @@ def config(path):
         for filename in [project["directory"], *project["files"], *project.get("env_files", [])]:
             if not Path(filename).is_absolute() or not Path(filename).exists():
                 raise Refused("Compose paths must be absolute and already exist")
+    admission.validate(value)
     return value
 
 
@@ -2224,7 +2225,52 @@ def tree_carries(state, sha, path):
         return False
 
 
+def apply_project(settings, documents, release, receipt, evidence, touched, decision):
+    """Replace one project, including its post-up checks under the same call admission lock."""
+    project, item = touched[-1]
+    state, sha = release.parent, receipt["sha"]
+    command = ["docker", "compose", "--profile", "*", "--project-name", project["name"], "-f", item["file"]]
+    observed = {}
+    holder_admit(settings, state, decision, item)  # a window that closed meanwhile defers
+    kept = item.get("kept") or {}
+    services = [service for service in project["services"] if service not in kept]
+    for service in kept:  # ANYM-895: never stopped nor `up`; the checks below expect this very container
+        observed[service] = item["running"][service]["container"], item["running"][service]["settings"]
+    if len(touched) > 1:  # the first project was checked right before attempted.json
+        check_inputs(project, item, documents[project["name"]])
+    if services:
+        holder_apply(settings, documents, project, item, release, services, command, receipt,
+                     lambda exc: unhealthy(release, sha, receipt, evidence, touched, exc))
+    unproven = []
+    for service, target in project["services"].items():
+        if service in kept:
+            # A kept service skips `up --wait`: it must run steadily (healthy, when it has a healthcheck) and, without
+            # one, not restart during the settle, like a replacement.
+            identity = item["running"][service]["container"]
+            actual = json.loads(run(["docker", "inspect", identity]))[0]
+            if not steady(actual):
+                unhealthy(release, sha, receipt, evidence, touched,
+                          Refused(f"kept {project['name']}/{service} is not running steadily"))
+            if "Health" not in actual["State"]:
+                unproven.append((service, identity, actual))
+            continue
+        ids = run(command + ["ps", "-q", service]).split()
+        if len(ids) != 1:
+            raise Refused("replacement service is missing")
+        actual = json.loads(run(["docker", "inspect", ids[0]]))[0]
+        if actual["Image"] != receipt["images"][target] or not actual["State"]["Running"]:
+            raise Refused("replacement did not start the prepared image")
+        observed[service] = ids[0], container_settings(actual)
+        if "Health" not in actual["State"]:  # no Compose healthcheck: `--wait` saw it running once, no more
+            unproven.append((service, ids[0], actual))
+    if failure := restart_loop(project, item, unproven):
+        unhealthy(release, sha, receipt, evidence, touched, Refused(failure))
+    check_kept(release, sha, receipt, evidence, touched, project, item)
+    return observed, item
+
+
 def apply(settings, sha, *, backup_waited=0, pre_claim=None):
+    admission.ensure_open(settings)
     promotable(sha)
     state = Path(settings["state_directory"])
     release = state / sha
@@ -2277,47 +2323,18 @@ def apply(settings, sha, *, backup_waited=0, pre_claim=None):
     check_session_openers(settings, documents, started)
     provide_session_locks(((service, unit) for _, service, unit in started), required=(release / "source" / SESSION_CLAIM).is_file())
     write(release / "attempted.json", {"sha": sha, "ci": evidence, "status": "applying"})
-    started, touched = {}, []
+    started, touched, blocks = {}, [], []
     for project, item in zip(settings["projects"], receipt["projects"], strict=True):
-        command = ["docker", "compose", "--profile", "*", "--project-name", project["name"], "-f", item["file"]]
-        if touched and [service for service in project["services"] if service not in (item.get("kept") or {})]:
+        changing = [name for name in project["services"] if name not in (item.get("kept") or {})]
+        if touched and changing:
             wait_for_calls(settings, time.monotonic() + CALL_WAIT)
-        holder_admit(settings, state, decisions.get(project["name"]), item)  # a window that closed meanwhile defers
-        kept = item.get("kept") or {}
-        services = [service for service in project["services"] if service not in kept]
-        for service in kept:  # ANYM-895: never stopped nor `up`; the checks below expect this very container
-            started[project["name"], service] = item["running"][service]["container"], item["running"][service]["settings"]
-        if touched:  # the first project was checked right before attempted.json
-            check_inputs(project, item, documents[project["name"]])
         touched.append((project, item))
-        if services:
-            holder_apply(settings, documents, project, item, release, services, command, receipt,
-                         lambda exc: unhealthy(release, sha, receipt, evidence, touched, exc))
-        unproven = []
-        for service, target in project["services"].items():
-            if service in kept:
-                # A kept service skips `up --wait`: it must run steadily (healthy, when it has a healthcheck) and, without
-                # one, not restart during the settle, like a replacement.
-                identity = item["running"][service]["container"]
-                actual = json.loads(run(["docker", "inspect", identity]))[0]
-                if not steady(actual):
-                    unhealthy(release, sha, receipt, evidence, touched,
-                              Refused(f"kept {project['name']}/{service} is not running steadily"))
-                if "Health" not in actual["State"]:
-                    unproven.append((service, identity, actual))
-                continue
-            ids = run(command + ["ps", "-q", service]).split()
-            if len(ids) != 1:
-                raise Refused("replacement service is missing")
-            actual = json.loads(run(["docker", "inspect", ids[0]]))[0]
-            if actual["Image"] != receipt["images"][target] or not actual["State"]["Running"]:
-                raise Refused("replacement did not start the prepared image")
-            started[project["name"], service] = ids[0], container_settings(actual)
-            if "Health" not in actual["State"]:  # no Compose healthcheck: `--wait` saw it running once, no more
-                unproven.append((service, ids[0], actual))
-        if failure := restart_loop(project, item, unproven):
-            unhealthy(release, sha, receipt, evidence, touched, Refused(failure))
-        check_kept(release, sha, receipt, evidence, touched, project, item)
+
+        observed, updated = admission.protect(
+            settings, sha, project, changing, documents[project["name"]], blocks,
+            lambda: apply_project(settings, documents, release, receipt, evidence, touched, decisions.get(project["name"])))
+        item.update(updated)
+        started.update({(project["name"], name): value for name, value in observed.items()})
     # What rollback must find unchanged before it stops anything, captured the way prepare captures the baseline.
     # It must still be what this apply started: a change meanwhile leaves the attempt unresolved.
     restore = []
@@ -2337,6 +2354,8 @@ def apply(settings, sha, *, backup_waited=0, pre_claim=None):
         restore.append(restore_entry(item, document, running))
     result = {"sha": sha, "ci": evidence, "images": receipt["images"], "references": receipt.get("references", {}),
               "status": "applied", "applied_at": now(), "rollback": {"version": 1, "projects": restore}}
+    if blocks:
+        result["call_admission"] = blocks
     if outcomes := service_outcomes(receipt):
         result.update(services=outcomes, boot_id=boot_id())
     if backup_waited:  # ANYM-744: only a release that waited for a running backup says so
@@ -2837,6 +2856,7 @@ def rollback_restore(settings, release, sha, serving, plan):
     guard_rollback(serving, plan)
     wait_for_calls(settings, time.monotonic() + CALL_WAIT)
     write(release / "rollback-attempted.json", {"sha": sha, "status": "rolling-back", "started_at": now()})
+    blocks = []
     for index, (project, before, previous) in enumerate(plan):
         command = ["docker", "compose", "--profile", "*", "--project-name", project["name"], "-f", str(before)]
         services = [service for service in project["services"] if service in previous]
@@ -2844,23 +2864,25 @@ def rollback_restore(settings, release, sha, serving, plan):
             continue
         if index:
             wait_for_calls(settings, time.monotonic() + CALL_WAIT)
-        # Stop the release's owners before the previous ones can connect to their sessions; a holder's collector stops
-        # before it and starts after it (ANYM-896).
-        later = holder_collectors(project, services)
-        if later:
-            run(command + ["stop", *later])
-        run(command + ["stop", *[service for service in services if service not in later]])
-        for group in ([service for service in services if service not in later], later):
-            if group:
-                run(command + ["up", "-d", "--no-build", "--pull", "never", "--no-deps",
-                               "--wait", "--wait-timeout", "180", *group])
-        for service, image in previous.items():
-            ids = run(command + ["ps", "-q", service]).split()
-            if len(ids) != 1:
-                raise Refused("restored service is missing")
-            actual = json.loads(run(["docker", "inspect", ids[0]]))[0]
-            if actual["Image"] != image or not actual["State"]["Running"]:
-                raise Refused("restored service does not run its previous image")
+        def restore_project():
+            # Stop the release's owners before the previous ones can connect to their sessions; a holder's collector stops
+            # before it and starts after it (ANYM-896).
+            later = holder_collectors(project, services)
+            if later:
+                run(command + ["stop", *later])
+            run(command + ["stop", *[service for service in services if service not in later]])
+            for group in ([service for service in services if service not in later], later):
+                if group:
+                    run(command + ["up", "-d", "--no-build", "--pull", "never", "--no-deps",
+                                   "--wait", "--wait-timeout", "180", *group])
+            for service, image in previous.items():
+                ids = run(command + ["ps", "-q", service]).split()
+                if len(ids) != 1:
+                    raise Refused("restored service is missing")
+                actual = json.loads(run(["docker", "inspect", ids[0]]))[0]
+                if actual["Image"] != image or not actual["State"]["Running"]:
+                    raise Refused("restored service does not run its previous image")
+        admission.protect(settings, sha, project, services, read(before), blocks, restore_project)
     # ANYM-895: what the release kept was never touched; it must still run steadily on its own image. A first cutover's
     # holder that apply restored (holder_restore) stays stopped instead.
     prepared = {item["name"]: item for item in read(release / "prepared.json")["projects"]}
@@ -2873,6 +2895,7 @@ def rollback_restore(settings, release, sha, serving, plan):
             if actual.get("Image") != read(before)["services"][service]["image"] or not (
                     not (actual.get("State") or {}).get("Running") if service in fresh else steady(actual)):
                 raise Refused(f"{project['name']}/{service}, which the release kept, is not running steadily; inspect it")
+    return blocks
 
 
 def restored_revisions(plan):
@@ -2890,15 +2913,18 @@ def rollback(settings, sha, http=None, *, pre_claim=None):
     revision is no longer current main. The caller holds the host lock, as main() does for every state-changing action,
     and with plan B (`http`, its validated configuration; None when there is none) the locks of seamless_release.py.
     """
+    admission.ensure_open(settings)
     state, release, result, failed, serving, data = rollback_state(settings, sha, http)
     plan = rollback_plan(settings, release, data, failed)
     # ANYM-914: the restore of a release that failed its health wait (`unhealthy`) is unchanged.
     bypassed = not failed and check_pre_claim(state, lambda: all(
         revision and RELEASE_DIRECTORY.fullmatch(revision) and tree_carries(state, revision, SESSION_CLAIM)
         for revision in restored_revisions(plan)), "the release before " + sha[:12], pre_claim)
-    rollback_restore(settings, release, sha, serving, plan)
+    blocks = rollback_restore(settings, release, sha, serving, plan)
     outcome = {"sha": sha, "status": "rolled-back", "rolled_back_at": now(),
                "previous_images": {project["name"]: previous for project, _, previous in plan}}
+    if blocks:
+        outcome["call_admission"] = blocks
     if bypassed:
         outcome["pre_claim_rollback"] = pre_claim
     # ANYM-895: what the rollback left running because the release kept it; image retention keeps these too.
@@ -3445,6 +3471,7 @@ def holder_pass(settings, http, *, moment=None, flagged=None, reference=None):
     Refused before its `started` receipt: nothing stopped. After it: a call wait bounded by the window's end (or
     CALL_WAIT for a flag), then each group; the pass's receipt is release/session-<time>/result.json."""
     state = Path(settings["state_directory"])
+    admission.ensure_open(settings)
     current, moment = read(state / "current.json"), moment or holder_clock()
     sha, kind_of_pass = current["sha"], "flagged" if flagged is not None else "night"
     release = state / sha
@@ -3497,12 +3524,21 @@ def holder_pass(settings, http, *, moment=None, flagged=None, reference=None):
                 {"reason": plan["reasons"][service]} if service in plan["reasons"] else {}),
                 **({"reference": reference} if reference else {})) for service in members]
             holder_record(state, events=events[-len(members):])  # counted before the first stop: a crash still counts
-            status, failed = holder_group(settings, http, plan, group, paths, planned_end)
+            blocks = []
+            def replace_group():
+                if kind == "planned" and holder_clock() >= end:
+                    raise Refused("session window closed before protected stop")
+                return holder_group(settings, http, plan, group, paths, planned_end)
+            status, failed = admission.protect(settings, sha, project, members, plan["document"], blocks, replace_group,
+                                               deadline=time.monotonic() + max(0, (planned_end - holder_clock()).total_seconds()))
+
             _, running = snapshot(project)
             for service in members:
                 changes.setdefault(project["name"], {})[service] = {"running": running[service], **(
                     {"inputs": plan["wanted"][service]} if status == "recreated" else {})}
             outcomes[name] = {"status": status, "services": members, **({"check": failed} if failed else {})}
+            if blocks:
+                outcomes[name]["call_admission"] = blocks
             if status == "recreated":
                 cleared[name] = None
             else:
@@ -3537,6 +3573,8 @@ def holder_nightly(settings, http, state, current, serving, outcome, *, auto, dr
         passed = holder_pass(settings, http, moment=moment)
     except Exception as exc:
         message = str(exc) if isinstance(exc, Refused) else type(exc).__name__
+        if message.startswith("admission_block_left"):
+            return halt(message, code="admission_block_left")
         return halt(f"the session pass of {current['sha']} stopped: {message}; inspect its receipt",
                     code="session_pass_failed")
     return {**outcome, "session_pass": passed}
@@ -4156,6 +4194,7 @@ def tool_module(name):
     return module
 
 
+admission = tool_module("release_admission")
 tool_module("release_sessions")
 from release_sessions import (  # noqa: E402, F401  callers and tests use production.<name>
     check_cutover_inputs, holder_fresh, holder_child, check_child_session, prior_child, restore_replaced_child,
@@ -4186,6 +4225,7 @@ _AUTO, _ROLLBACK = _DOC + "unattended-migrations", _DOC + "roll-back-the-current
 # code: (who acts, the next step), production.md "Halts". `owner` only for what harness process.md section 2 keeps for
 # the owner's hands or words; a halt's `reason` names the SHA and the module a step's placeholders stand for.
 HALTS = {
+    "admission_block_left": ("agent", _DOC + "call-admission"),
     "attempt_unresolved": ("agent", _DEPLOY),
     "call_wait_exhausted": ("agent", _DEPLOY),
     "configuration_drift": ("agent", _DOC + "apply-and-verify"),
@@ -4463,6 +4503,7 @@ TOOL_ROOT = Path("/usr/local/lib/deedkit")
 # code, so a candidate may add a module and a rollback to an older release checks that release's own list. The two
 # documented paths stay the only compatibility links, whatever the list holds.
 TOOL_FILES = {"scripts/production.py": "production.py", "scripts/seamless_release.py": "seamless_release.py",
+              "scripts/release_admission.py": "release_admission.py",
               "scripts/release_enroll.py": "release_enroll.py", "scripts/release_copies.py": "release_copies.py",
               "scripts/release_migrations.py": "release_migrations.py", "scripts/release_sessions.py": "release_sessions.py"}
 TOOL_LINKS = ("production.py", "seamless_release.py")
@@ -4936,6 +4977,12 @@ def deploy(settings, http, *, auto=False, dry_run=False, attested=None, configs=
         # tool-rollback or another run may have paused or switched the tool while this run waited for the locks.
         if PAUSE.exists():
             return {"status": "paused", "reason": PAUSE.read_text()[:1000].strip()}
+        try:
+            admission.ensure_open(settings)
+        except Exception as exc:
+            if isinstance(exc, Refused) and str(exc).startswith("admission_block_left"):
+                return halt(str(exc), code="admission_block_left")
+            return halt("cannot inspect call admission: " + type(exc).__name__, code="deploy_refused")
         if unsettled := unsettled_backup():
             return {"status": "busy", "reason": unsettled}
         if rotating := rotation_running():
@@ -5210,6 +5257,8 @@ def deploy_plan_a(settings, http, plans, mirror, base, serving, candidate, relea
         apply(settings, candidate)
     except Exception as exc:
         message = str(exc) if isinstance(exc, Refused) else type(exc).__name__
+        if message.startswith("admission_block_left"):
+            return finish(**halt(message, code="admission_block_left"))
         if isinstance(exc, MigrationRefused):
             return finish(**halt(message, code="migration_refused"))
         if isinstance(exc, MigrationWait) and not (release / "attempted.json").exists():
@@ -5243,6 +5292,8 @@ def deploy_plan_a(settings, http, plans, mirror, base, serving, candidate, relea
             rollback(settings, candidate, http)
         except Exception as again:
             detail = str(again) if isinstance(again, Refused) else type(again).__name__
+            if detail.startswith("admission_block_left"):
+                return finish(**halt(detail, code="admission_block_left"))
             return finish(**halt(f"plan A of {candidate} failed its health wait and its rollback failed: {detail}; "
                                  "production state is unknown, inspect it", code="rollback_failed"))
         if migrated:
@@ -5516,7 +5567,7 @@ def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["verify", "prepare", "prepare-router", "apply", "rollback", "status",
                                            "images", "check-image", "deploy", "self-test", "tool-rollback",
-                                           "copy-database", "enroll", "create-holder"])
+                                           "copy-database", "enroll", "create-holder", "admission-clear"])
     parser.add_argument("--sha")
     parser.add_argument("--target", choices=sorted(BUILDS))
     parser.add_argument("--config", help="default " + CONFIG + "; status: the autodeploy unit's (active_config)")
@@ -5554,7 +5605,7 @@ def locked_action(args):
             locks.enter_context(lock(canonical))
             if state.resolve() != canonical.resolve():
                 locks.enter_context(lock(state))
-        elif args.action == "rollback":
+        elif args.action in ("rollback", "admission-clear"):
             # Plan B's state is read, and the rollback runs, under the locks seamless_release.py holds (its
             # global lock also without plan B, where the host has one); only an absent default HTTP
             # configuration can mean no plan B (ANYM-642).
@@ -5564,10 +5615,20 @@ def locked_action(args):
             locks.enter_context(host_locks(settings, http, s) if http else s.locks(settings)
                                 if s.GLOBAL_LOCK.is_dir() else lock(state))
         else:
-            locks.enter_context(lock(state))
+            try:
+                locks.enter_context(lock(state))
+            except Busy:
+                if args.action != "status":
+                    raise
+                return {"status": "busy", "admission": admission.status(settings)}
+        if args.action == "admission-clear":
+            if os.geteuid() != 0:
+                raise Refused("admission-clear requires the production host operator")
+            return admission.clear(settings)
         if args.action == "status":
             result = read(state / "current.json") if (state / "current.json").exists() else {"status": "not promoted by this tool"}
             result["config"] = str(args.config)
+            result["admission"] = admission.status(settings)
             if (state / "deploy.json").exists():
                 result["deploy"] = read(state / "deploy.json")
             if PAUSE.exists():
@@ -5613,7 +5674,10 @@ def execute_action(args):
             raise Refused("select a target for container verification")
         source = Path(__file__).resolve().parents[1]
         sha = run(["git", "-C", str(source), "rev-parse", "HEAD"]).strip()
-        return {"sha": sha, "image": build_image(source, sha, args.target, check=True)}
+        image = build_image(source, sha, args.target, check=True)
+        if args.target == "calls":
+            admission.check_image(image)
+        return {"sha": sha, "image": image}
     if args.action == "verify":
         return verify(args.sha or "")
     if args.action == "self-test":
@@ -5680,7 +5744,7 @@ def main(argv=None):
     try:
         if args.verifier and args.action != "self-test":
             raise Refused("--verifier is only for self-test; every other command uses the installed verifier")
-        args.config = args.config or (active_config() if args.action in ("status", "enroll") else CONFIG)
+        args.config = args.config or (active_config() if args.action in ("status", "enroll", "admission-clear") else CONFIG)
         print_result(args, execute_action(args), parser)
     except BackupRunning as exc:  # apply: nothing was written
         print(json.dumps(exc.line()))

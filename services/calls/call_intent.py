@@ -5,6 +5,7 @@ words (owner_named). A destination resolved from the archive is agent_found with
 confirm_token, and is resolved again right before the dial: a source that changed returns preview_stale. Every live
 dial is bound to its request_id or token in the calls database before the provider is contacted, so a repeat, a
 concurrent repeat or a restart never dials twice. Envelope and key rules: ANYM-544 (AGENT_API.md)."""
+import admission
 import asyncio
 from datetime import datetime
 import hashlib
@@ -218,6 +219,8 @@ class CallIntents:
                                "tool TEXT NOT NULL, request_id TEXT, payload TEXT NOT NULL, brief_id TEXT NOT NULL, "
                                "token_sha256 TEXT, origin TEXT NOT NULL, error TEXT, created_at REAL NOT NULL, "
                                "UNIQUE(principal,tool,request_id))")
+            service.db.execute("CREATE TABLE IF NOT EXISTS call_maintenance (intent_id TEXT PRIMARY KEY, "
+                               "resume_until REAL NOT NULL)")
             service.db.commit()
 
     # Resolution: nothing is written here.
@@ -326,6 +329,7 @@ class CallIntents:
         and a payload digest, so a replay still returns the first call and never dials again. The questions stay for
         calls_call_result: the call's own brief keeps them in its goal anyway. Caller holds the lock."""
         old, db = self.clock() - KEEP_S, self.service.db
+        db.execute("DELETE FROM call_maintenance WHERE resume_until<?", (self.clock(),))
         db.execute("DELETE FROM call_previews WHERE created_at<? AND intent IS NULL", (old,))
         db.execute("UPDATE call_previews SET payload='{}', destination='{}' WHERE created_at<? AND payload!='{}'", (old,))
         for intent_id, payload in db.execute("SELECT id,payload FROM call_intents WHERE created_at<? AND origin!='{}'",
@@ -497,7 +501,7 @@ class CallIntents:
         return await self.saved(intent_id, who, started, wait_s)
 
     async def run(self, intent_id, who, started, wait_s):
-        """The one dial of a bound intent. A definite refusal before any call row is kept and replayed."""
+        """Maintenance preserves the binding for a caller-initiated retry. No background redial."""
         principal, admit, route = who
         intent = self._intent(intent_id)
         self.running.add(intent_id)
@@ -507,11 +511,25 @@ class CallIntents:
             await self.outbound.dial(intent["brief_id"], instruction_of(intent["payload"]), admission=admit,
                                      origin=intent["origin"])
         except ServiceError as error:
-            self._keep(intent_id, error)
+            if error.code in admission.REFUSALS:
+                self._pause(intent, error)
+            else:
+                self._keep(intent_id, error)
             raise
         finally:
             self.running.discard(intent_id)
         return await self.saved(intent_id, who, started, wait_s)
+
+    def _pause(self, intent, error):
+        # Durably park the original authorization only while no call exists. Never extend
+        # the deadline just because a caller polls during recovery.
+        until = max(intent["created_at"], getattr(error, "expected_until", 0)) + RESUME_S
+        db = self.service.db
+        with self.service.lock, db:
+            db.execute("INSERT INTO call_maintenance SELECT ?,? WHERE NOT EXISTS "
+                       "(SELECT 1 FROM calls WHERE brief_id=?) ON CONFLICT(intent_id) DO UPDATE SET "
+                       "resume_until=max(resume_until,excluded.resume_until)",
+                       (intent["id"], until, intent["brief_id"]))
 
     def _keep(self, intent_id, error):
         """A definite refusal of a bound intent without a call row: kept, so every replay returns it and none dials.
@@ -532,7 +550,9 @@ class CallIntents:
         if row is None:
             # The process died after binding and before the call row: no provider was contacted. It resumes only
             # with the owner's same words and a destination that still resolves as it was bound.
-            if self.clock() - intent["created_at"] > RESUME_S:
+            pause = self.service.db.execute("SELECT resume_until FROM call_maintenance WHERE intent_id=?",
+                                            (intent_id,)).fetchone()
+            if self.clock() > (pause[0] if pause else intent["created_at"] + RESUME_S):
                 raise ServiceError("intent_expired", 409, {"retryable": False})
             if instruction is not None and instruction != instruction_of(intent["payload"]):
                 raise ServiceError("idempotency_conflict", 409, {"retryable": False})

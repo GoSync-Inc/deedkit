@@ -30,7 +30,7 @@ KINDS = {'producer': ('backup_failed', 'backup_stale'), 'verifier': ('backup_ver
 CODES = frozenset(f'{kind}.{profile}' for kinds in KINDS.values() for kind in kinds for profile in PROFILES)
 # The deployer's halt codes (scripts/production.py HALTS; a test keeps them equal) and `other` for one this copy does
 # not know. Only a pause `deploy` wrote names a code; a hand-written one raises nothing: its writer is on the host.
-HALT_CODES = ('attempt_unresolved', 'call_wait_exhausted', 'configuration_drift', 'copies_unreconciled',
+HALT_CODES = ('admission_block_left', 'attempt_unresolved', 'call_wait_exhausted', 'configuration_drift', 'copies_unreconciled',
               'deploy_receipt_malformed', 'deploy_refused', 'deploy_unknown_state', 'enroll_required',
               'host_locks_failed', 'http_release_unsettled', 'http_retirement_failed', 'main_unreadable',
               'manifest_invalid', 'migration_by_hand', 'migration_refused', 'migration_unsettled',

@@ -3,6 +3,14 @@
 Shared backlog and statuses: **[DeedKit BACKLOG](../../BACKLOG.md)**
 (DK-01, DK-20, DK-21). This README describes the current contract and checks.
 
+During an update, check `capabilities.admission` for the current state. A
+`maintenance` refusal means no call was created. Wait at least
+`retry_after_seconds` before retrying with the same request ID, confirmation
+token or brief and the same owner instruction. Retry at most twice, then report
+the deployment. With `maintenance_recovery`, report the interrupted deployment
+immediately and do not retry. These rules apply only to explicit refusals.
+An ambiguous network failure does not prove that a call was refused.
+
 Grok Voice 3.0 on every channel, one owner-set voice for all calls (`call_voice`), a separate xAI key,
 readiness diagnostics for agents and the order of live verification:
 [GROK.md](GROK.md). Synthetic checks do not assess model quality in a conversation.

@@ -1,5 +1,5 @@
 // The group node shapes and the participant parser below are transcribed from
-// go.mau.fi/whatsmeow group.go at f16f9ca30d6a, Copyright (c) 2021 Tulir Asokan.
+// go.mau.fi/whatsmeow group.go at c9d56b97bb4c, Copyright (c) 2021 Tulir Asokan.
 //
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -24,7 +24,7 @@ import (
 // Group operations bypass whatsmeow's group helpers: those send through
 // sendGroupIQ without NoRetry, so a socket drop makes the library resend an
 // already applied change after reconnecting (request.go retryFrame). groupIQ
-// builds the same nodes as the pinned helpers (group.go at f16f9ca30d6a) and
+// builds the same nodes as the pinned helpers (group.go at c9d56b97bb4c) and
 // sends them once; a drop is an uncertain outcome, never a replay (ANYM-431).
 type groupIQ struct {
 	send     func(context.Context, whatsmeow.DangerousInfoQuery) (*waBinary.Node, error)
@@ -225,8 +225,9 @@ func (g groupIQ) info(ctx context.Context, jid types.JID) (*types.GroupInfo, err
 }
 
 func (g groupIQ) create(ctx context.Context, req whatsmeow.ReqCreateGroup) (*types.GroupInfo, error) {
-	participants := make([]waBinary.Node, len(req.Participants), len(req.Participants)+1)
+	participants := make([]waBinary.Node, len(req.Participants), len(req.Participants)+4)
 	participants = append(participants, waBinary.Node{Tag: "member_add_mode", Content: string(cmp.Or(req.MemberAddMode, types.GroupMemberAddModeAllMember))})
+	participants = append(participants, waBinary.Node{Tag: "member_share_group_history_mode", Content: string(cmp.Or(req.MemberShareGroupHistoryMode, types.GroupMemberShareGroupHistoryModeAllMember))})
 	for i, participant := range req.Participants {
 		node, err := g.participant(ctx, participant.ToNonAD(), true)
 		if err != nil {

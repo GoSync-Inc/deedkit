@@ -101,7 +101,7 @@ key, tailnet enrollment, provider token or production database access.
 
 Install reviewed copies of the tool's files (`TOOL_FILES`: `scripts/production.py`,
 `scripts/seamless_release.py`, `scripts/release_enroll.py`, `scripts/release_copies.py`,
-`scripts/release_migrations.py` and `scripts/release_sessions.py`) from one `main` commit in the self-updating layout ("Deploy tool updates"
+`scripts/release_migrations.py`, `scripts/release_admission.py` and `scripts/release_sessions.py`) from one `main` commit in the self-updating layout ("Deploy tool updates"
 below): `/usr/local/lib/deedkit/production.py` and `seamless_release.py` are symlinks into `current/`, `current` points at
 `releases/<sha>/`, everything owned by root and writable only by root.
 Use Python 3.12+, Git, Docker and Compose v2 on the Linux host. Do not execute
@@ -3347,6 +3347,54 @@ the source mirror and take the locks). `status` shows `deploy.json` and the paus
 a pause, fix the cause (migrate, install the tools, inspect the state), then
 remove the pause file.
 
+### Call admission
+
+Apply, rollback and the session pass guard stops of the calls service, Telegram signaling
+and its session holder. Calls already in progress finish before a stop. A call that starts
+during the last check causes the release to reopen admission and wait outside the lock.
+The service stays healthy and refuses new calls during the protected step. The receipt
+shows the duration for each guarded project. A legacy image without
+`io.deedkit.calls.admission-block=1`, an absent lock or an unsupported data mount gives
+`admission_block: unsupported`. The ordinary call wait still runs. Check the next
+project's receipt separately after upgrading or rolling back Calls.
+
+With no `call_signaling` in production.json all runtime services count, including API,
+file maintenance and subscriptions. This blocks new calls during unrelated changes.
+For the first upgrade, leave the private configuration unchanged until the new tool is active.
+The previous tool includes a newly added `call_signaling` key in the configuration digest.
+It would halt on drift before it could update itself.
+
+1. Save the private config and current tool identity together. Reserve the deployment window,
+   stop only the autodeploy timer and wait for any outstanding deployment to finish. Check
+   the existing pause and the applied baseline. Respect any independent pause.
+2. With the old config, require a dry run predicting the exact tool update. The pause file
+   makes even a dry run return `paused`, so release only the window's own pause while the
+   timer is stopped. Run the ordinary locked deploy once. Require `tool-updated` for the
+   approved SHA and verify its active files and self-test. On any other result, keep the
+   window closed and reconcile the state before changing configuration.
+3. Under the pause and deployment locks, set `"call_signaling": ["telegram"]` on the host
+   with that service. Validate service names and read back the config. With the new tool,
+   require the original applied digest, successful self-test and no configuration drift.
+   Record the result. Release the window's own pause, check the dry run before application
+   and restore the timer to its previous state. Preserve the pause on failure.
+4. At Telegram cutover include `telegram-holder`. The paired holder inherits protection
+   from its collector in either case. For a tool rollback restore the matching prior config
+   under the pause before activating the previous tool. Preserve the original receipts.
+
+`admission_lock_busy` means the operator could not wait out a shared lock within
+30 seconds. Investigate a stuck Calls process before retrying. `admission_unverified`
+means container readback failed before the stop. Check the bind and running image.
+The operator bounds the stop and startup with a process-group watchdog. A killed
+step can leave a durable block even after the OS lock disappears.
+
+For `admission_block_left`, capture `production.py status` and follow
+[incident recovery](incident-recovery.md). Only `production.py admission-clear`
+can clear an abandoned block. It takes the deploy lock and checks the owner PID,
+container states and stop events. `admission_clear_unproven` requires investigation
+of the named container. Never remove the marker by hand or based on elapsed time.
+Keep the clearance receipt and verify status and Calls capabilities again.
+Clearance neither resumes the interrupted release nor replays any call.
+
 ### Halts
 
 A halt's pause file is one JSON line, mode 0600: `status`, `reason`, `at`, any fields of the halt, and `code`, `actor`
@@ -3360,6 +3408,7 @@ own pause, in that older shape. A dry run reports `would_pause` and writes nothi
 
 | Code | Actor | Next |
 |---|---|---|
+| `admission_block_left` | agent | `docs/operations/production.md#call-admission` |
 | `attempt_unresolved` | agent | `docs/operations/production.md#continuous-deployment` |
 | `call_wait_exhausted` | agent | `docs/operations/production.md#continuous-deployment` |
 | `configuration_drift` | agent | `docs/operations/production.md#apply-and-verify` |
@@ -3415,7 +3464,7 @@ them. Every check below reads that list from the release it checks (the
 candidate's blob for an update, the older release's file for a rollback), so a
 release may add a module; the two compatibility links stay the only links.
 Python takes `sys.path[0]` from the resolved script, and `production.py` loads
-its other listed modules (`release_enroll.py`, `release_copies.py`, `release_migrations.py`, `release_sessions.py`) by path from its
+its other listed modules (`release_enroll.py`, `release_copies.py`, `release_migrations.py`, `release_admission.py`, `release_sessions.py`) by path from its
 own resolved directory, so all modules always come from one release directory, also for a
 reader that loads `production.py` by its path (deedkit admin,
 `calendar_rotate.py`, the inference worker), and every documented command and
@@ -3499,15 +3548,16 @@ with the timer paused (`<mirror>` is `<plan A state>/deploy-source.git`):
 ```sh
 sha=<40-character main sha>; root=/usr/local/lib/deedkit; release=$root/releases/$sha
 sudo install -d -o root -g root -m 0755 $root/releases $release
-for f in production.py seamless_release.py release_enroll.py release_copies.py release_migrations.py release_sessions.py; do  # TOOL_FILES
+for f in production.py seamless_release.py release_enroll.py release_copies.py release_migrations.py release_admission.py release_sessions.py; do  # TOOL_FILES
   sudo git -C <mirror> cat-file blob $sha:scripts/$f | sudo tee $release/$f >/dev/null
 done
-printf '{"sha": "%s", "blobs": {"scripts/production.py": "%s", "scripts/seamless_release.py": "%s", "scripts/release_enroll.py": "%s", "scripts/release_copies.py": "%s", "scripts/release_migrations.py": "%s", "scripts/release_sessions.py": "%s"}, "installed_at": "%s"}\n' \
+printf '{"sha": "%s", "blobs": {"scripts/production.py": "%s", "scripts/seamless_release.py": "%s", "scripts/release_enroll.py": "%s", "scripts/release_copies.py": "%s", "scripts/release_migrations.py": "%s", "scripts/release_admission.py": "%s", "scripts/release_sessions.py": "%s"}, "installed_at": "%s"}\n' \
   $sha $(sudo git -C <mirror> rev-parse $sha:scripts/production.py) \
   $(sudo git -C <mirror> rev-parse $sha:scripts/seamless_release.py) \
   $(sudo git -C <mirror> rev-parse $sha:scripts/release_enroll.py) \
   $(sudo git -C <mirror> rev-parse $sha:scripts/release_copies.py) \
   $(sudo git -C <mirror> rev-parse $sha:scripts/release_migrations.py) \
+  $(sudo git -C <mirror> rev-parse $sha:scripts/release_admission.py) \
   $(sudo git -C <mirror> rev-parse $sha:scripts/release_sessions.py) $(date -u +%Y-%m-%dT%H:%M:%SZ) \
   | sudo tee $release/tool.json >/dev/null
 sudo chmod 0644 $release/*

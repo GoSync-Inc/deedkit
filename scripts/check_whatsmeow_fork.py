@@ -18,8 +18,8 @@ root = Path(__file__).resolve().parents[1]
 adapter = root/'whatsapp/whatsmeow'
 UPSTREAM = 'go.mau.fi/whatsmeow'
 # The reviewed upstream pin; a bump changes these two values in the same reviewed PR.
-UPSTREAM_VERSION = 'v0.0.0-20261014094007-f16f9ca30d6a'
-UPSTREAM_SUM = 'h1:33FqqrtRrtYYieuzwp9tufGiPJJjrqES+DUvOHbQWZE='
+UPSTREAM_VERSION = 'v0.0.0-20261209130540-c9d56b97bb4c'
+UPSTREAM_SUM = 'h1:cHFuSba3kU+Gxin65lSaOGW1Qubrz3ShQovXpz1zQKo='
 PATCHABLE = {'request.go','deedkit_fork_test.go'}
 
 
