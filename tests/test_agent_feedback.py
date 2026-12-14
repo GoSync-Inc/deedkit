@@ -146,6 +146,85 @@ def test_reply_to_resolves_a_whatsapp_native_reference(seeded):
 
 
 # spec: ANYM-253
+@pytest.mark.parametrize('times', [(1, 2), (2, 1), (1, 1)])
+def test_whatsapp_short_reply_never_selects_a_participant_by_time(seeded, times):
+    s,_,_=seeded
+    ar=Archive(s)
+    ar.register('wa-group','whatsapp','Synthetic group',discover=True)
+    key=s.issue_key('group-reader',['wa-group'])
+    group='10001@g.us'
+    def add(mid,second,ref=None):
+        at=f'2026-10-01T12:00:{second:02d}Z'
+        return ar.ingest(event(account='wa-group',platform='whatsapp',chat=group,provider_id=mid,
+            sender=mid.rsplit('_',1)[1],sent_at=at,updated_at=at,body='quote' if ref else 'target',
+            metadata={'reply_to_provider_id':ref} if ref else {}))['message']
+    first=add(f'false_{group}_SHARED_11@lid',times[0])
+    full=f'false_{group}_SHARED_22@lid'
+    second=add(full,times[1])
+    short=add(f'false_{group}_Q1_33@lid',3,'SHARED')
+    exact=add(f'false_{group}_Q2_33@lid',4,full)
+    for view in ('conversation','archive'):
+        rows=render('search',s.search(key,query='quote',compact=True,view=view),'compact')['items']
+        by_id={r['id']:r for r in rows}
+        assert by_id[short]['reply_to_provider_id']=='SHARED'
+        assert 'reply_to' not in by_id[short]
+        assert by_id[exact]['reply_to']['message_id']==second
+    # A deleted candidate cannot establish that the reply referred to its surviving namesake.
+    with s.pool.connection() as c:
+        c.execute('UPDATE messages SET deleted=true WHERE id=%s',(first,))
+    context=render('get_context',s.get_context(key,short,compact=True),'compact')
+    assert 'reply_to' not in context['message']
+
+
+# spec: ANYM-253
+def test_whatsapp_short_reply_respects_complete_stanza_and_participant(seeded):
+    s,_,_=seeded
+    ar=Archive(s)
+    ar.register('wa-refs','whatsapp','Synthetic references',discover=True)
+    key=s.issue_key('reference-reader',['wa-refs'])
+    group='10002@g.us'
+    def add(native,sender,ref=None):
+        return ar.ingest(event(account='wa-refs',platform='whatsapp',chat=group,
+            provider_id=f'false_{group}_{native}',sender=sender,
+            metadata={'reply_to_provider_id':ref} if ref else {}))['message']
+    target=add('PART_TWO_person_a@lid','person_a@lid')
+    complete=add('Q1_88@lid','88@lid','PART_TWO')
+    prefix=add('Q2_88@lid','88@lid','PART')
+    malformed=add('Q3_88@lid','88@lid','OTHER')
+    add('OTHER_22@lid','33@lid')
+    rows=s.search(key,compact=True)
+    assert reply_to_of(rows,complete)['message_id']==target
+    assert reply_to_of(rows,prefix) is None
+    assert reply_to_of(rows,malformed) is None
+    shorter=add('PART_44@lid','44@lid')
+    assert reply_to_of(s.search(key,compact=True),prefix)['message_id']==shorter
+    add('PART_TWO_22@lid','33@lid')
+    assert reply_to_of(s.search(key,compact=True),complete) is None
+
+
+# spec: ANYM-253
+def test_deleted_exact_whatsapp_reference_never_falls_back_to_another_message(seeded):
+    s,_,_=seeded
+    ar=Archive(s)
+    ar.register('wa-exact','whatsapp','Synthetic archive',discover=True)
+    key=s.issue_key('exact-reader',['wa-exact'])
+    group='10003@g.us'
+    def add(mid,sender,ref=None):
+        return ar.ingest(event(account='wa-exact',platform='whatsapp',chat=group,
+            provider_id=mid,sender=sender,metadata={'reply_to_provider_id':ref} if ref else {}))['message']
+    primary=add('COMPETE','22@lid')
+    add(f'false_{group}_COMPETE_11@lid','11@lid')
+    reply=add(f'false_{group}_QUESTION_33@lid','33@lid','COMPETE')
+    assert reply_to_of(s.search(key,compact=True),reply)['message_id']==primary
+    with s.pool.connection() as c:
+        c.execute('UPDATE messages SET deleted=true WHERE id=%s',(primary,))
+    for view in ('conversation','archive'):
+        assert reply_to_of(s.search(key,compact=True,view=view),reply) is None
+        anchor=render('get_context',s.get_context(key,reply,compact=True,view=view),'compact')['message']
+        assert anchor['reply_to_provider_id']=='COMPETE' and 'reply_to' not in anchor
+
+
+# spec: ANYM-253
 def test_reply_to_sender_name_ignores_a_deleted_profile_source(replies):
     s,key,add=replies
     target=add('100','10',1,body='Исходное',sender='7')
