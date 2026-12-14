@@ -235,6 +235,7 @@ def test_compact_sync_retains_actionable_observation_fields_without_mutating_cac
               'files': {'download': {'queued': 3}, 'download_errors': {'rate_limited': 1},
                         'extraction': {'queued': 2}, 'enrichment': {'not_configured': 1}}}
     full = {'sources': [{**source, 'detail': {'long_diagnostics': 'Synthetic description'}}]}
+    full['sources'][0]['operations'] = {**source['operations'], 'contact_birthdays_at': '2026-10-15T00:00:00Z'}
     snapshot = json.dumps(full, sort_keys=True)
     compact = render('get_sync_status', full, 'compact')
     assert compact['sources'] == [source]

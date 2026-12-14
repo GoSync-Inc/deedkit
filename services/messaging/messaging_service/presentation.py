@@ -585,7 +585,7 @@ def render(method, result, detail, include_coverage=False):
                     'storage_paused_basis','outside_prefetch_window_jobs','outside_history_bounds_jobs','head_capped_chats')
                 and (k not in ('head_capped_chats','storage_paused','storage_paused_jobs','terminal_failed_jobs','retry_queued_jobs','needs_attention',
                     'outside_prefetch_window_jobs','outside_history_bounds_jobs') or v)}
-                for name,operation in source.get('operations',{}).items()}
+                for name,operation in source.get('operations',{}).items() if isinstance(operation,dict)}
             row['files']={k:v for k,v in source.get('files',{}).items()
                 if k in ('download','download_errors','download_error_states','extraction','enrichment')
                 and (k!='download_error_states' or v)}
