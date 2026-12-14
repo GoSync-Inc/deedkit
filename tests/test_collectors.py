@@ -2355,3 +2355,101 @@ def test_new_reader_polls_from_holder_cache_without_resolving_over_telegram(work
     assert not poll.errors and reports[-1]['result']==('ok' if cached else 'uncached')
     assert reports[-1]['slot']==1
     assert w.spool.drain(w.state.apply)==int(cached)
+
+
+# spec: ANYM-840
+def test_delayed_group_keeps_the_gap_between_completed_pages(worker,monkeypatch):
+    from telethon import types
+    from messaging_service import telegram_timely
+    w,s,key=worker
+    client=delayed_group_worker(w)
+    chat='-1000000000001'
+    monkeypatch.setattr(telegram_timely,'delayed_groups',lambda w:{chat:3600})
+    tick=[0.]
+    poll=telegram_timely.GroupPoll(w,clock=lambda:tick[0])
+    def item(mid,age):
+        return types.Message(id=mid,peer_id=types.PeerChannel(1),from_id=types.PeerUser(42),
+                             message='fresh',date=datetime.now(timezone.utc)-timedelta(seconds=age))
+    async def run():
+        await poll.step()
+        tick[0]=85
+        client.error=OSError()
+        await poll.step()
+        client.error=None
+        tick[0]=140
+        fresh=item(3,103)
+        client.items=[fresh,item(2,150)]
+        await poll.step()
+        assert w.spool.drain(w.state.apply)==1
+        await w.capture(NS(message=fresh))
+        assert w.spool.drain(w.state.apply)==1
+        assert len(s.get_updates(key,'events')['items'])==9
+        tick[0]=500
+        client.items=[item(4,103)]
+        await poll.step()
+        assert not w.spool.backlog()['pending']
+    asyncio.run(run())
+
+
+# spec: ANYM-840
+def test_delayed_group_does_not_spend_45_seconds_if_no_request_went_out(worker,monkeypatch):
+    from messaging_service import telegram_timely
+    w,_,_=worker
+    client=delayed_group_worker(w)
+    monkeypatch.setattr(telegram_timely,'delayed_groups',lambda w:{'-1000000000001':3600})
+    tick=[0.]
+    poll=telegram_timely.GroupPoll(w,clock=lambda:tick[0])
+    async def run():
+        original=w.provider.rpc
+        async def paced(read,phase):
+            w.capture_count=1
+            try:return await original(read,phase)
+            finally:w.capture_count=0
+        monkeypatch.setattr(w.provider,'rpc',paced)
+        await poll.step()
+        assert not client.calls
+        monkeypatch.setattr(w.provider,'rpc',original)
+        tick[0]=1
+        await poll.step()
+        assert len(client.calls)==1
+        tick[0]=45
+        await poll.step()
+        assert len(client.calls)==1
+    asyncio.run(run())
+
+
+# spec: ANYM-840
+@pytest.mark.parametrize('interruption',['scope','cooldown','queue'])
+def test_delayed_group_only_bridges_an_authorized_gap(worker,monkeypatch,interruption):
+    from telethon import types
+    from messaging_service import telegram_timely
+    w,_,_=worker
+    client=delayed_group_worker(w)
+    chat='-1000000000001'
+    monkeypatch.setattr(telegram_timely,'delayed_groups',lambda w:{chat:3600})
+    tick=[0.]
+    poll=telegram_timely.GroupPoll(w,clock=lambda:tick[0])
+    async def run():
+        await poll.step()
+        tick[0]=70
+        with monkeypatch.context() as m:
+            if interruption=='scope':
+                m.setattr(w.state,'policy',lambda:{**w.policy,'exclude_chats':[chat]})
+            elif interruption=='cooldown':
+                m.setattr(w.state,'cooldown_remaining',lambda:10)
+            else:
+                original=w.provider.rpc
+                async def interrupted(read,phase):
+                    page=await original(read,phase)
+                    w.capture_count=1
+                    return page
+                m.setattr(w.provider,'rpc',interrupted)
+            await poll.step()
+            w.capture_count=0
+        tick[0]=140
+        client.items=[types.Message(3,types.PeerChannel(1),from_id=types.PeerUser(42),message='fresh',
+            date=datetime.now(timezone.utc)-timedelta(seconds=103))]
+        await poll.step()
+        assert not poll.errors and len(client.calls)==(3 if interruption=='queue' else 2)
+        assert w.spool.drain(w.state.apply)==int(interruption=='queue')
+    asyncio.run(run())

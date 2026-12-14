@@ -7,6 +7,12 @@ from .adapters import telegram_message
 from .telegram_governor import ProviderRateLimited
 
 
+POLL_SECONDS=45
+LIVE_SECONDS=60
+# Bridge short gaps in this reader only. Leave longer outages to normal reconciliation.
+MAX_GAP_SECONDS=4*POLL_SECONDS
+
+
 def delayed_groups(worker):
     # Use the creation receipt, not the latest revision. A late edit, reconcile or backfill
     # must not nominate a group. Do not hold the lease row while aggregating the day's events.
@@ -34,12 +40,12 @@ def delayed_groups(worker):
 class GroupPoll:
     def __init__(self,worker,clock=time.monotonic):
         self.worker,self.clock=worker,clock
-        self.groups={};self.due={};self.latest={}
+        self.groups={};self.due={};self.latest={};self.covered={}
         self.refresh=self.pause=self.errors=0
 
     async def run(self):
         # Even a fast reader restart must leave a full interval since the previous request.
-        await asyncio.sleep(45)
+        await asyncio.sleep(POLL_SECONDS)
         while True:
             await asyncio.sleep(1)
             await self.step()
@@ -50,7 +56,8 @@ class GroupPoll:
             await self.poll()
         except ProviderRateLimited as exc:
             # The governor already persisted the account pause. Let normal work resume first.
-            self.pause=self.clock()+exc.seconds+45
+            self.pause=self.clock()+exc.seconds+POLL_SECONDS
+            self.covered.clear()
             self.report('flood')
         except Exception as exc:
             self.errors+=1
@@ -69,7 +76,10 @@ class GroupPoll:
         backlog=await asyncio.to_thread(w.spool.backlog)
         if not backlog or backlog['pending']:return False
         policy=await asyncio.to_thread(w.state.policy)
-        return not self.busy() and w.state.allows(policy,chat) and self.clock()<self.groups[chat]
+        if not w.state.allows(policy,chat):
+            self.covered.pop(chat,None)
+            return False
+        return not self.busy() and self.clock()<self.groups[chat]
 
     async def poll(self):
         now=self.clock()
@@ -81,12 +91,16 @@ class GroupPoll:
             self.groups={chat:now+ttl for chat,ttl in groups.items()}
             self.due={chat:self.due.get(chat,0) for chat in groups}
             self.latest={chat:self.latest.get(chat,0) for chat in groups}
+            self.covered={c:t for c,t in self.covered.items() if c in groups}
         chat=min((c for c in self.groups if self.due[c]<=now<self.groups[c]),key=self.due.get,default=None)
-        if chat is None or await w.provider.governor.account_remaining()>0:return
+        if chat is None:return
+        if await w.provider.governor.account_remaining()>0:
+            self.covered.clear()
+            return
         self.due[chat]=self.clock()+1
         self.slot=list(self.groups).index(chat)+1
         if not await self.ready(chat):return
-        self.due[chat]=self.clock()+45
+        self.due[chat]=self.clock()+POLL_SECONDS
         await self.page(chat)
 
     async def page(self,chat):
@@ -105,25 +119,37 @@ class GroupPoll:
             return
 
         async def read():
-            if not await self.ready(chat):return None
-            self.due[chat]=self.clock()+45
-            return await client(functions.messages.GetHistoryRequest(peer=peer,offset_id=0,offset_date=None,
+            # Pacing can yield to push capture. Charge the interval only at dispatch.
+            if not await self.ready(chat):
+                self.due[chat]=self.clock()+1
+                return None
+            started=self.clock()
+            self.due[chat]=started+POLL_SECONDS
+            return started,await client(functions.messages.GetHistoryRequest(peer=peer,offset_id=0,offset_date=None,
                 add_offset=0,limit=100,max_id=0,min_id=self.latest[chat],hash=0))
 
-        page=await w.provider.rpc(read,'telegram_history')
-        if page is None or not await self.ready(chat):return
+        result=await w.provider.rpc(read,'telegram_history')
+        if result is None or not await self.ready(chat):return
+        started,page=result
         entities={utils.get_peer_id(e):e for e in [*page.users,*page.chats]}
         count=0
         now=datetime.now(timezone.utc)
+        # A successful empty page also covers the interval up to its request start.
+        # A failed or interrupted page cannot move that boundary.
+        received=self.clock()
+        elapsed=received-self.covered.get(chat,received)
+        window=max(LIVE_SECONDS,elapsed+1) if elapsed<=MAX_GAP_SECONDS else LIVE_SECONDS
         for m in reversed(page.messages):
             if self.busy():break
             if isinstance(m,types.MessageEmpty) or m.id<=self.latest[chat] or str(m.chat_id)!=chat:continue
             # Never turn old history into live notifications on first poll or after a pause.
-            if (now-m.date).total_seconds()>60:continue
+            if (now-m.date).total_seconds()>window:continue
             m._finish_init(client,entities,peer)
             envelope=telegram_message(w.account,m,verified_self=getattr(w.provider,'verified_self',None))
             await asyncio.to_thread(w.spool.put,{'kind':'message','peer_kind':'channel','envelope':envelope,
                 'captured_at':datetime.now(timezone.utc).isoformat()})
             self.latest[chat]=m.id
             count+=1
+        else:
+            self.covered[chat]=started
         self.report('ok',count)
