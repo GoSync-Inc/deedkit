@@ -361,3 +361,82 @@ func TestTheOperationJournalDirectoryIsDurableBeforeAnyCall(t *testing.T) {
 		t.Fatal("a failed parent was not reported", e)
 	}
 }
+
+// spec: ANYM-937
+func TestIdleReaderLearnsOfLostProviderWithoutMakingAnotherCall(t *testing.T) {
+	x := newHarness(t)
+	x.leases.set(c1.Owner, c1.Epoch)
+	control := x.attach(t, "control", c1)
+	x.keepalive(t, control, c1, policyWith(1, x.clock.now().Add(45*time.Second)))
+	start := control.call(t, "start", map[string]any{"notify_disconnect": true})
+	if start["result"].(map[string]any)["generation"] != float64(1) {
+		t.Fatal(start)
+	}
+	_, p, _ := x.state()
+	p.(*fakeProvider).ready.Store(false)
+	x.h.watchOnce()
+	_ = control.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	// The idle Python pump recognizes this exact line without decoding media frames.
+	if notice, err := control.reader.ReadString('\n'); err != nil || notice != "{\"provider_disconnected\":true}\n" {
+		t.Fatal(notice, err)
+	}
+	x.h.watchOnce()
+	if x.world.count(&x.world.starts) != 1 || x.world.count(&x.world.operations) != 0 {
+		t.Fatal("holder reconnected or invoked a mutation")
+	}
+	// A new reader must not receive another notice about the dead connection.
+	control.conn.Close()
+	eventually(t, func() bool { att, _, _ := x.state(); return att == nil })
+	next, answer := readyCollector(t, x, leaseRef{"c2", 2}, 2)
+	if answer["result"].(map[string]any)["generation"] != float64(2) {
+		t.Fatal(answer)
+	}
+	_, p, _ = x.state()
+	p.(*fakeProvider).ready.Store(false)
+	x.h.watchOnce()
+	if r := next.call(t, "page", map[string]any{}); r["error"] != "provider_disconnected" {
+		t.Fatal("unsolicited notice to a legacy reader", r)
+	}
+}
+
+// spec: ANYM-937
+func TestDisconnectNoticePreservesAdmittedOperationOutcome(t *testing.T) {
+	x := newHarness(t)
+	first, _ := readyCollector(t, x, c1, 1)
+	first.conn.Close()
+	eventually(t, func() bool { att, _, _ := x.state(); return att == nil })
+	// A replacement reader subscribes to the connection kept across its restart.
+	next := leaseRef{"c2", 2}
+	x.leases.set(next.Owner, next.Epoch)
+	control := x.attach(t, "control", next)
+	x.keepalive(t, control, next, policyWith(2, x.clock.now().Add(45*time.Second)))
+	control.call(t, "start", map[string]any{"notify_disconnect": true})
+	send := x.attach(t, "send", next)
+	_, p, _ := x.state()
+	closed := make(chan struct{})
+	x.world.set(func(w *fakeWorld) {
+		w.onOperation = func() {
+			p.(*fakeProvider).ready.Store(false)
+			go func() {
+				x.h.watchOnce()
+				close(closed)
+			}()
+		}
+	})
+	result := send.call(t, "messenger_operation", operationParams(1, "block_contact"))
+	select {
+	case <-closed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("disconnect stalled")
+	}
+	if r := control.read(t); r["provider_disconnected"] != true {
+		t.Fatal(r)
+	}
+	outcome, err := x.h.readOutcome(fmt.Sprintf("op_%032x", 1), 0)
+	if err != nil || outcome == nil || outcome.Pending || len(outcome.Result) == 0 || result["result"] == nil {
+		t.Fatal("operation lost its outcome", outcome, err, result)
+	}
+	if x.world.count(&x.world.operations) != 1 || x.world.count(&x.world.starts) != 1 {
+		t.Fatal("more than one provider call or connection")
+	}
+}
