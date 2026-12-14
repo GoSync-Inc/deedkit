@@ -869,3 +869,42 @@ def test_every_code_and_config_file_class_anchored_by_hand_still_needs_its_own_a
     assert code == 1 and unanchored(output) == {CONFIG_FILES[0]} and server.state()["advances"] == []
     server.set(anchors=list(CONFIG_FILES))
     assert run(repo, server)[0] == 0 and server.state()["watermark"] == c
+
+
+# spec: ANYM-593
+def test_sync_success_visible_only_in_the_complete_state_listing_still_requires_anchors(repo, server):
+    w, a, b = history(repo)
+    server.set(watermark=w, anchors=[])
+
+    def syncs(since, success):
+        # The filtered listing omits B. The ordinary listing for the waiting range has its finished run.
+        return [sync(a)] if success else [sync(b, number=2)]
+
+    code, output = run(repo, server, syncs)
+    assert code == 1 and unanchored(output) == set(ANCHORED)
+    assert server.state()["advances"] == []
+    server.set(anchors=ANCHORED)
+    assert run(repo, server, syncs)[0] == 0
+    assert [(call["--from"], call["--to"]) for call in server.state()["advances"]] == [(w, b)]
+
+
+# spec: ANYM-593
+def test_state_listing_confirms_only_the_finished_commit_and_still_refuses_incomplete_pages(repo, server):
+    w, a, b = history(repo)
+    server.set(watermark=w, anchors=ANCHORED)
+
+    def syncs(since, success):
+        return [] if success else [sync(a), sync(b, number=2, status="queued")]
+
+    code, output = run(repo, server, syncs)
+    assert code == 0 and f"- {a}: synced" in output and f"- {b}: queued" in output
+    assert "1 of 2" in output and server.state()["advances"] == []
+
+    def incomplete(since, success):
+        if success:
+            return [sync(a)]
+        raise drift.Unknown("incomplete page")
+
+    with pytest.raises(Refused, match="incomplete page"):
+        run(repo, server, incomplete)
+    assert not server.state()["advances"]
