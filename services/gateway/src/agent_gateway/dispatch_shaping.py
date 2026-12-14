@@ -35,6 +35,15 @@ CALENDAR_CONSTRAINTS = {
 }
 
 
+def send_recovery(detail, values):
+    """Only the caller's action key can find this send. The HTTP request_id is a trace ID."""
+    key = values.get("request_id")
+    if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{8,128}", key) or key.startswith("agent-child:"):
+        return detail
+    return {**detail, "next_call": {"tool": "get_send_status", "arguments": {"request_id": key},
+                                    "caller_supplies": []}}
+
+
 # A request key that names something the caller already chose (an ID, an account, a mode); any other string the
 # caller sent is payload: message text, file names, phone numbers, queries.
 REFERENCE_KEY = re.compile(r"(?:^|_)(?:ids?|digest|ref|token)$|^(?:account|chat|person|sender|receipt|operation|"

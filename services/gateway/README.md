@@ -274,6 +274,12 @@ Backend HTTP failures retain only their numeric `backend_status`, a reviewed
 not forwarded as diagnostics. MCP and REST return the same safe error. A failure
 after a mutation is dispatched still reports `mutation_outcome_unknown` and forbids
 automatic retries, even when a backend error classification is available.
+
+For an uncertain `messages_send_message`, use the read-only `next_call` when
+available. Its `messages_get_send_status` arguments contain the original send
+key. The top-level error `request_id` is for HTTP diagnostics. If the lookup
+is unavailable or returns `not_found`, the outcome remains unknown. Do not resend.
+
 Calendar capabilities retain a reviewed `constraints` allowlist (write limitations,
 including `occurrence_write`, `all_day_write` and `provider_write`; `recurrence_write`, `future_split` and
 `invitations` are listed as false and describe `calendar_plan` only, so it never advertises series-wide,
