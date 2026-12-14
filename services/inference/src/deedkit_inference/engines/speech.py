@@ -103,7 +103,11 @@ class SpeechEngine(PinnedEngine):
 
     def job_message(self, ctx):
         params = ctx.job.params
-        return {"phase": ctx.name, "files": [str(ctx.job.primary)], "directory": str(ctx.job.directory),
+        # The CPU worker already loads Turbo for non-Russian speech. Only
+        # reconsider an uncertain automatic choice before decoding the note.
+        verify = (ctx.name == "whisper" and ctx.state.get("verify_ru")
+                  and not primary_language(params.get("language")))
+        return {**({"verify_ru": True} if verify else {}), "phase": ctx.name, "files": [str(ctx.job.primary)], "directory": str(ctx.job.directory),
                 "duration": self.duration(ctx.job.primary), "language": self.language(params, ctx.state)}
 
     def parse(self, ctx, stdout):
@@ -111,6 +115,16 @@ class SpeechEngine(PinnedEngine):
             raw = json.loads(stdout)
             if ctx.name == "langid":
                 ctx.state["language"] = primary_language(raw.get("language")) or ""
+                confidence = raw.get("confidence")
+                ctx.state["verify_ru"] = bool(self.options.get("cpu") and ctx.state["language"] not in ("", "ru")
+                                              and type(confidence) in (int, float) and 0 <= confidence < 0.8)
+                return None
+            if ctx.name == "whisper" and raw.get("retry_ru") is True:
+                if not ctx.state.pop("verify_ru", False) or primary_language(ctx.job.params.get("language")):
+                    raise BadOutput
+                # The scheduler asks plan() after every phase. Keep duration
+                # until the final Russian result and admit GigaAM normally.
+                ctx.state["language"] = "ru"
                 return None
             if not ctx.last:
                 return None

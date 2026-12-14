@@ -82,3 +82,57 @@ def test_cpu_ct2_rejects_corrupt_and_unexpected_local_files(tmp_path):
     (tmp_path / "foreign.bin").touch()
     with pytest.raises(models.ModelError, match="model_files_differ"):
         models.verify_artifact(tmp_path, entry)
+
+
+# spec: ANYM-1010
+def test_uncertain_cpu_language_can_replan_once_before_whisper_transcribes(tmp_path, monkeypatch):
+    from deedkit_inference.engines import JobInput, PhaseContext
+
+    spec = cpu_config(tmp_path).aliases["audio-default"]
+    engine = build_engine(spec, EngineEnv("audio-default", spec, tmp_path, models.cpu_models(), tmp_path, False))
+    monkeypatch.setattr(engine, "duration", lambda path: 2.0)
+    note = JobInput("audio", tmp_path, [], tmp_path / "note.ogg")
+    state = {"done": []}
+    first = PhaseContext(0, 2, "langid", "cpu", note, state)
+    engine.parse(first, '{"language":"uk","confidence":0.4}')
+    state["done"].append("langid")
+    second = PhaseContext(1, 2, "whisper", "cpu", note, state)
+    assert engine.job_message(second).get("verify_ru")
+    assert engine.parse(second, '{"retry_ru":true}') is None
+    state["done"].append("whisper")
+    assert [p.name for p in engine.plan(spec, note, state)] == ["gigaam"]
+    last = PhaseContext(2, 3, "gigaam", "cpu", note, state)
+    assert engine.parse(last, '{"language":"ru","segments":[],"duration":2}').language == "ru"
+    state["done"].append("gigaam")
+    assert engine.plan(spec, note, state) == []
+
+    state.clear()
+    engine.parse(first, '{"language":"en","confidence":0.98}')
+    assert not engine.job_message(second).get("verify_ru")
+    note.params["language"] = "en"
+    assert not engine.job_message(second).get("verify_ru")
+
+
+# spec: ANYM-1010
+def test_cpu_recheck_needs_a_confident_russian_prediction(monkeypatch):
+    from deedkit_inference.engines.runtimes import cpu_whisper
+
+    class Model:
+        def detect_language(self, audio):
+            return self.detected
+
+        def transcribe(self, audio, **options):
+            assert options["language"] == "uk"
+            return [], None
+
+    model = Model()
+    runtime = cpu_whisper.Runtime(model, {"ffmpeg": "ffmpeg", "scratch": ".", "mode": "transcribe"})
+    monkeypatch.setattr(cpu_whisper.media, "iter_chunks", lambda *a: [(0, 1, "one.wav")])
+    monkeypatch.setattr(cpu_whisper, "samples", lambda path: [0])
+    job = {"files": ["note"], "language": "uk", "duration": 1.0, "verify_ru": True}
+    model.detected = ("ru", 0.99, [])
+    assert runtime.run(job) == {"retry_ru": True}
+    for model.detected in [("ru", 0.3, []), ("en", 0.95, [])]:
+        assert runtime.run(job)["language"] == "uk"
+    model.detected = ("ru", 0.99, [])
+    assert runtime.run({**job, "verify_ru": False})["language"] == "uk"

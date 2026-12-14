@@ -39,7 +39,12 @@ least 1% blocks admission. The Mac process pause manager stays on the Mac.
 
 Whisper Base detects language unless supplied. Russian uses the same GigaAM v3
 and Silero as on Mac. Other languages use large-v3-turbo. Both Whisper phases use
-verified CTranslate2 files and CPU int8.
+verified CTranslate2 files and CPU int8. When Base selects a non-Russian language
+with confidence below 0.8, the CPU worker checks the first 30 seconds again with
+the Turbo model already selected for transcription. Only a Russian result at or
+above 0.8 redirects the job to GigaAM, under its own admission. An explicit
+language skips both checks. Monitor the tail latency of short notes and compare
+Russian and non-Russian samples before promotion.
 
 ## Private link
 
