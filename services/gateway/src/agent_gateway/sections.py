@@ -31,6 +31,25 @@ HIDDEN = object()
 EVENT_CALL_FIELDS = ("fetch", "ack", "wait", "test")
 
 
+def needs_only_identity_and_manifest(tool, read_only):
+    """For these reads without local action grants, even next calls need no account opt-ins."""
+    return (read_only and tool["module"] == "messaging" and tool["operation"] in {
+        "search", "get_messages", "get_context", "list_chats",
+        "get_subscription_events", "wait_for_subscription_events",
+    })
+
+
+async def messaging_capabilities(clients, credential, *, admission=False):
+    """Always read fresh. Older backends reject explicit sections or detail and default to full."""
+    args = {"sections": ["identity", "tool_manifest"]} if admission else {"detail": "full"}
+    try:
+        return await clients.call("messaging", "capabilities", credential, args)
+    except Denied as error:
+        if error.code != "backend_denied" or (getattr(error, "detail", None) or {}).get("error") != "invalid_parameters":
+            raise
+    return await clients.call("messaging", "capabilities", credential, {})
+
+
 def named_calls(value, shown):
     """`value` with each string naming a messaging call as its public name; a call `shown` lacks is HIDDEN
     and dropped from the enclosing object or list."""

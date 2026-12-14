@@ -18,7 +18,7 @@ from .field_errors import root_refusal
 from .http_clients import WAIT_POOL, WAIT_RETRY_AFTER_S
 from .policy import Denied, key_from_file
 from . import recipes
-from .sections import capabilities_view, subscription_blocks  # noqa: F401
+from .sections import capabilities_view, messaging_capabilities, needs_only_identity_and_manifest, subscription_blocks  # noqa: F401
 from .tiers import ADVANCED, default_list, REPLACED_BY
 from .catalog_search import search_tools
 from .dispatch_shaping import (  # noqa: F401  (the moved names stay importable from here)
@@ -285,18 +285,14 @@ class Dispatch:
         return not action or action in self.actions(snapshot, agent, caps, account)
 
     async def backend_capabilities(self, snapshot, agent, module, timeout=2, operation="capabilities", *, admission=False):
-        target = snapshot["deployment"]["backends"].get(module)
-        if target != self.clients.deployment["backends"].get(module):
-            raise Denied("backend_configuration_requires_restart", 503)
-        binding = agent["credentials"][module]
-        credential = key_from_file(binding["key_file"], binding["key_sha256"])
+        credential = self.call_credential(snapshot, agent, module)
         if module == agents.MODULE:
             # ANYM-820: admission asks the runner nothing (adapters/agents.py); agents_capabilities reads it.
             return dict(agents.ADMISSION_CAPABILITIES)
         try:
             async with asyncio.timeout(timeout):
                 if module == "messaging" and admission:
-                    result = await self.messaging_capabilities(credential, {"sections": ["identity", "tool_manifest"]})
+                    result = await messaging_capabilities(self.clients, credential, admission=True)
                 elif operation == "capabilities":
                     result = await self.full_capabilities(module, credential)
                 else:
@@ -311,19 +307,9 @@ class Dispatch:
         return result
 
     async def full_capabilities(self, module, credential):
-        """Messaging is asked for its full payload by name (ANYM-270); a backend from before
-        `detail` rejects the argument, so it is asked once more with none, as before."""
-        if module != "messaging":
-            return await self.clients.call(module, "capabilities", credential, {})
-        return await self.messaging_capabilities(credential, {"detail": "full"})
-
-    async def messaging_capabilities(self, credential, args):
-        try:
-            return await self.clients.call("messaging", "capabilities", credential, args)
-        except Denied as error:
-            if error.code != "backend_denied" or (getattr(error, "detail", None) or {}).get("error") != "invalid_parameters":
-                raise
-        return await self.clients.call("messaging", "capabilities", credential, {})
+        if module == "messaging":
+            return await messaging_capabilities(self.clients, credential)
+        return await self.clients.call(module, "capabilities", credential, {})
 
     def selected(self, agent, revision, route):
         """The modules an MCP route may use: its path's modules narrowed by the principal's selection; None = all."""
@@ -722,12 +708,7 @@ class Dispatch:
             if tool['module'] == 'android' and tool['operation'] == 'task':
                 return await self.backend_capabilities(snapshot, agent, 'android', timeout=6,
                                                        operation='task_capabilities')
-            # Always ask the backend again. Without local messenger actions neither
-            # this read nor its suggested next calls can depend on account opt-ins.
-            if (tool["module"] == "messaging" and read_only
-                    and tool["operation"] in ("search", "get_messages", "get_context", "list_chats",
-                                               "get_subscription_events", "wait_for_subscription_events")
-                    and not self.policy.actions(snapshot, agent)):
+            if needs_only_identity_and_manifest(tool, read_only) and not self.policy.actions(snapshot, agent):
                 return await self.backend_capabilities(snapshot, agent, "messaging", timeout=6, admission=True)
             return await self.backend_capabilities(snapshot, agent, tool["module"], timeout=6)
         except Denied as error:
