@@ -20,7 +20,7 @@ from .policy import Denied, key_from_file
 from . import recipes
 from .sections import capabilities_view, messaging_capabilities, needs_only_identity_and_manifest, subscription_blocks  # noqa: F401
 from .tiers import ADVANCED, default_list, REPLACED_BY
-from .catalog_search import search_tools
+from .catalog_search import search_catalog
 from .dispatch_shaping import (  # noqa: F401  (the moved names stay importable from here)
     CALENDAR_CONSTRAINTS, EXACT_TO, FILE_NAME, INLINE_UPLOAD_FIELDS, MIN_PAYLOAD, MIN_TOKEN, NAMED_WINDOWS, PHONE,
     REFERENCE_KEY, TIME_KEY, TIMESTAMP, WRITE_ONLY_ARGUMENTS, branches, caller_payload, candidate_query, carries,
@@ -375,13 +375,16 @@ class Dispatch:
         manifests = {module: summary for module, caps, _ in results
                      if (summary := manifest_summary(caps)) is not None}
         unavailable_modules, builds = module_conditions(allowed, states, capabilities)
+        phone = recipes.phone_features(capabilities.get("android", {}))
+        if "messages_get_attachment" in visible and (selected is None or "messaging" in selected):
+            phone.add("originals")
         return current, principal, visible, {
             "states": states, "scopes": scopes, "actions": actions,
             "unavailable_modules": unavailable_modules, "backend_builds": builds,
             "module_health": module_health([m for m in modules if states.get(m) == "ready"], unavailable_modules, capabilities),
-            "discovery": discovery(visible, actions, current["revision"]),
+            "discovery": discovery(visible, actions, current["revision"], phone),
             "backend_tool_manifests": manifests, "selected": selected,
-            "phone_features": recipes.phone_features(capabilities.get("android", {})),
+            "phone_features": phone,
         }
 
     async def select_modules(self, key, route, modules):
@@ -408,7 +411,7 @@ class Dispatch:
             if selected is not None:
                 visible = [n for n in usable if CATALOG[n]["module"] in selected | {"gateway"}]
             visible = route.listed(visible)
-            states["discovery"] = discovery(visible, states["actions"], snapshot["revision"])
+            states["discovery"] = discovery(visible, states["actions"], snapshot["revision"], states["phone_features"])
         counts = {}
         for name in usable:
             if CATALOG[name]["module"] != "gateway":
@@ -854,11 +857,7 @@ class Dispatch:
         The stages above run in this order; each one's refusal ends the call before anything reaches a backend."""
         snapshot, agent, tool, selected, args = self.admit_call(key, name, values, route)
         if tool["operation"] == "search_tools":
-            lookup = Route("/mcp/discovery", selected, advanced=True)
-            if args["module"] is not None:
-                lookup.modules = {args["module"]} if selected is None else selected & {args["module"]}
-            _, _, visible, details = await self.discover(key, lookup)
-            return search_tools(visible, details, args)
+            return await search_catalog(self, key, args, Route("/mcp/discovery", selected, advanced=True))
         if tool["operation"] == "call_tool":
             if args["name"] in {"platform_call_tool", "platform_select_modules"}:
                 raise Denied("invalid_forwarded_tool", 422)
@@ -881,6 +880,9 @@ class Dispatch:
         args = self.module_arguments(tool, args, snapshot, agent, caps, rules_ceiling)
         args, live_denied, live_requested = self.live_search(tool, args, snapshot, agent, caps)
         started = datetime.now(timezone.utc).timestamp()
+        phone = recipes.phone_features(caps) if name == 'android_capabilities' else set()
+        if 'images' in phone and await android.has_originals(self, snapshot, agent, selected):
+            phone.add('originals')
         if name == 'android_task':
             args = await android.task_image(self, key, args, route, caps)
         current, principal = self.readmit(key, name, snapshot, agent)
@@ -904,4 +906,4 @@ class Dispatch:
             self, result, tool=tool, module=module, snapshot=snapshot, agent=agent, caps=caps, current=current,
             principal=principal, allowed_actions=allowed_actions, rules_ceiling=rules_ceiling,
             live_denied=live_denied, live_requested=live_requested, key=key, credential=credential, args=args,
-            started=started)
+            started=started, phone=phone)

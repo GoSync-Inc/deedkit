@@ -32,9 +32,9 @@ def digest(value):
     ).encode()).hexdigest()
 
 
-def discovery(visible, actions, revision):
+def discovery(visible, actions, revision, phone=None):
     """Fingerprint the effective reviewed schemas, including narrowed action enums."""
-    tools_sha256 = digest([public(caller_tool(name, visible), actions) for name in sorted(visible)])
+    tools_sha256 = digest([public(caller_tool(name, visible, phone), actions) for name in sorted(visible)])
     return {
         "tool_count": len(visible),
         "tools_sha256": tools_sha256,

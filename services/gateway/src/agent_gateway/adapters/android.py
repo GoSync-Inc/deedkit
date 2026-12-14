@@ -8,7 +8,7 @@ import json
 
 from mcp.types import ImageContent, TextContent
 
-from ..catalog import CATALOG
+from ..catalog import CATALOG, scopes_met
 from ..policy import Denied
 
 IMAGE_LIMIT = 16 * 1024 * 1024
@@ -40,6 +40,22 @@ def caller_capabilities(result):
     return result
 
 
+async def has_originals(dispatch, snapshot, agent, selected):
+    """When showing just Android, check the one cross-module permission on a combined route."""
+    if selected is not None and 'messaging' not in selected:
+        return False
+    names = dispatch.policy.visible(snapshot, agent)
+    name = 'messages_get_attachment'
+    if 'android_task' not in names or name not in names:
+        return False
+    try:
+        caps = await dispatch.backend_capabilities(snapshot, agent, 'messaging', admission=True)
+    except Denied:
+        return False
+    return (scopes_met(CATALOG[name], caps['permissions'])
+            and dispatch.implemented(CATALOG[name], snapshot, agent, caps))
+
+
 async def task_image(dispatch, key, args, route, caps):
     """Never accept remote URLs. Resolve attachment IDs with the same caller and module selection."""
     args = {k: v for k, v in args.items() if v is not None or k not in ('image_base64', 'image_attachment_id', 'image_id')}
@@ -49,8 +65,15 @@ async def task_image(dispatch, key, args, route, caps):
         raise Denied('conversation_images_unavailable', 409)
     if 'image_attachment_id' in args:
         args = dict(args)
-        grant = await dispatch.call(key, 'messages_get_attachment',
-                                    {'attachment_id': args.pop('image_attachment_id')}, route)
+        try:
+            grant = await dispatch.call(key, 'messages_get_attachment',
+                                        {'attachment_id': args.pop('image_attachment_id')}, route)
+        except Denied as error:
+            if error.code in ('module_not_selected', 'not_found_or_forbidden'):
+                error.detail = {'error': error.code, **(getattr(error, 'detail', None) or {}),
+                    'hint': 'For image_attachment_id use /mcp/modules/android,messaging with original access. '
+                            'On Android alone, attach one PNG/JPEG via image_base64 (256 KiB).'}
+            raise
         args['image_base64'] = base64.b64encode(await dispatch.tickets.task_image(grant)).decode('ascii')
     elif 'image_base64' in args:
         try:

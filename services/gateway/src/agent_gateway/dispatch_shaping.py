@@ -307,7 +307,7 @@ def not_granted(rows, snapshot, agent, caps, allowed_actions):
 
 
 def shape_result(gateway, result, *, tool, module, snapshot, agent, caps, current, principal, allowed_actions,
-                 rules_ceiling, live_denied, live_requested, key, credential, args, started):
+                 rules_ceiling, live_denied, live_requested, key, credential, args, started, phone=None):
     """The per-module tail of `Dispatch.call`: what a backend result becomes before the caller sees it. A pure
     move of the code that ran inline; `gateway` is the Dispatch that called it."""
     if module == "messaging":
@@ -413,8 +413,13 @@ def shape_result(gateway, result, *, tool, module, snapshot, agent, caps, curren
             result.pop("agent", None)
             schemas = result.get("input_schemas")
             if isinstance(schemas, dict):
-                result["input_schemas"] = {CATALOG[n]["operation"]: caller_tool(n, visible)["inputSchema"]
+                result["input_schemas"] = {CATALOG[n]["operation"]: caller_tool(n, visible, phone)["inputSchema"]
                                            for n in visible if CATALOG[n]["operation"] in schemas}
+        elif module == "android" and "android_task" in visible and "enabled" in (phone or set()):
+            schemas = result.get("input_schemas")
+            if isinstance(schemas, dict) and "task" in schemas:
+                task = caller_tool("android_task", visible, phone)
+                result["input_schemas"] = {**schemas, "task": task["inputSchema"]}
         result["gateway_principal"] = agent["id"]
         result["backend_principal"] = result.get("principal")
         result["gateway_actions"] = allowed_actions
