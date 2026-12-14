@@ -14,6 +14,7 @@ import telethon
 from telethon.tl.alltlobjects import LAYER
 
 from .requests import invoke
+from .storage import FloodWaits
 from .wire import MAX_BASE64_BYTES, RequestRefused
 
 
@@ -68,13 +69,15 @@ async def close(writer):
             await writer.wait_closed()
 
 
-async def serve(path, token, *, authorize, main, exported, handlers=None):
+async def serve(path, token, *, authorize, main, exported, handlers=None, waits=None):
     path = Path(path)
     require_private_directory(path)
     if not isinstance(token, str) or not 32 <= len(token) <= 256 or not token.isascii():
         raise RequestRefused('telegram_holder_token_invalid')
     if path.exists() or path.is_symlink():
         raise RequestRefused('telegram_holder_socket_exists')
+    if waits is None:
+        waits = FloodWaits(path.parent)
     lanes = {name: asyncio.Lock() for name in ('read', 'media')}
 
     async def handle(reader, writer):
@@ -97,7 +100,8 @@ async def serve(path, token, *, authorize, main, exported, handlers=None):
                 async with lanes[lane]:
                     if await authorize() is not True:
                         raise RequestRefused('telegram_holder_attach_refused')
-                    result = await invoke(main, exported, lane, request['payload'], dc_id=request['dc_id'])
+                    result = await invoke(main, exported, lane, request['payload'],
+                                          dc_id=request['dc_id'], waits=waits)
                 await write_frame(writer, {'result': result})
         except (OSError, TimeoutError, RequestRefused) as exc:
             reason = str(exc) if isinstance(exc, RequestRefused) else 'telegram_holder_unavailable'
