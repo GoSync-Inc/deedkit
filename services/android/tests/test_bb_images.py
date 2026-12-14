@@ -147,3 +147,65 @@ def test_only_the_gateway_can_resolve_a_chat_image_and_forward_larger_originals(
         assert post(client, 'message', **args, image_attachment_id='archive-only').status_code == 422
         assert not bb.calls
         assert post(client, 'message', **args, image_base64=encoded).json()['delivery'] == 'sent'
+
+
+# spec: ANYM-1008, ANYM-993
+@pytest.mark.parametrize('scenario', [
+    'photo', 'long_history', 'legacy', 'null', 'boolean', 'missing', 'wrong_kind', 'wrong_caption',
+    'no_acceptance', 'other_image', 'text_only',
+])
+def test_status_uses_the_accepted_event_not_a_neighbour_with_the_same_caption(backend, monkeypatch, scenario):  # noqa: F811
+    import time
+    from deedkit_android import bb_conversation
+
+    config, bb = backend
+    rows = []
+    key = str(uuid.uuid4())
+    caption = 'Check this label'
+
+    def event(kind, turn=None, **data):
+        rows.append(dict(seq=len(rows) + 1, threadId=TARGET['thread_id'], createdAt=time.time_ns() // 1_000_000,
+                         type=kind, scope=dict(kind='turn', turnId=turn), data=data))
+
+    def log_input(name, photo, text):
+        parts = [dict(type='text', text=text)]
+        if photo:
+            parts.append(dict(type='localImage', path='/synthetic/private.png'))
+        event('client/turn/requested', requestId=name, source='tell', initiator='user', input=parts)
+        seq = len(rows)
+        if name != 'ours' or scenario != 'no_acceptance':
+            event('turn/input/accepted', name, clientRequestId=name)
+            event('item/completed', name, item=dict(type='agentMessage', id=name + '-update', text='private'))
+        return seq
+
+    def cli(target, args, text=None):
+        if args[1] == 'log':
+            after = int(args[args.index('--after-seq') + 1])
+            return rows[after:after + 64]
+        reply = bb(target, args, text)
+        if args[1] == 'tell':
+            if scenario == 'long_history':
+                for _ in range(300):
+                    event('turn/completed', 'past')
+            log_input('unrelated', scenario == 'other_image', text)
+            seq = log_input('ours', scenario not in ('wrong_kind', 'text_only'),
+                            'different' if scenario == 'wrong_caption' else text)
+            if scenario != 'legacy':
+                reply['messageSequence'] = {'null': None, 'boolean': True, 'missing': seq + 10}.get(scenario, seq)
+        return reply
+
+    monkeypatch.setattr(bb_conversation, 'run_cli', cli)
+    params = {} if scenario == 'text_only' else dict(image_base64=base64.b64encode(picture()).decode())
+    with TestClient(create_app(config)) as client:
+        sent = post(client, 'message', request_id=key, text=caption, **params).json()
+    with TestClient(create_app(config)) as client:
+        assert post(client, 'receipt', request_id=key).json() == sent
+        assert 'sequence' not in str(sent).lower()
+        response = post(client, 'status', request_id=key)
+        assert response.status_code == 200 and 'private' not in response.text
+        progress = response.json()['input_progress']
+        expected = dict(request_id=key, delivery='sent', link='unconfirmed', outcome='unknown')
+        if scenario in ('photo', 'long_history', 'other_image', 'text_only'):
+            expected.update(link='matching_input', turn_id='ours', public_item_id='ours-update')
+        assert progress == expected
+    assert sum(args[1] == 'tell' for args, _ in bb.calls) == 1

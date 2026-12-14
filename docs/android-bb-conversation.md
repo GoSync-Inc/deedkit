@@ -142,10 +142,14 @@ Unobserved phone state is omitted rather than reported as free or disconnected.
 
 To check a particular input, supply its original `request_id` on `action=status`.
 The outer status still describes the whole conversation. Read `input_progress.delivery`
-for the saved transport receipt. A `matching_input` link requires a unique matching
-text digest during the local send interval and BB acceptance of that client request.
-It gives the turn ID and, when observed, the latest public item ID in that turn
-before the next input or turn boundary. This is a timing correlation. Only BB knows
+for the saved transport receipt. When BB returns a message sequence, the host checks
+that exact event, its text digest, attachment kind, local send interval and BB
+acceptance of the same client request. Photo inputs without a sequence stay
+`unconfirmed` even if another input has the same caption. For text alone without
+a sequence, the digest match must be unique within the send interval.
+The host keeps the sequence in the private receipt. A `matching_input` link
+gives the turn ID and, when observed, the latest public item ID in that turn
+before the next input or turn boundary. Only BB knows
 what the agent was answering. Never use it as evidence that an order succeeded.
 `outcome` stays `unknown`. Queued, uncertain, old or ambiguous inputs and incomplete
 log windows (up to four pages of 64 events) can return `link=unconfirmed`.

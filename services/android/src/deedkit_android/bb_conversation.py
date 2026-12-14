@@ -140,21 +140,27 @@ def public_message(event):
         return item
 
 
-def match_input(result, events, digest, start, end):
-    """Correlate one exact tell within the local CLI interval, then follow BB's own request ID."""
+def match_input(result, events, record, start, end):
+    """Check BB's delivered event, or a unique legacy text input, then follow its request ID."""
+    sequence = record.get('bb_sequence')
+    photo = 'image_sha256' in record
     matches = []
     for row in events:
+        if sequence is not None and row['seq'] != sequence:
+            continue
         if (row.get('type') != 'client/turn/requested' or type(row.get('createdAt')) is not int
                 or not start <= row['createdAt'] <= end):
             continue
         data = row.get('data') or {}
         inputs = data.get('input') or []
         if (data.get('source') != 'tell' or data.get('initiator') != 'user' or not data.get('requestId')
-                or not isinstance(data['requestId'], str) or not isinstance(inputs, list) or len(inputs) != 1
+                or not isinstance(data['requestId'], str) or not isinstance(inputs, list) or len(inputs) != (2 if photo else 1)
                 or not isinstance(inputs[0], dict) or inputs[0].get('type') != 'text'):
             continue
+        if photo and (not isinstance(inputs[1], dict) or inputs[1].get('type') != 'localImage'):
+            continue
         text = inputs[0].get('text')
-        if isinstance(text, str) and hashlib.sha256(text.encode()).hexdigest() == digest:
+        if isinstance(text, str) and hashlib.sha256(text.encode()).hexdigest() == record['digest']:
             matches.append((row['seq'], data['requestId']))
     if len(matches) != 1:
         return result
@@ -312,7 +318,7 @@ class Conversation:
 
     def receipt(self, request_id):
         value = self._record(request_id)
-        return {key: val for key, val in value.items() if key not in ('digest', 'send_window')}
+        return {key: val for key, val in value.items() if key not in ('digest', 'send_window', 'bb_sequence')}
 
     def input_progress(self, request_id):
         """A matching log input gives turn context. No event proves a task outcome."""
@@ -321,6 +327,13 @@ class Conversation:
         if record['delivery'] != 'sent' or 'send_window' not in record:
             return result
         after, start, end = record['send_window']
+        sequence = record.get('bb_sequence')
+        if sequence is not None:
+            if type(sequence) is not int or sequence <= after:
+                return result
+            after = sequence - 1
+        elif 'image_sha256' in record:
+            return result  # A caption alone cannot identify the uploaded picture.
         events = []
         for _ in range(4):
             try:
@@ -335,7 +348,7 @@ class Conversation:
             after = page[-1]['seq']
         else:
             return result  # partial history could hide a duplicate
-        return match_input(result, events, record['digest'], start, end)
+        return match_input(result, events, record, start, end)
 
     def message(self, request_id, text, image_base64=None):
         path = self._path(request_id)
@@ -381,6 +394,9 @@ class Conversation:
                 record['delivery'] = value['delivery']
                 if value['delivery'] == 'sent':
                     record['send_window'] = [after, started, time.time_ns() // 1_000_000]
+                    sequence = value.get('messageSequence')
+                    if type(sequence) is int and sequence > 0:
+                        record['bb_sequence'] = sequence
                 queued = value.get('queuedMessage')
                 if isinstance(queued, dict) and isinstance(queued.get('id'), str):
                     record['queued_message_id'] = queued['id']
