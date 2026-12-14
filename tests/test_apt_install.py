@@ -1,9 +1,12 @@
 """The CI apt helper installs through the first Ubuntu mirror that answers, and every workflow apt step uses it
 (outage 2026-11-11: every Canonical host was unreachable from the runners, so a retry on archive.ubuntu.com
 could not help)."""
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import os
 from pathlib import Path
 import subprocess
+import time
 
 import pytest
 import yaml
@@ -152,6 +155,52 @@ APT_OPTS = "-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquir
 def apt_and_dpkg(log):
     return [line.split(" @ ")[0].replace(APT_OPTS + " ", "") + (" @ " + line.rsplit(" @ ", 1)[1] if " @ " in line else "")
             for line in log if line.startswith(("apt-get", "dpkg"))]
+
+
+# spec: ANYM-500
+@pytest.mark.parametrize("lock_name,finishes", [("lock", False), ("lock-frontend", True)])
+def test_interrupted_install_waits_for_dpkg_before_deciding_on_repair(tmp_path, monkeypatch, lock_name, finishes):
+    # Simulate a surviving dpkg with a real POSIX writer lock. Its journal may
+    # disappear by the time it releases the database.
+    db = tmp_path / "dpkg"
+    db.mkdir()
+    journal = db / "updates/0004"
+    lock = db / lock_name
+    monkeypatch.setitem(FAKES, "dpkg", """python3 - "$TEST_LOCK" <<'PY' || exit 2
+import fcntl, sys
+with open(sys.argv[1], "r+") as fd:
+    fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+PY
+""" + FAKES["dpkg"])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with lock.open("w") as held:
+            fcntl.lockf(held, fcntl.LOCK_EX)
+            task = pool.submit(run_helper, tmp_path, EVERY_MIRROR, FAKE_INSTALL_STOPPED="azure.archive.ubuntu.com",
+                               TEST_LOCK=str(lock))
+            deadline = time.monotonic() + 5
+            while not journal.exists() and not task.done() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert journal.exists()
+            time.sleep(0.25)
+            if finishes:
+                journal.unlink()
+        proc, log, _ = task.result()
+    assert proc.returncode == 0, proc.stderr
+    assert apt_and_dpkg(log).count("dpkg --configure -a") == (0 if finishes else 1)
+    assert len([line for line in log if " install " in line]) == 2
+    assert not journal.exists() and lock.exists()
+
+
+# spec: ANYM-500
+def test_persistent_dpkg_lock_stops_before_repair_or_another_mirror(tmp_path):
+    db = tmp_path / "dpkg"
+    db.mkdir()
+    with (db / "lock").open("w") as held:
+        fcntl.lockf(held, fcntl.LOCK_EX)
+        proc, log, _ = run_helper(tmp_path, EVERY_MIRROR, FAKE_INSTALL_STOPPED="azure.archive.ubuntu.com")
+        assert os.fstat(held.fileno()).st_ino == (db / "lock").stat().st_ino
+    assert proc.returncode == 1 and "dpkg locks" in proc.stderr
+    assert len(apt_and_dpkg(log)) == 2 and (db / "updates/0004").exists()
 
 
 # spec: ANYM-500
