@@ -27,6 +27,7 @@ from psycopg.rows import dict_row
 from .wake import WakingPool as ConnectionPool
 from . import __version__  # noqa: F401  (still importable from here)
 from .field_errors import date_range_refusal
+from .send_admission import CollectorStarting
 from .policy import (  # noqa: F401  (key_admin reads these through this module)
                      DEFAULT_PERMISSIONS, OPERATION_PERMISSIONS, UNSET, audit,
                      key_id, lock_principal, normalize_policy, principal_id,
@@ -419,10 +420,10 @@ class Store:
                                 raise APIError('forbidden', 403)
                             from .result_evidence import FILES_ROOT
                             root = FILES_ROOT.set(self.files)
-                            try:
-                                yield c, p
-                            finally:
-                                FILES_ROOT.reset(root)
+                            try:yield c, p
+                            finally:FILES_ROOT.reset(root)
+                    except CollectorStarting:
+                        raise  # Pre-insert only. Roll back both transactions before the async wait.
                     except Exception as error:
                         # Roll back the attempted action, but commit its denial audit
                         # outside the savepoint. Successful mutations + audit commit
@@ -447,8 +448,7 @@ class Store:
         except TransactionTimeout:
             # The audit write or the commit ran past transaction_timeout: the server rolled the whole
             # transaction back and closed the session, so the timeout is audited on a fresh connection.
-            if not operation:
-                raise
+            if not operation:raise
             failure, late = APIError('query_timeout', 503), True
             entry = (p, operation, 'denied', 'query_timeout')
         if late and operation:

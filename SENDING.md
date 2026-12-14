@@ -22,7 +22,8 @@ approval. The API intentionally does not accept `approved: true` as proof.
    `reply_to` is the archive message ID in the **same chat and account**.
 3. Poll `get_send_status(send_id)`. An HTTP/MCP response or `queued` status
    alone does not prove that the provider accepted the message.
-4. After a lost response, reuse the **same request ID and exact payload**.
+4. After a lost response, look up `get_send_status(request_id=...)` with the
+   original ID. Any repeat must use the **same request ID and exact payload**.
    Changing the payload with that ID fails with `idempotency_conflict`.
    Never create another action ID automatically to bypass an uncertain result.
 
@@ -87,6 +88,19 @@ The same rule holds for an upload caption (`send_file`) and an edit of a sent
 message (`edit_message`), which have no `preview_message` step. There the owner
 sees the exact text passed to the tool (the caption or the new text in
 `preview_messenger_operation`, MESSENGER_OPERATIONS.md), next to the instruction.
+
+### Collector startup
+
+For a new `send_message` to an existing `chat_id`, REST and MCP allow up to
+two seconds for a leased collector reporting `collector_starting` to connect.
+The service releases database locks while waiting and checks access, the chat
+guard, readiness and the original request ID again before queueing. An existing
+receipt returns without waiting, including an `unknown` outcome.
+
+A `sender_not_ready` refusal with `state=not_queued` means this call did not
+queue a message. Check the account's outbound status in `get_sync_status`.
+There is no background send. A transport timeout gives no such assurance.
+This startup check is separate from the optional receipt wait below.
 
 ### Optional bounded status wait
 

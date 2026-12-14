@@ -25,7 +25,7 @@ from starlette.routing import Route
 
 from .store import APIError, Store, digest
 from .security_logging import redact_library_logs
-from . import __version__, await_reply as awaiting, group_mentions, scheduled_send, silent_send
+from . import __version__, await_reply as awaiting, group_mentions, scheduled_send, send_admission, silent_send
 from .error_details import payload,classified as classified
 from .field_errors import field_error,pydantic_field_errors
 from .presentation import options, render
@@ -915,7 +915,7 @@ def create_app(store: Store, allowed_hosts: list[str]):
             if phone is not None or username is not None:arguments.pop('allow_duplicate',None)
             if phone is not None:result=await phone_send.send(store,token,arguments)
             elif username is not None:result=await username_send.send(store,token,arguments)
-            else:result=await run_in_threadpool(store.send_message,token,duplicate_guard=True,**arguments)
+            else:result=await send_admission.enqueue_chat(store,token,arguments)
             if wait_s and result.get('send_id'):
                 try:
                     waited=await wait_for_send(store,token,result['send_id'],wait_s)
