@@ -156,8 +156,34 @@ def phone_task(tool, images, originals):
     return {**tool, 'inputSchema': schema, 'description': description}
 
 
-def caller_tool(name, visible, phone=None):
+def composite_receipts(caps):
+    manifest = caps.get("tool_manifest")
+    if not isinstance(manifest, dict) or manifest.get("composite_receipts") is not True:
+        return False
+    names = manifest.get("names")
+    return isinstance(names, list) and "messages_send" in names and "get_send_status" in names
+
+
+def caller_tool(name, visible, phone=None, *, receipts=False):
     tool = _profile_tool(name, visible)
+    if name == "messages_get_send_status" and (not receipts or "messages_send" not in visible):
+        schema = deepcopy(tool["inputSchema"])
+        for field in ("parent_request_id", "confirm_token"):
+            schema["properties"].pop(field)
+        return {**tool, "inputSchema": schema, "description": (
+            "Read your own scoped send result and separate delivery_receipt observations.\n"
+            "Pass exactly one of send_id or the original request_id of a direct send. No chat read access is needed.\n"
+            "Never use a composite parent key here. It can match an unrelated direct send.\n"
+            "Provider acceptance is not recipient delivery/read. Missing receipts are unknown;\n"
+            "exact provider times remain null. A sent result adds messenger_reports (the receipt\n"
+            "levels this chat can ever report) and receipt_state (pending, overdue, delivered, read,\n"
+            "played, not_reported, receipt_error or unknown). Never sends, retries or marks a chat read.\n")}
+    if name == "messages_send" and receipts and "messages_get_send_status" in visible:
+        return {**tool, "description": tool["description"].replace(
+            "This parent key has no direct receipt lookup. After a lost reply report unknown and do not resend or change keys.",
+            "After a lost reply read messages_get_send_status with confirm_token if supplied, otherwise "
+            "parent_request_id set to your original request_id. A replacement preview may differ. Treat "
+            "not_found as unknown and do not resend or change keys.")}
     if name == 'android_task' and phone is not None and (conversation_only(visible) or 'enabled' in phone):
         return phone_task(tool, 'images' in phone, 'originals' in phone)
     return tool

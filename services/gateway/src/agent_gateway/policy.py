@@ -258,4 +258,5 @@ class Policy:
         visible = self.visible(snapshot, agent)
         if name not in visible:
             raise Denied()
-        return snapshot, agent, caller_tool(name, visible)
+        # Validate against local grants here. Dispatch checks the current backend before forwarding.
+        return snapshot, agent, caller_tool(name, visible, receipts=True)

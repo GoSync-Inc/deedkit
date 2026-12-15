@@ -235,10 +235,34 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Read your own scoped send result and separate delivery_receipt observations.\nPass exactly one of send_id or the original request_id of a direct send. No chat read access is needed.\nNever use a composite parent key here. It can match an unrelated direct send.\nProvider acceptance is not recipient delivery/read. Missing receipts are unknown;\nexact provider times remain null. A sent result adds messenger_reports (the receipt\nlevels this chat can ever report) and receipt_state (pending, overdue, delivered, read,\nplayed, not_reported, receipt_error or unknown). Never sends, retries or marks a chat read.\n",
+    "description": "Read your own scoped send result and separate delivery_receipt observations.\nPass exactly one selector. For direct sends use send_id or the original request_id.\nFor messages_send use confirm_token if supplied, otherwise parent_request_id.\nreplacement_used means another preview was used. Do not assume the old recipient.\nA parent record alone proves neither queueing nor delivery. Check each observed step.\nNever use a composite parent key as request_id. It can match an unrelated direct send.\nProvider acceptance is not recipient delivery/read. Missing receipts are unknown;\nexact provider times remain null. A sent result adds messenger_reports (the receipt\nlevels this chat can ever report) and receipt_state (pending, overdue, delivered, read,\nplayed, not_reported, receipt_error or unknown). Never sends, retries or marks a chat read.\n",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "confirm_token": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Original messages_send preview token. Reading never consumes a preview.",
+          "title": "Confirm Token"
+        },
+        "parent_request_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Original request_id of messages_send only.",
+          "title": "Parent Request Id"
+        },
         "request_id": {
           "anyOf": [
             {

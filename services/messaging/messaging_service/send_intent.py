@@ -528,11 +528,27 @@ def _steps_public(steps):
             for step in steps]
 
 
+def _scheduled_step(step):
+    return (step.get('receipt') or {}).get('status') == 'scheduled'
+
+
+def _submission_result(result):
+    """Apply Telegram's schedule semantics to new and previously stored submissions."""
+    steps = result.get('steps', ())
+    if result['state'] == 'succeeded' and any(_scheduled_step(step) for step in steps):
+        return {**result, 'detail_state': 'scheduled',
+                'hint': 'Telegram accepted a schedule. Check each step with get_send_status before reporting publication.'}
+    if result['state'] == 'failed' and any(step.get('error') == 'scheduled_cancelled' for step in steps):
+        return {**result, 'detail_state': 'scheduled_cancelled', 'resumable': False, 'next': None,
+                'hint': 'The scheduled message was cancelled. Ask the owner before scheduling again.'}
+    return result
+
+
 def _finish(c, row, steps, state, reason=None):
     operation = {'module': 'messaging', 'id': row['id']}
     if state == 'succeeded':
-        result = agent_result('succeeded', detail_state='sent', request_id=row['request_id'], operation=operation,
-                              steps=_steps_public(steps))
+        result = agent_result('succeeded', detail_state='sent', request_id=row['request_id'],
+                              operation=operation, steps=_steps_public(steps))
     elif state == 'failed':
         result = agent_result('failed', detail_state=reason, request_id=row['request_id'], operation=operation,
                               resumable=True, reason=reason, steps=_steps_public(steps),
@@ -541,12 +557,13 @@ def _finish(c, row, steps, state, reason=None):
         result = agent_result('unknown', detail_state='uncertain', request_id=row['request_id'], operation=operation,
                               steps=_steps_public(steps),
                               hint='A step may have been delivered: check the chat history before any new send.')
+    result = _submission_result(result)
     plan = row['plan']
     # Text stays only while a resume may still send it: an unsent text or phone step, or an unsent file's caption.
-    sent = None if state != 'failed' else \
+    sent = None if not result.get('resumable') else \
         {int(s['name'][4:]) - 1 for s in steps if s['kind'] == 'file' and s['state'] == 'succeeded'}
     resolution = _scrubbed(plan['resolution'], sent)
-    if state != 'failed' or not any(s['kind'] != 'file' and s['state'] != 'succeeded' for s in steps):
+    if not result.get('resumable') or not any(s['kind'] != 'file' and s['state'] != 'succeeded' for s in steps):
         plan = {'value': {**plan['value'], 'text': ''}, 'resolution': {**resolution, 'text': None}}
     else:
         plan = {**plan, 'resolution': resolution}
@@ -567,8 +584,11 @@ def advance(store, c, p, intent_id, *, resume=False, first=False, open_chat=OPEN
         raise _error('in_progress', 409) from None
     if not row: raise APIError('not_found', 404)
     if row['key_id'] != p['key_id']: raise _error('idempotency_conflict', 409)
-    if resume and row['state'] == 'failed' and (row['result'] or {}).get('resumable'): row = _restart(c, row)
-    if row['state'] != 'running': return {'result': row['result']}
+    if row['state'] != 'running':
+        result = _submission_result(row['result'])
+        if not (resume and row['state'] == 'failed' and result.get('resumable')):
+            return {'result': result}
+        row = _restart(c, row)
     steps = row['steps']
     for step in steps:
         if step['state'] == 'succeeded': continue
@@ -753,3 +773,71 @@ async def send(store, token, arguments):
         try: await run(release, store, token, answer['release'])
         except Exception: pass  # The send succeeded; unreleased staged bytes expire like any upload.
     return _decorate(answer['result'], arguments)
+
+
+def status(store, c, p, send_id, request_id, parent_request_id, confirm_token):
+    from .outgoing import status as direct_status
+    if parent_request_id is None and confirm_token is None:
+        return direct_status(c, p, send_id) if request_id is None else direct_status(c, p, send_id, request_id)
+    if sum(v is not None for v in (send_id, request_id, parent_request_id, confirm_token)) != 1:
+        raise APIError('invalid_parameters')
+    return _receipt(store, c, p, parent_request_id, confirm_token)
+
+
+def _receipt(store, c, p, request_id, token):
+    """Read the bound parent. Never run advance/_observe: a completed chat open could enqueue text."""
+    from . import commands, outgoing
+    from .policy import targets
+
+    if token is not None:
+        if not isinstance(token, str) or not 1 <= len(token) <= 256:
+            raise APIError('not_found', 404)
+    elif not is_request_id(request_id):
+        raise APIError('not_found', 404)
+
+    # Exactly one selector. A stale preview can name the same intent as its replacement.
+    # Resolve only bound previews, including after their original preview window expired.
+    digest = _hash(token) if token is not None else None
+    row = c.execute("""SELECT i.id, i.state, i.steps, i.attempt, i.result->>'reason' AS reason,
+            i.plan#>>'{resolution,target,account}' AS account, i.plan#>>'{resolution,target,chat_id}' AS chat,
+            i.plan#>'{resolution,scope}' AS scope, i.token_hash=%s AS exact
+        FROM send_intents i WHERE i.principal=%s AND i.key_id=%s AND i.tool=%s
+        AND (i.request_id=%s OR i.id=(SELECT v.intent FROM send_previews v WHERE v.token_hash=%s
+            AND v.principal=%s AND v.key_id=%s AND v.tool=%s))""",
+        (digest, p['id'], p['key_id'], TOOL, request_id, digest, p['id'], p['key_id'], TOOL)).fetchone()
+    if not row or not outgoing.permitted(p, row['account'], row['chat']):
+        raise APIError('not_found', 404)
+    if any(row['scope'].get(k) != p[k] for k in ('scope_version', 'key_permission_version')):
+        raise APIError('not_found', 404)
+
+    steps = []
+    for step in row['steps']:
+        handle = step.get('handle')
+        item = {'kind': step['kind'], 'state': step['state'], 'has_handle': bool(handle)}
+        scheduled = _scheduled_step(step)
+        if scheduled:
+            item['recorded_status'] = 'scheduled'
+        elif step.get('error') == 'scheduled_cancelled':
+            item['recorded_status'] = 'scheduled_cancelled'
+        # A worker may finish after an expired dispatch was observed as unknown.
+        # Read its receipt without reopening the parent or advancing the next step.
+        if handle and (step['state'] in ('running', 'unknown') or scheduled):
+            if 'send_id' in handle:
+                item['observation_of'] = 'send'
+                item['observed_status'] = outgoing.status(c, p, handle['send_id'])['status']
+            else:
+                item['observation_of'] = 'chat_open' if step['kind'] in OPENING else 'file'
+                item['observed_status'] = commands.status(store, c, p, handle['operation_id'])['status']
+        steps.append(item)
+    targets(p, [row['id']])
+    result = dict(admission='recorded', recorded_state=row['state'], steps=steps, delivery='unknown',
+                  hint='The parent record can lag. A step status applies only to that step. Do not resend.')
+    if token is None:
+        result['parent_request_id'] = request_id
+    else:
+        result['preview_match'] = 'exact' if row['exact'] else 'replacement_used'
+    if row['state'] == 'failed' and row['reason'] == 'account_offline':
+        result['reason'] = 'account_offline'
+        if row['attempt'] == 1 and steps and all(not s['has_handle'] and s['state'] == 'pending' for s in steps):
+            result['queue_state'] = 'not_queued'
+    return result
