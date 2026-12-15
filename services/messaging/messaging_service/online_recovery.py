@@ -84,6 +84,16 @@ def version(db):
     return db.execute('PRAGMA data_version').fetchone()[0]
 
 
+def wait_for_writer(paths, deadline):
+    """A session writer can batch a minute of changes. Wait without pinning a read view."""
+    journals = [path.with_name(path.name + '-journal') for path in paths]
+    while any(os.path.lexists(journal) for journal in journals):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(0.1, remaining))
+
+
 def copy_views(readers, versions, cache, deadline):
     """A DELETE-mode SQLite reader may briefly delay commits. Never wait on PG with it held."""
     until = min(deadline, time.monotonic() + READ_WINDOW)
@@ -190,7 +200,8 @@ def online_capture(connection, config, temporary, export):
                 if destination.exists():
                     shutil.rmtree(destination)
                 if attempt + 1 < ATTEMPTS:
-                    # Give a writer time to finish without holding a snapshot or reading its journal.
-                    delay = 0.05 * (2 ** attempt if reason == 'online_journal_present' else attempt + 1)
-                    time.sleep(min(delay, max(0, deadline - time.monotonic())))
+                    time.sleep(min(0.05 * (attempt + 1), max(0, deadline - time.monotonic())))
+                    if reason == 'online_journal_present':
+                        # Absence only permits another full attempt, never acceptance of this cut.
+                        wait_for_writer(paths, deadline)
     raise Unstable(reason)

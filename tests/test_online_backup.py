@@ -222,12 +222,12 @@ def test_online_cut_waits_for_a_short_journal_but_never_copies_it(seeded, tmp_pa
     with session_lock(session), closing(sqlite3.connect(session, timeout=0)) as writer:
         writer.execute('INSERT INTO example VALUES(2)')
         assert session.with_name(session.name + '-journal').is_file()
-        if hold_seconds == 60 or budget == 1:
+        if hold_seconds >= budget:
             with pytest.raises(online_recovery.Unstable) as failure:
                 backup.create_snapshot(store, snap, DUMP, config, online_sqlite=True)
             assert failure.value.detail == 'online_journal_present'
             assert writer.in_transaction and not cuts and not snap.exists()
-            assert len(delays) <= 7 and sum(delays) <= budget
+            assert sum(delays) == pytest.approx(budget)
             return
         backup.create_snapshot(store, snap, DUMP, config, online_sqlite=True)
         assert len(cuts) == 1 and not writer.in_transaction
@@ -236,3 +236,72 @@ def test_online_cut_waits_for_a_short_journal_but_never_copies_it(seeded, tmp_pa
         assert not restored.with_name(restored.name + '-journal').exists()
         with closing(sqlite3.connect(restored)) as db:
             assert db.execute('SELECT seq FROM example ORDER BY seq').fetchall() == [(1,), (2,)]
+
+
+# spec: ANYM-1009
+def test_busy_session_does_not_export_or_exhaust_local_cuts_while_waiting(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from messaging_service import online_recovery
+    session = tmp_path / 'busy.session'
+    database_file(session)
+    source = {'session': {'path': tmp_path}}
+    monkeypatch.setattr(online_recovery, 'recovery_sources', lambda *_: ({'example': session}, source))
+    elapsed = 0
+    rollbacks = []
+
+    def wait(seconds):
+        nonlocal elapsed
+        assert 0 < seconds <= 1
+        elapsed += seconds
+
+    monkeypatch.setattr(online_recovery, 'time', SimpleNamespace(monotonic=lambda: elapsed, sleep=wait))
+    connection = SimpleNamespace(rollback=lambda: rollbacks.append(elapsed))
+    with closing(sqlite3.connect(session, timeout=0)) as writer:
+        writer.execute('INSERT INTO example VALUES(2)')
+        with pytest.raises(online_recovery.Unstable) as failure:
+            online_recovery.online_capture(connection, {}, tmp_path, lambda _: pytest.fail('unexpected export'))
+        assert failure.value.detail == 'online_journal_present'
+        assert elapsed == pytest.approx(online_recovery.MAX_SECONDS)
+        assert rollbacks == [0]
+        assert writer.in_transaction and session.with_name(session.name + '-journal').is_file()
+        writer.commit()
+
+
+# spec: ANYM-1009
+def test_journal_after_export_discards_snapshot_before_waiting(seeded, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from messaging_service import online_recovery
+    store, *_ = seeded
+    config = recovery_fixture(store, tmp_path)
+    session = tmp_path / 'session/example.session'
+    session.unlink()
+    database_file(session)
+    spool = tmp_path / 'spool/pending.json'
+    export = backup.export_snapshot
+    cuts = []
+    elapsed = 0
+
+    def race(connection):
+        cut = export(connection)
+        cuts.append(connection)
+        if len(cuts) == 1:
+            writer.execute('INSERT INTO example VALUES(2)')
+        return cut
+
+    def wait(seconds):
+        nonlocal elapsed
+        assert cuts[0].info.transaction_status.name == 'IDLE'
+        elapsed += seconds
+        if elapsed >= 36 and writer.in_transaction:
+            spool.write_text('changed during wait')
+            writer.commit()
+
+    monkeypatch.setattr(online_recovery, 'time', SimpleNamespace(monotonic=lambda: elapsed, sleep=wait))
+    monkeypatch.setattr(backup, 'export_snapshot', race)
+    with session_lock(session), closing(sqlite3.connect(session, timeout=0)) as writer:
+        backup.create_snapshot(store, tmp_path / 'snap', DUMP, config, online_sqlite=True)
+        assert len(cuts) == 2 and not writer.in_transaction
+    materialize_recovery(tmp_path / 'snap', tmp_path / 'restored')
+    assert (tmp_path / 'restored/telegram-spool/root/pending.json').read_text() == 'changed during wait'
+    with closing(sqlite3.connect(tmp_path / 'restored/telegram-session/root/example.session')) as db:
+        assert db.execute('SELECT seq FROM example ORDER BY seq').fetchall() == [(1,), (2,)]
