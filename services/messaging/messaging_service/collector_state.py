@@ -153,6 +153,27 @@ COOLDOWN_RING=20
 class CollectorState:
     def __init__(self,archive,account,lease): self.archive,self.account,self.lease=archive,account,lease
 
+    @classmethod
+    def acquire_lease(cls,c,archive,account,owner,ttl):
+        row=c.execute('''INSERT INTO collector_leases(account,owner,epoch,expires_at)
+            VALUES(%s,%s,1,clock_timestamp()+%s*interval '1 second') ON CONFLICT(account)
+            DO UPDATE SET owner=excluded.owner,epoch=collector_leases.epoch+1,expires_at=excluded.expires_at
+            WHERE collector_leases.expires_at<clock_timestamp() RETURNING epoch''',(account,owner,ttl)).fetchone()
+        if not row: raise RuntimeError('collector_already_owned')
+        # After a crash the old reader may still say connected. Retire that evidence
+        # in the lease transaction, without disturbing a block or a retry deadline.
+        previous=c.execute('SELECT '+identity_safe('operations')+''' AS operations,clock_timestamp() AS observed
+            FROM collector_health WHERE account=%s AND operations#>>'{connection,state}'='connected'
+            FOR UPDATE''',(account,)).fetchone()
+        if previous:
+            state=cls(archive,account,(owner,row['epoch']))
+            value=previous['operations']
+            state._phase(value,'connection','connecting','collector_starting',previous['observed'])
+            state._phase(value,'live_capture','starting','collector_starting',previous['observed'])
+            state._end_period(c)
+            state._save_operations(c,value)
+        return row['epoch']
+
     def _operations(self,c):
         self.archive.fence(c,self.account,self.lease)
         c.execute('INSERT INTO collector_health(account) VALUES(%s) ON CONFLICT DO NOTHING',(self.account,))

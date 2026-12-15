@@ -21,7 +21,8 @@
 # 150 s while dpkg was unpacking, and every later mirror answered but apt refused to install ("dpkg was
 # interrupted"): a new mirror cannot fix local dpkg state. So after an `install` that `timeout` stopped (exit 124 or
 # 137) with dpkg's journal left behind (numbered files in <dpkg dir>/updates, the state apt refuses on), the helper
-# runs one fixed `dpkg --configure -a`, bounded like `update` and stdin closed, before the next attempt. A failed or
+# waits up to 10 s for a surviving dpkg and checks the journal again. If still needed, it runs one fixed
+# `dpkg --configure -a`, bounded like `update` and stdin closed, before the next attempt. A failed or
 # stopped repair, or a second interruption, ends the step at once. A failed `update` never touches dpkg. apt's
 # messages are never parsed or run; the repair adds no attempt and changes no mirror or apt option.
 #
@@ -83,7 +84,24 @@ use_mirror() {
 
 # dpkg's own "interrupted" marker: a pending journal entry, a file with an all-digit name in updates/.
 dpkg_interrupted() {
-  find "$dpkg_dir/updates" -maxdepth 1 -type f -name '[0-9]*' ! -name '*[!0-9]*' 2>/dev/null | grep -q .
+  find "$dpkg_dir/updates" -maxdepth 1 -type f -name '[0-9]*' ! -name '*[!0-9]*' -print -quit 2>/dev/null | grep -q .
+}
+
+# apt-get can exit on timeout while its child still owns the database. dpkg
+# uses POSIX record locks. Wait on the existing files only, never remove them.
+# The isolated system interpreter needs read access to root's lock files.
+wait_for_dpkg() {
+  sudo /usr/bin/python3 -IS - "$dpkg_dir" <<'PY'
+import fcntl, os, signal, sys
+
+signal.alarm(10)
+for name in ("lock-frontend", "lock"):
+    try:
+        with open(os.path.join(sys.argv[1], name), "rb") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_SH)
+    except FileNotFoundError:
+        pass
+PY
 }
 
 attempt=0
@@ -107,11 +125,17 @@ for candidate in "${candidates[@]}"; do
         echo "::error::apt-install: dpkg was interrupted again after its one repair" >&2
         exit 1
       fi
-      repaired=1
-      echo "apt-install: install was stopped mid-dpkg, finishing it once with dpkg --configure -a"
-      if ! sudo timeout --kill-after=10s 90 dpkg --configure -a < /dev/null || dpkg_interrupted; then
-        echo "::error::apt-install: dpkg --configure -a did not finish the interrupted install" >&2
+      if ! wait_for_dpkg; then
+        echo "::error::apt-install: could not obtain the dpkg locks after an interrupted install" >&2
         exit 1
+      fi
+      if dpkg_interrupted; then
+        repaired=1
+        echo "apt-install: install was stopped mid-dpkg, finishing it once with dpkg --configure -a"
+        if ! sudo timeout --kill-after=10s 90 dpkg --configure -a < /dev/null || dpkg_interrupted; then
+          echo "::error::apt-install: dpkg --configure -a did not finish the interrupted install" >&2
+          exit 1
+        fi
       fi
     fi
   else

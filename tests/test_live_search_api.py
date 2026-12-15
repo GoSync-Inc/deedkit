@@ -221,6 +221,9 @@ def test_a_late_receipt_and_new_owner_recovery_never_overwrite_each_other(live):
     archive.release(ACCOUNT, *lease)
     # Receipt and recovery race on the command row: exactly one outcome lands, never dispatching.
     state = CollectorState(archive, ACCOUNT, ('synthetic-live-worker', archive.acquire(ACCOUNT, 'synthetic-live-worker')))
+    with pytest.raises(APIError, match='session_unavailable'):
+        search(s, key, 'synthetic-before-connect')
+    state.phase('connection', 'connected', 'provider_ready')
     second = search(s, key, 'synthetic-live-0002')['operation_id']; old = CommandWorker(state, None); job = old.claim()
     holder = s.pool.getconn()
     holder.execute('SELECT 1 FROM messenger_commands WHERE id=%s FOR UPDATE', (job['id'],))
