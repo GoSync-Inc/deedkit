@@ -16,9 +16,16 @@ def main(argv=None):
         parser = argparse.ArgumentParser(description='Read one PNG/JPEG from stdin in the bound BB thread.')
         parser.add_argument('--config', required=True)
         if argv[0] == 'share-image':
+            parser.description = (
+                'Prepare one PNG/JPEG from stdin in the bound BB thread. '
+                'Choose a fresh UUID before sharing and pass it with --request-id. '
+                'Return the image ID in your reply. It proves local availability only. Delivery is unconfirmed.'
+            )
             mode = parser.add_mutually_exclusive_group()
-            mode.add_argument('--request-id', metavar='UUID', help='Keep a local lookup for this share')
-            mode.add_argument('--read-receipt', metavar='UUID', help='Read a completed share ID without publishing')
+            mode.add_argument('--request-id', metavar='UUID', help='Keep this UUID to recover lost output')
+            mode.add_argument('--read-receipt', metavar='UUID',
+                              help='After interruption, look up the same UUID without stdin. '
+                                   'If missing, report the result as unknown. Do not publish again.')
         args = parser.parse_args(argv[1:])
         if argv[0] == 'share-image' and args.read_receipt is not None:
             print(bb_images.share_receipt(args.config, args.read_receipt))

@@ -578,3 +578,21 @@ def test_local_share_cli_read_receipt_does_not_consume_input(backend, monkeypatc
     cli.main([*args, '--read-receipt', request])
     assert capsys.readouterr().out.strip() == published
     assert not bb.calls
+
+
+# spec: ANYM-1008
+def test_share_help_distinguishes_local_image_recovery_from_delivery(capsys):
+    from deedkit_android import cli
+
+    with pytest.raises(SystemExit) as stop:
+        cli.main(['share-image', '--help'])
+    assert stop.value.code == 0
+    help_text = ' '.join(capsys.readouterr().out.split())
+    assert '--request-id' in help_text and '--read-receipt' in help_text
+    assert 'same UUID' in help_text and 'without stdin' in help_text
+    assert 'do not publish again' in help_text.lower()
+    assert 'local availability' in help_text and 'delivery' in help_text.lower()
+    with pytest.raises(SystemExit) as stop:
+        cli.main(['gallery-image', '--help'])
+    assert stop.value.code == 0
+    assert '--read-receipt' not in capsys.readouterr().out
