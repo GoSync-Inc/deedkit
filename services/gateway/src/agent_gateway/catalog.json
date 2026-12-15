@@ -2844,7 +2844,7 @@
               "type": "null"
             }
           ],
-          "description": "chat_id sends: true sends even while your earlier send of the same text, format, link_preview, allow_lossy and reply target to this chat is still queued, dispatching or unknown and under 60 minutes old; otherwise that call is refused duplicate_send_unresolved (409) with earlier_request_id, earlier_status and a messages_get_send_status next_call, and nothing is queued. Not exactly-once delivery: changed text, an elapsed window or a sent or failed earlier send passes; phone and username sends, messages_send and its steps are not covered.",
+          "description": "chat_id sends: true sends even while your earlier send of the same text, format, link_preview, allow_lossy and reply target to this chat is still queued, dispatching or unknown and under 60 minutes old; otherwise that call is refused duplicate_send_unresolved (409) with earlier_request_id and earlier_status. Nothing new is queued. Use the status next_call if present. Not exactly-once delivery: changed text, an elapsed window or a sent or failed earlier send passes; phone and username sends, messages_send and its steps are not covered.",
           "title": "Allow Duplicate"
         },
         "menu_choice": {

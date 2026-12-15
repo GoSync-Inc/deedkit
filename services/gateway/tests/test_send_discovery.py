@@ -1,4 +1,6 @@
 """The client may lose the whole reply, including the gateway's recovery hint."""
+import json
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -28,6 +30,7 @@ def test_lost_reply_guidance_distinguishes_receipt_reads_from_continuing_a_send(
         text = cards[direct]["description"]
         assert "reuse it after network" not in text
         assert ("get_send_status" in text) is can_check
+        assert (status in json.dumps(cards[direct])) is can_check
         if can_check:
             assert status in text and "original request_id" in text and "not_found" in text and "HTTP trace" in text
         assert status not in cards[composite]["description"]
