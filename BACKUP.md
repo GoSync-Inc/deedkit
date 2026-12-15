@@ -53,6 +53,15 @@ the local copy only. These can briefly delay commits. Copy progress checks a
 750 ms deadline. The worker releases readers before checking integrity, hashing
 the copies and dumping PostgreSQL. A change across the snapshot discards the
 cut before the dump. Up to eight attempts share a 120-second admission budget.
+If a journal invalidates a cut, the worker rolls back and discards that cut.
+While a known session database has a rollback journal, the worker checks
+for its presence every 100 ms within the same budget. It holds no SQLite
+read transaction or exported PostgreSQL snapshot while waiting. It never
+removes a source journal. The same wait applies if an exclusive writer
+blocks the initial SQLite read and a rollback journal exists. For a session
+file configured as a source, both inventories check its adjacent journal.
+Once the journal disappears, the next attempt
+rechecks the full source tree, SQLite versions and snapshot boundary.
 Exhaustion fails the job with no automatic stop of a collector. Format 2's
 `quiesced` describes the stable recovery set at the cut. The original processes
 may still have live leases in the dump. The receiver verifies the original
@@ -62,6 +71,12 @@ On a failed online capture the worker can leave a private `capture-error.json`
 for that job. The runner copies only a known reason into `status.json` as
 `error_detail` and the service log as `detail` before the next job replaces
 the status. For an unstable snapshot this describes the last failed attempt.
+`online_journal_timeout` means a known session rollback journal was still
+present when the wait budget expired. `online_journal_present` records an
+inventory rejection, which can also be due to another SQLite side file.
+For a valid note, the runner also saves the exited container's image ID from
+Docker in private `status.json` as `error_image` when available. The service
+log omits it. The next status update clears it along with the failure detail.
 A missing, stale or invalid note leaves the generic failure in place. The worker
 keeps its public error code and never includes exception text in the note.
 
