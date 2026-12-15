@@ -52,6 +52,19 @@ def test_the_holder_image_is_a_python_free_build_of_whatsmeow_with_its_protocol_
 
 
 # reads: whatsapp/whatsmeow/Dockerfile
+# spec: ANYM-937
+def test_holder_compilation_keeps_the_go_cache_out_of_revision_specific_layers():
+    text = (ROOT / 'whatsapp/whatsmeow/Dockerfile').read_text().replace('\\\n', ' ')
+    build, = (line for line in text.splitlines() if line.startswith('RUN ') and 'go build ' in line)
+    assert '-X main.sourceSHA=${DEEDKIT_SOURCE_SHA:-unknown}' in build
+    mount, = re.findall(r'--mount=(\S+)', build)
+    options = dict(item.split('=', 1) for item in mount.split(','))
+    assert options['type'] == 'cache' and options['id'] == 'deedkit-whatsapp-holder-go'
+    assert options['sharing'] == 'locked'
+    assert f'GOCACHE={options["target"]} ' in build
+
+
+# reads: whatsapp/whatsmeow/Dockerfile
 # reads: services/messaging/Dockerfile
 # spec: ANYM-937
 def test_a_messaging_service_only_change_keeps_the_holder_digest_and_changes_the_collectors():
