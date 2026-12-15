@@ -68,6 +68,12 @@ On a failed online capture the worker can leave a private `capture-error.json`
 for that job. The runner copies only a known reason into `status.json` as
 `error_detail` and the service log as `detail` before the next job replaces
 the status. For an unstable snapshot this describes the last failed attempt.
+`online_journal_timeout` means a known session rollback journal was still
+present when the wait budget expired. `online_journal_present` records an
+inventory rejection, which can also be due to another SQLite side file.
+For a valid note, the runner also saves the exited container's image ID from
+Docker in private `status.json` as `error_image` when available. The service
+log omits it. The next status update clears it along with the failure detail.
 A missing, stale or invalid note leaves the generic failure in place. The worker
 keeps its public error code and never includes exception text in the note.
 

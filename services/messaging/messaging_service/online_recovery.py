@@ -90,7 +90,7 @@ def wait_for_writer(paths, deadline):
     while any(os.path.lexists(journal) for journal in journals):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return
+            raise Unstable('online_journal_timeout')
         time.sleep(min(0.1, remaining))
 
 

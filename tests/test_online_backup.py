@@ -225,7 +225,7 @@ def test_online_cut_waits_for_a_short_journal_but_never_copies_it(seeded, tmp_pa
         if hold_seconds >= budget:
             with pytest.raises(online_recovery.Unstable) as failure:
                 backup.create_snapshot(store, snap, DUMP, config, online_sqlite=True)
-            assert failure.value.detail == 'online_journal_present'
+            assert failure.value.detail == 'online_journal_timeout'
             assert writer.in_transaction and not cuts and not snap.exists()
             assert sum(delays) == pytest.approx(budget)
             return
@@ -238,10 +238,10 @@ def test_online_cut_waits_for_a_short_journal_but_never_copies_it(seeded, tmp_pa
             assert db.execute('SELECT seq FROM example ORDER BY seq').fetchall() == [(1,), (2,)]
 
 
-# spec: ANYM-1009
+# spec: ANYM-1009, ANYM-125, ANYM-126
 def test_busy_session_does_not_export_or_exhaust_local_cuts_while_waiting(tmp_path, monkeypatch):
     from types import SimpleNamespace
-    from messaging_service import online_recovery
+    from messaging_service import backup_worker, online_recovery
     session = tmp_path / 'busy.session'
     database_file(session)
     source = {'session': {'path': tmp_path}}
@@ -260,7 +260,12 @@ def test_busy_session_does_not_export_or_exhaust_local_cuts_while_waiting(tmp_pa
         writer.execute('INSERT INTO example VALUES(2)')
         with pytest.raises(online_recovery.Unstable) as failure:
             online_recovery.online_capture(connection, {}, tmp_path, lambda _: pytest.fail('unexpected export'))
-        assert failure.value.detail == 'online_journal_present'
+        work = tmp_path / '20260101T000000Z-1234567890abcdef'
+        work.mkdir()
+        backup_worker.record_capture_error(work, work.name, failure.value)
+        reason = backup_runner._profiles.capture_failure(work, True, 'private-tag')
+        assert reason.detail == 'online_journal_timeout' and reason.image is None
+        assert not hasattr(backup_runner._profiles.capture_failure(work, False), 'detail')
         assert elapsed == pytest.approx(online_recovery.MAX_SECONDS)
         assert rollbacks == [0]
         assert writer.in_transaction and session.with_name(session.name + '-journal').is_file()
