@@ -78,6 +78,9 @@ type leaseRef struct {
 }
 
 type attachment struct {
+	// An attached reader subscribes only to the generation it started or adopted.
+	notifyGeneration int64 // protected by holder.mu
+
 	lease         leaseRef
 	verifiedUntil time.Time
 	control       *frameConn
@@ -306,7 +309,7 @@ func (h *holder) dispatch(att *attachment, lane string, r request, emit func(any
 	}
 	defer att.inflight.Done()
 	if r.Method == "start" {
-		return h.start()
+		return h.start(att, r.Params)
 	}
 	h.provUse.RLock()
 	defer h.provUse.RUnlock()
@@ -335,7 +338,7 @@ func (h *holder) dispatch(att *attachment, lane string, r request, emit func(any
 
 // start connects once: an attached collector's `start` returns the running connection when there is one (a collector
 // restart within the policy's lifetime keeps it), else makes one connection under a fresh policy.
-func (h *holder) start() (any, error) {
+func (h *holder) start(att *attachment, params json.RawMessage) (any, error) {
 	h.provUse.Lock()
 	defer h.provUse.Unlock()
 	h.mu.Lock()
@@ -343,7 +346,7 @@ func (h *holder) start() (any, error) {
 	h.mu.Unlock()
 	if p != nil {
 		if p.isReady() && p.failureCode() == "" {
-			return map[string]any{"ready": true, "generation": h.generation()}, nil
+			return h.started(att, params), nil
 		}
 		// Serve mode has no automatic reconnect: a connection that is not ready has ended.
 		h.closeLocked(p, "provider")
@@ -396,13 +399,19 @@ func (h *holder) start() (any, error) {
 	h.prov, h.provGen, h.provSince, h.provCancel = p, generation, h.now(), cancel
 	h.mu.Unlock()
 	holderLog("holder.provider_connected", map[string]any{"account": h.cfg.Account, "generation": generation})
-	return map[string]any{"ready": true, "generation": generation}, nil
+	return h.started(att, params), nil
 }
 
-func (h *holder) generation() int64 {
+func (h *holder) started(att *attachment, params json.RawMessage) any {
+	var options struct {
+		Notify bool `json:"notify_disconnect"`
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.provGen
+	if json.Unmarshal(params, &options) == nil && options.Notify {
+		att.notifyGeneration = h.provGen
+	}
+	return map[string]any{"ready": true, "generation": h.provGen}
 }
 
 // closeProvider ends the provider connection: the WhatsApp disconnect happens at once, the stores close after the
@@ -436,8 +445,19 @@ func (h *holder) closeLocked(p providerConn, reason string) {
 	}
 	h.prov = nil
 	generation, since, cancel := h.provGen, h.provSince, h.provCancel
+	att := h.att
+	notify := reason == "provider" && att != nil && generation > 0 && att.notifyGeneration == generation
 	h.provCancel = nil
 	h.mu.Unlock()
+	if notify {
+		// Capture this control socket only. A slow reader must not hold up teardown,
+		// and a later attachment must never see its predecessor's disconnect.
+		go func() {
+			if att.control.write(map[string]bool{"provider_disconnected": true}) != nil {
+				h.detach(att, "collector_gone")
+			}
+		}()
+	}
 	if cancel != nil {
 		defer cancel()
 	}

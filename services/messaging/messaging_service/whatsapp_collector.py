@@ -441,7 +441,11 @@ class NodeProvider:
         line=await asyncio.wait_for(reader.readline(),timeout)
         if not line: raise await self.child_stop()
         if len(line)>1024*1024: raise RuntimeError(self.failure_code())
-        result=json.loads(line)
+        try:
+            result=json.loads(line)
+        except ValueError:
+            # The reply cannot confirm a command. Discard the lane without exposing decoder details.
+            raise RuntimeError('provider_protocol_error') from None
         if not isinstance(result,dict) or result.get('id')!=request: raise RuntimeError('provider_protocol_error')
         if 'error' in result:
             code=result['error']

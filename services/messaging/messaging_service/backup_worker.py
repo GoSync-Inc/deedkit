@@ -281,6 +281,35 @@ def run_calls(config):
     return result
 
 
+def record_capture_error(work, job, error):
+    """Best effort private note for the host before it abandons the failed cut."""
+    import sqlite3
+    import subprocess
+    import psycopg
+    from .backup_profiles import CAPTURE_DETAILS
+    from .online_recovery import Unstable
+
+    if isinstance(error, Unstable):
+        detail = error.detail
+    elif isinstance(error, sqlite3.Error):
+        detail = 'online_sqlite_error'
+    elif isinstance(error, psycopg.Error):
+        detail = 'online_postgres_error'
+    elif isinstance(error, subprocess.TimeoutExpired):
+        detail = 'pg_dump_timeout'
+    elif isinstance(error, OSError) and error.errno == errno.ENOSPC:
+        detail = 'online_disk_full'
+    elif isinstance(error, (RuntimeError, ValueError)) and len(error.args) == 1:
+        detail = error.args[0]
+    else:
+        return
+    if isinstance(detail, str) and detail in CAPTURE_DETAILS:
+        try:
+            write_json(work / 'capture-error.json', {'id': job, 'detail': detail})
+        except OSError:
+            pass  # Reporting must not replace the original failure.
+
+
 def run(config):
     if config.get('profile')=='recordings':return run_recordings(config)
     if config.get('profile')=='calls':return run_calls(config)
@@ -329,6 +358,10 @@ def run(config):
                                              reference_blobs=streaming,backup_fence=config['id'],
                                              **({'online_sqlite':True} if config.get('online_sqlite') else {}),
                                              **({'dump_timeout':timeout} if 'dump_timeout_seconds' in config else {}))
+                except Exception as exc:
+                    if config.get('online_sqlite'):
+                        record_capture_error(work,config['id'],exc)
+                    raise
                 finally:
                     if previous is None:os.environ.pop('PGPASSFILE',None)
                     else:os.environ['PGPASSFILE']=previous

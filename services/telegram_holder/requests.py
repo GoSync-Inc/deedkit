@@ -120,7 +120,9 @@ async def invoke(main, exported, lane, frame, *, dc_id=None, timeout=20, waits=N
             return {'rpc_error': 'flood_wait', 'seconds': remaining}
     try:
         async with asyncio.timeout(timeout):
-            if dc_id is None:
+            # The reader's MemorySession does not know the holder's home DC.
+            # Telegram refuses exporting authorization back to that same DC.
+            if dc_id is None or dc_id == getattr(getattr(main, 'session', None), 'dc_id', None):
                 result = await main(request)
             else:
                 async with exported(dc_id) as sender:

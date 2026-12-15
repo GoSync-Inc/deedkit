@@ -58,6 +58,13 @@ Exhaustion fails the job with no automatic stop of a collector. Format 2's
 may still have live leases in the dump. The receiver verifies the original
 manifest before expiring leases and quarantining the restore as usual.
 
+On a failed online capture the worker can leave a private `capture-error.json`
+for that job. The runner copies only a known reason into `status.json` as
+`error_detail` and the service log as `detail` before the next job replaces
+the status. For an unstable snapshot this describes the last failed attempt.
+A missing, stale or invalid note leaves the generic failure in place. The worker
+keeps its public error code and never includes exception text in the note.
+
 Activation and rollback require an idle backup runner without a journal. Follow
 [Backup runner](docs/operations/production.md#backup-runner) to install the matching
 attested image and runner first. Keep the previous configuration, set the option

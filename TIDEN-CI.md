@@ -640,8 +640,12 @@ and runs `scripts/tiden_drift.py`:
    queued, in progress, failed, cancelled, or dropped and not dispatched again),
    the run checks nothing, advances nothing, passes, and its summary names every
    commit in the range with its sync state; the sync that finishes later starts
-   a new run. The successful sync runs decide, and all runs are listed only to
-   name the state of a waiting commit; both listings read one day of runs at a
+   a new run. The first listing requests successful runs. If commits are still
+   missing, the checker reads all runs since the oldest missing commit. GitHub
+   can omit a completed sync from the filtered listing. Both listings require
+   the exact sync title, completed status and successful conclusion for each
+   commit they confirm. The second also identifies any remaining wait.
+   Both listings read one day of runs at a
    time, because GitHub returns at most 1,000 runs per listing, so a watermark
    stalled for days still reads its whole range. A run listing that fails, is
    incomplete or reaches that cap within one day fails the run with nothing

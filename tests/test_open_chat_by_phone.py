@@ -410,6 +410,9 @@ def test_concurrent_principals_cannot_both_take_the_last_lookup(native):
     # A restarted collector (new lease, new worker) reads the same durable bound.
     archive.release(ACCOUNT, 'phone-test', state.lease[1])
     state.lease = ('phone-test', archive.acquire(ACCOUNT, 'phone-test'))
+    with pytest.raises(APIError, match='sender_not_ready'):
+        s.execute_messenger_operation(key, **args(), request_id='phone-before-connect')
+    state.phase('connection', 'connected', 'provider_ready')
     refused(run(s, key, 'phone-race-restart', adapter(queries))[0])
     assert len(queries) == 10
 

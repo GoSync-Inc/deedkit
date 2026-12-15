@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from platform_contracts.field_errors import MATCHING, validated
 
-from .catalog import CATALOG, caller_tool, public
+from .catalog import CATALOG, argument_tool, caller_tool, public
 
 
 NEXT_DISCOVERY_ACTION = "refresh_connection_if_tools_list_differs"
@@ -378,7 +378,7 @@ def tool_fields(tool):
     return {"required": fields, "optional": names}
 
 
-def stale_arguments_hint(tool, detail):
+def stale_arguments_hint(tool, detail, values=None):
     """An `invalid_arguments` body plus the tool's current fields (ANYM-984: on every schema refusal).
 
     An unknown field also says the tool list is likely stale, unless every unknown field is the singular or plural
@@ -386,16 +386,19 @@ def stale_arguments_hint(tool, detail):
     Any failure while building the hint returns `detail`.
     """
     try:
-        properties = tool["inputSchema"].get("properties", {})
+        # A field of another action (e.g. device_id on fetch) does not imply stale discovery.
+        selected = argument_tool(tool, values)
+        properties = selected["inputSchema"].get("properties", {})
+        known = CATALOG[tool["name"]]["inputSchema"]["properties"] if selected is not tool else properties
         entries = detail["field_errors"]
         unknown = [e["field"] for e in entries if e["reason"] == "unknown_field"
-                   and (e["field"] == "$" or "/" not in e["field"] and e["field"] not in properties)]
+                   and (e["field"] == "$" or "/" not in e["field"] and e["field"] not in known)]
         missing = any(e["reason"] == "required" and "/" not in e["field"] for e in entries)
         if not properties:
             return detail
         # Every schema refusal names the tool's fields (ANYM-984), so a wrong type or value outside an enum is as
         # fixable in one step as a missing field; only an unknown or missing field also says the list may be stale.
-        hinted = {**detail, "tool_fields": tool_fields(tool)}
+        hinted = {**detail, "tool_fields": tool_fields(selected)}
         if not (unknown or missing):
             return hinted
         renamed = {name: other for name in unknown for other in (name + "s", name[:-1] if name.endswith("s") else "")

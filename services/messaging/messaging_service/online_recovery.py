@@ -26,6 +26,13 @@ class Changed(Exception):
     """Only a local capture may be retried, never a delivery or provider action."""
 
 
+class Unstable(RuntimeError):
+    """Keep the existing failure code and the last reason for discarding the cut."""
+    def __init__(self, detail):
+        super().__init__('online_capture_unstable')
+        self.detail = detail
+
+
 def fingerprint(path):
     info = path.lstat()
     if not (stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
@@ -51,7 +58,7 @@ def inventory(sources):
             if total > MAX_BYTES:
                 raise ValueError('recovery_size_limit')
             if path.name.endswith(('-journal', '-wal', '-shm')):
-                raise Changed()
+                raise Changed('online_journal_present')
     for source in sources.values():
         visit(source['path'])
     return result
@@ -83,7 +90,7 @@ def copy_views(readers, versions, cache, deadline):
 
     def progress(status, remaining, pages):
         if time.monotonic() >= until:
-            raise Changed()
+            raise Changed('online_read_deadline')
 
     with ExitStack() as views:
         for path, db in readers.items():
@@ -91,7 +98,7 @@ def copy_views(readers, versions, cache, deadline):
             views.callback(db.rollback)
             db.execute('SELECT count(*) FROM sqlite_schema').fetchone()
             if version(db) != versions[path]:
-                raise Changed()
+                raise Changed('online_sqlite_changed')
         for index, db in enumerate(readers.values()):
             target = cache / str(index)
             with closing(sqlite3.connect(target)) as out:
@@ -130,6 +137,7 @@ def online_capture(connection, config, temporary, export):
     platforms, paths = databases(accounts)
     destination = temporary / 'recovery'
     deadline = time.monotonic() + MAX_SECONDS
+    reason = 'online_capture_deadline'
     with ExitStack() as stack:
         readers, identities = {}, {}
         for path in paths:
@@ -158,7 +166,7 @@ def online_capture(connection, config, temporary, export):
                     raise RuntimeError('backup_disk_reserve')
                 cut = export(connection)
                 if before != inventory(sources):
-                    raise Changed()
+                    raise Changed('online_source_changed')
                 rows = connection.execute('SELECT id,platform FROM accounts WHERE NOT synthetic').fetchall()
                 if {r['id']:r['platform'] for r in rows} != platforms:
                     raise ValueError('recovery_account_coverage')
@@ -172,9 +180,15 @@ def online_capture(connection, config, temporary, export):
                 if isinstance(exc, sqlite3.OperationalError) and getattr(exc, 'sqlite_errorcode', None) not in (
                         sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                     raise
+                if isinstance(exc, Changed):
+                    reason = exc.args[0]
+                elif isinstance(exc, sqlite3.OperationalError):
+                    reason = 'online_sqlite_busy'
+                else:
+                    reason = 'online_source_changed'
                 connection.rollback()
                 if destination.exists():
                     shutil.rmtree(destination)
                 if attempt + 1 < ATTEMPTS:
                     time.sleep(0.05 * (attempt + 1))
-    raise RuntimeError('online_capture_unstable')
+    raise Unstable(reason)
