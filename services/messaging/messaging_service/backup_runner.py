@@ -676,7 +676,7 @@ class Runner(_profiles.StagedProfile):
                 self.cleanup_plaintext(work)
             # Only the absent/stopped owned worker is recreated. These are
             # transport controls, not recovery data or immutable originals.
-            for name in ('stream-start.json','stream.json','result.json','ciphertext.fifo'):
+            for name in ('stream-start.json','stream.json','result.json','ciphertext.fifo','capture-error.json'):
                 path=work/name
                 if path.is_symlink():raise ValueError('unexpected_staging_symlink')
                 path.unlink(missing_ok=True)
@@ -772,7 +772,7 @@ class Runner(_profiles.StagedProfile):
             self.resume_if_captured(work)
             info=self.check_worker(self.docker.inspect(self.journal['container']))
             if info is None:raise RuntimeError('backup_container_disappeared')
-            if not info['State']['Running']:raise RuntimeError('backup_capture_failed')
+            if not info['State']['Running']:raise _profiles.capture_failure(work,self.cfg.get('online_sqlite'))
             if self.clock()-started>self.cfg['timeout_seconds']:raise RuntimeError('backup_capture_timeout')
             self.sleep(POLL_SECONDS)
         self.resume_collectors()
@@ -983,7 +983,7 @@ class Runner(_profiles.StagedProfile):
             self.finish(work,result,receipt)
         except BaseException as exc:
             self.status('skipped' if isinstance(exc,Skip) else 'error',str(exc) if str(exc) in SAFE_ERRORS else 'backup_job_failed',
-                        **({'error_detail':exc.detail} if isinstance(exc,DockerFailure) else {}))
+                        **({'error_detail':exc.detail} if isinstance(exc,(DockerFailure,_profiles.CaptureFailure)) else {}))
             # A snapshot producer not verified gone still holds the file: the recovery reaps it first, then cleans.
             if self.staged_profile and not (self.journal or {}).get('exec_target') and not (self.journal or {}).get('helper'):
                 try:self.clean_staging()
@@ -1182,7 +1182,7 @@ def main():
             try:runner.status('error',code)
             except Exception:pass
         print(json.dumps({'status':'error','code':code,**({'mounts':exc.mounts} if isinstance(exc,SourceMissing) else {}),
-                          **({'detail':exc.detail} if isinstance(exc,DockerFailure) else {})},separators=(',',':')),flush=True)
+                          **({'detail':exc.detail} if isinstance(exc,(DockerFailure,_profiles.CaptureFailure)) else {})},separators=(',',':')),flush=True)
         raise SystemExit(1) from None
 
 

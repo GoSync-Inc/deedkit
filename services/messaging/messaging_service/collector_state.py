@@ -153,6 +153,27 @@ COOLDOWN_RING=20
 class CollectorState:
     def __init__(self,archive,account,lease): self.archive,self.account,self.lease=archive,account,lease
 
+    @classmethod
+    def acquire_lease(cls,c,archive,account,owner,ttl):
+        row=c.execute('''INSERT INTO collector_leases(account,owner,epoch,expires_at)
+            VALUES(%s,%s,1,clock_timestamp()+%s*interval '1 second') ON CONFLICT(account)
+            DO UPDATE SET owner=excluded.owner,epoch=collector_leases.epoch+1,expires_at=excluded.expires_at
+            WHERE collector_leases.expires_at<clock_timestamp() RETURNING epoch''',(account,owner,ttl)).fetchone()
+        if not row: raise RuntimeError('collector_already_owned')
+        # After a crash the old reader may still say connected. Retire that evidence
+        # in the lease transaction, without disturbing a block or a retry deadline.
+        previous=c.execute('SELECT '+identity_safe('operations')+''' AS operations,clock_timestamp() AS observed
+            FROM collector_health WHERE account=%s AND operations#>>'{connection,state}'='connected'
+            FOR UPDATE''',(account,)).fetchone()
+        if previous:
+            state=cls(archive,account,(owner,row['epoch']))
+            value=previous['operations']
+            state._phase(value,'connection','connecting','collector_starting',previous['observed'])
+            state._phase(value,'live_capture','starting','collector_starting',previous['observed'])
+            state._end_period(c)
+            state._save_operations(c,value)
+        return row['epoch']
+
     def _operations(self,c):
         self.archive.fence(c,self.account,self.lease)
         c.execute('INSERT INTO collector_health(account) VALUES(%s) ON CONFLICT DO NOTHING',(self.account,))
@@ -646,20 +667,28 @@ class CollectorState:
 
     def apply_tombstones(self,limit=100):
         with self.archive.store.pool.connection() as c:
-            # Keep both lookups correlated (OFFSET 0). Flattening the first can walk the
-            # whole archive for LIMIT; flattening the second can scan revisions per ID.
-            rows=c.execute('''SELECT r.snapshot,max(t.observed_at) AS deleted_at FROM provider_tombstones t
+            # Provider IDs repeat across channels. Reject other chats before reading the
+            # current revision. Unmapped legacy chats still use the snapshot check.
+            # OFFSET 0 keeps each indexed probe correlated even under LIMIT.
+            rows=c.execute('''WITH candidates AS MATERIALIZED (
+                SELECT m.id,m.revision,t.account,t.provider_chat,t.observed_at
+                FROM provider_tombstones t
                 CROSS JOIN LATERAL (
-                    SELECT id,revision FROM messages
+                    SELECT id,revision,chat FROM messages
                     WHERE account=t.account AND provider_id=t.provider_id AND NOT deleted OFFSET 0
                 ) m
-                CROSS JOIN LATERAL (
-                    SELECT snapshot FROM message_revisions WHERE message=m.id AND revision=m.revision OFFSET 0
-                ) r
-                JOIN collector_chats cc ON cc.account=t.account AND cc.provider_chat=r.snapshot->>'provider_chat'
-                WHERE t.account=%s AND (t.provider_chat=cc.provider_chat OR (t.provider_chat='' AND cc.peer_kind IN ('user','chat')))
-                GROUP BY m.id,r.snapshot LIMIT %s''',
-                (self.account,limit)).fetchall()
+                JOIN chats ch ON ch.account=t.account AND ch.id=m.chat
+                LEFT JOIN collector_chats cc ON cc.account=t.account AND cc.provider_chat=ch.provider_chat
+                WHERE t.account=%s AND (ch.provider_chat IS NULL OR t.provider_chat=ch.provider_chat
+                    OR (t.provider_chat='' AND cc.peer_kind IN ('user','chat')))
+            )
+            SELECT r.snapshot,max(m.observed_at) AS deleted_at FROM candidates m
+            CROSS JOIN LATERAL (
+                SELECT snapshot FROM message_revisions WHERE message=m.id AND revision=m.revision OFFSET 0
+            ) r
+            JOIN collector_chats cc ON cc.account=m.account AND cc.provider_chat=r.snapshot->>'provider_chat'
+            WHERE m.provider_chat=cc.provider_chat OR (m.provider_chat='' AND cc.peer_kind IN ('user','chat'))
+            GROUP BY m.id,r.snapshot LIMIT %s''', (self.account,limit)).fetchall()
         self.tombstones_page_full=len(rows)>=limit # Read, not applied: the drain loops' next sweep (ANYM-789).
         applied=0
         for row in rows:

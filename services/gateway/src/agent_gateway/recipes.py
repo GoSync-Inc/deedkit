@@ -149,12 +149,34 @@ PHONE_REQUIREMENTS = {"delegate_phone_task": "enabled", "exchange_phone_images":
                       "handle_phone_update": "relay_messages"}
 
 
+MODULE_EXAMPLES = {
+    "recordings": {"recordings_read": "transcripts", "recordings_search": "search"},
+    "calendar": {"calendar_agenda": "agenda", "calendar_slots": "free slots", "calendar_plan": "plan changes"},
+    "calls": {"calls_list_briefs": "briefs", "calls_preflight_call": "preflight", "calls_list_calls": "history"},
+    "messaging": {"messages_search": "search", "messages_get_attachment": "files", "messages_send_message": "send"},
+    "agents": {"agents_list_tasks": "list tasks", "agents_start_task": "start tasks"},
+    "android": {"android_observe": "screen observation", "android_execute": "ADB commands"},
+}
+
+
+def module_purpose(module, label, usable, phone):
+    """A short orientation for choosing a connection. tool_paths carries the complete list."""
+    parts = [label]
+    if module == "android" and "android_task" in usable and "enabled" in phone:
+        parts.append("delegate via android_task")
+        if "images" in phone:
+            parts.append("shared images")
+    parts.extend(text for tool, text in MODULE_EXAMPLES[module].items() if tool in usable)
+    return " · ".join(parts)
+
+
 def extend(answer, permitted, args, phone):
     """Guides require live tools. Keep permitted history visible through temporary outages."""
     usable = {row["tool"] for row in answer["tool_paths"]}
     if args.get("module") is not None:
         answer["recipes"] = []
     for row in answer["modules_available"]:
+        row["purpose"] = module_purpose(row["id"], row["purpose"], usable, phone)
         guides = [r for r in recipes_for(row["id"], usable)
                   if r["id"] not in PHONE_REQUIREMENTS or PHONE_REQUIREMENTS[r["id"]] in phone]
         row["recipe_ids"] = [r["id"] for r in guides]

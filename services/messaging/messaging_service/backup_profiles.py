@@ -1,4 +1,4 @@
-"""The recordings (ANYM-714, ANYM-727) and calls (ANYM-778) profiles of the host backup runner; stdlib only.
+"""Host backup profiles (ANYM-714, ANYM-727, ANYM-778) and Messaging capture diagnostics; stdlib only.
 
 backup_runner.py loads this file from its own directory and sets `runner` to itself before any call (`profiles()`
 there); what both share (the journal files, Skip, the path checks, the mount table) is read from it at call time, so
@@ -16,6 +16,39 @@ import stat
 import subprocess
 
 runner=None  # the backup_runner module, set by its `profiles()`
+
+# Shared by the worker and the standalone runner. Never forward exception text,
+# paths or arbitrary fields from a worker's writable directory to the host log.
+CAPTURE_DETAILS = frozenset({
+    'online_journal_present', 'online_read_deadline', 'online_sqlite_changed',
+    'online_source_changed', 'online_capture_deadline', 'online_sqlite_busy',
+    'invalid_online_database', 'unsupported_online_database', 'unsupported_online_session',
+    'online_database_missing', 'online_database_replaced', 'recovery_account_coverage',
+    'recovery_digest_conflict', 'recovery_special_file', 'recovery_file_limit',
+    'recovery_size_limit', 'backup_disk_reserve', 'pg_dump_failed', 'pg_dump_timeout',
+    'online_sqlite_error', 'online_postgres_error', 'online_disk_full',
+})
+
+
+class CaptureFailure(RuntimeError):
+    def __init__(self, detail):
+        super().__init__('backup_capture_failed')
+        self.detail = detail
+
+
+def capture_failure(work, online):
+    if online:
+        try:
+            path = work / 'capture-error.json'
+            if stat.S_ISREG(path.lstat().st_mode):
+                row = runner.read_json(path, limit=512)
+                if (isinstance(row, dict) and set(row) == {'id', 'detail'} and row['id'] == work.name
+                        and isinstance(row['detail'], str) and row['detail'] in CAPTURE_DETAILS):
+                    return CaptureFailure(row['detail'])
+        except (OSError, ValueError):
+            pass
+    return RuntimeError('backup_capture_failed')
+
 
 RECORDINGS_WORKER='deedkit-recordings-backup-'
 CALLS_WORKER='deedkit-calls-backup-'

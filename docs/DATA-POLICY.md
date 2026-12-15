@@ -35,6 +35,14 @@ volume) (owner 11-03, see Data egress).
   заниматься»).
   Backup copies age out by the backup rotation (BACKUP.md). Messages and other kinds: proposal (no
   owner decision on a limit).
+- Semantic search index (owner 2026-12-15 «Да, хранить в PostgreSQL на этих условиях»).
+  DeedKit may store a numerical index of archived messages and already extracted attachment text in
+  its PostgreSQL database. Compute document and query vectors inside DeedKit. Do not send text or
+  queries to Ryzen or cloud services for this purpose. Keep queries and their vectors out of the index.
+  Apply the source's current access rules on every search. When a source changes or is deleted,
+  exclude its obsolete entries from results and remove them from the index. After a restore, check
+  entries against current sources and access before serving them. Index copies follow the ordinary
+  encrypted backup rotation in [BACKUP.md](../BACKUP.md).
 - Recording texts (recordings archive, owner 11-03 «2) ок»): kept until the owner sets a term; deleted on
   the owner's request (this wording is the orchestrator's reading of «2) ок», an interim default). No automatic deletion exists: the owner's deletion is the operator command `deedkit-recordings --delete` (ANYM-730,
   services/recordings/README.md "Schema 5 and owner-requested deletion"), run under the data-deletion gates
