@@ -625,11 +625,10 @@ class Store:
             return advance(self,c,p,intent_id,open_chat=open_grants(arguments),
                            files=arguments.get('allow_files') is not False)
 
-    def get_send_status(self,token,send_id=None,request_id=None):
-        from .outgoing import status
+    def get_send_status(self,token,send_id=None,request_id=None,parent_request_id=None,confirm_token=None):
+        from .send_intent import status
         with self.authorized(token,'get_send_status') as (c,p):
-            # A send_id call keeps the old call shape; only a request_id lookup (ANYM-736) names it.
-            return status(c,p,send_id) if request_id is None else status(c,p,send_id,request_id)
+            return status(self,c,p,send_id,request_id,parent_request_id,confirm_token)
 
     def prepare_file_upload(self,token,account,chat_id,filename,mime,bytes,sha256,request_id):
         from .uploads import prepare

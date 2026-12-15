@@ -59,7 +59,7 @@ def search_tools(visible, details, args):
         priority = {}
         matches = []
         for name in names:
-            tool = caller_tool(name, visible, details.get("phone_features"))
+            tool = caller_tool(name, visible, details.get("phone_features"), receipts=details.get("receipts", False))
             text = (name + " " + tool["description"] + " " + tool.get("guidance", "")).casefold()
             # The words must all sit in one operation's text: words of two operations never add up to a match.
             found = [op for op, op_text in operation_texts(tool, details["actions"]).items()
@@ -79,7 +79,7 @@ def search_tools(visible, details, args):
     start, end = args["offset"], args["offset"] + args["limit"]
     rows = []
     for name in matches[start:end]:
-        tool = caller_tool(name, visible, details.get("phone_features"))
+        tool = caller_tool(name, visible, details.get("phone_features"), receipts=details.get("receipts", False))
         published = public(tool, details["actions"])
         row = {"name": name, "module": tool["module"], "description": published["description"],
                "read_only": tool.get("annotations", {}).get("readOnlyHint", False)}

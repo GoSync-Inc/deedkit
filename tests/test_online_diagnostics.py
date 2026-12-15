@@ -55,6 +55,7 @@ def test_only_a_current_capture_reason_survives_job_cleanup(tmp_path, monkeypatc
     runner.cfg['online_sqlite'] = True
     runner.prepare()
     job = runner.journal['id']
+    image = 'sha256:' + 'a' * 64
     path = tmp_path / job / 'capture-error.json'
     receipt = {'id': job, 'detail': 'online_journal_present'}
     if mode == 'previous':
@@ -73,6 +74,7 @@ def test_only_a_current_capture_reason_survives_job_cleanup(tmp_path, monkeypatc
             if mode == 'arbitrary':
                 receipt['detail'] = 'PRIVATE_CANARY'
             backup_runner.write_json(path, receipt)
+        docker.containers[args[1]]['Image'] = image
         docker.containers[args[1]]['State'].update(Running=False, Status='exited', ExitCode=1)
         return ''
 
@@ -93,8 +95,11 @@ def test_only_a_current_capture_reason_survives_job_cleanup(tmp_path, monkeypatc
     assert status['abandoned_id'] == job and status['abandoned_fence'] == 'fence_absent'
     assert status['error_code'] == 'backup_capture_failed'
     assert status.get('error_detail') == expected.get('detail')
+    assert status.get('error_image') == (image if mode == 'current' else None)
     assert not (tmp_path / job).exists() and not (tmp_path / 'journal.json').exists()
     assert not any(args[-1] in ('tg-id', 'wa-id') for args in docker.calls)
+    runner.status('capturing')
+    assert 'error_image' not in backup_runner.read_json(tmp_path / 'status.json')
 
 
 # spec: ANYM-1009

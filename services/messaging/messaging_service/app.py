@@ -43,6 +43,7 @@ from .tool_types import (  # noqa: F401  (the moved names stay importable from h
     ExclusionsRevision,
     SubscriptionEndpoint, subscription_expiry, SubscriptionExpiry, WakeTargetReference, WakeThread,
     WakeTargetSubscriptions, WakeTargetLabel, WakeTargetBudget, WakeConfirmationCode, no_schema_default)
+from .app_tools.send_status import register_send_status
 from .app_tools.archive import register_archive_tools
 from .app_tools.conversations import register_conversation_tools
 from .app_tools.feedback import register_feedback_maintainer_tools
@@ -109,7 +110,7 @@ OMITTED_WHEN_NONE = {'create_subscription':('chat_ids','sources','wake_rules','r
     # ANYM-986: and an omitted await_reply.
     'send_message':('expected_last_message_id','guard','allow_duplicate','menu_choice','silent','mentions','schedule_at',
                     'await_reply'),
-    'preview_message':('menu_choice','silent','mentions','schedule_at','await_reply'),'get_send_status':('send_id','request_id')}
+    'preview_message':('menu_choice','silent','mentions','schedule_at','await_reply'),'get_send_status':('send_id','request_id','parent_request_id','confirm_token')}
 # ANYM-837: answering a WhatsApp bot menu, in the argument's schema (the send_message description is at its cap).
 MENU_CHOICE=('WhatsApp bot menu answer (native adapter only): {message_id, option_id}, message_id the archived menu in '
     'this chat_id, option_id exactly as shown after "[id: " in its option line. Sends the structured reply a phone '
@@ -458,6 +459,7 @@ def register_tools(mcp, call, async_call):
         return call(ctx,'capabilities',detail=detail,**({} if sections is None else {'sections':sections}))
 
     register_send_tools(mcp, call, async_call, read)
+    register_send_status(mcp, call, read)
 
     upload_write=ToolAnnotations(readOnlyHint=False,destructiveHint=False,
         idempotentHint=True,openWorldHint=False)
@@ -548,8 +550,9 @@ def register_send_tools(mcp, call, async_call, read):
         and operator opt-in. plain remains the default and native WhatsApp delimiters
         can still be interpreted by WhatsApp.
         chat_id/reply_to are archive IDs; account must be explicit. request_id is a
-        unique 8–128 character key for this approved action; reuse it after network
-        failure with the SAME payload. queued is not sent. Poll get_send_status.
+        unique 8–128 character key for this approved action. queued is not sent.
+        Check queued sends or lost replies via get_send_status with your original request_id, never the HTTP trace ID.
+        If the reply is lost, do not resend or create a new key. not_found leaves the outcome unknown.
         sent means provider accepted, not recipient read/delivered; a sent result adds
         messenger_reports (receipt levels this chat can report) and receipt_state. unknown must be
         checked against history before any newly approved send. Text only, provider
@@ -573,7 +576,6 @@ def register_send_tools(mcp, call, async_call, read):
         sees only the archive at that moment and cannot close the race
         before the provider send. An unknown ID or a phone/username
         recipient is invalid_parameters expected_message_unknown; chat_guard_unavailable (503) queued nothing.
-        After a lost response use get_send_status with request_id.
         Same content to the same chat while your earlier send is queued, dispatching or unknown (60 min):
         duplicate_send_unresolved (409); see allow_duplicate.
         """
@@ -599,15 +601,14 @@ def register_send_tools(mcp, call, async_call, read):
                    schedule_at: Annotated[StrictStr | None,Field(description=scheduled_send.MESSAGES_SEND,
                                                                  json_schema_extra=no_schema_default)]=None
                    ) -> dict[str,Any]:
-        """Send text and files to anyone in one call: preview, confirm, send, wait, resume.
-
-        Confirm with the owner before any send: call with dry_run true, show the owner the
-        preview (recipient, visible text, warnings, links, reply target, files, caption
-        handling) and get their exact confirmation; then call again with its confirm_token.
-        The token binds that preview; it is not the owner's confirmation, and the server
-        does not verify approval. A live send needs confirm_token or request_id (8-128
-        characters, one key per approved action; repeat it after a network failure with the
-        SAME payload). Rich format always needs a preview (preview_required).
+        """Send text and files. Before any send use dry_run true. Show the owner the recipient,
+        text, warnings, links, reply target, files and caption handling. Get exact confirmation,
+        then call with confirm_token. It binds the preview. The server does not verify approval.
+        A live send needs confirm_token or request_id (8-128 characters, one key per approved action).
+        Rich format needs a preview (preview_required). After a lost reply read get_send_status
+        with confirm_token if supplied, otherwise parent_request_id. For not_found report unknown.
+        After a lost reply do not resend or change keys.
+        The same key can continue pending steps.
         to: anything platform_resolve_target resolves exactly (person, chat_ or msg_ ID,
         phone, @username, JID); reply_to (a msg_ ID) alone sends into its chat. files: up to
         10 of {upload_id} (messages_prepare_file_upload), {attachment_id} (forward an
@@ -629,21 +630,6 @@ def register_send_tools(mcp, call, async_call, read):
             format=format,dry_run=dry_run,confirm_token=confirm_token,request_id=request_id,resume=resume,
             wait_s=wait_s,allow_open_chat=allow_open_chat,allow_files=allow_files,
             allow_open_username=allow_open_username,allow_open_contact_card=allow_open_contact_card,schedule_at=schedule_at)
-
-    @mcp.tool(structured_output=True,annotations=read)
-    def get_send_status(ctx: Context,
-                        send_id: Annotated[StrictStr | None,Field(json_schema_extra=no_schema_default)]=None,
-                        request_id: Annotated[StrictStr | None,Field(json_schema_extra=no_schema_default)]=None
-                        ) -> dict[str,Any]:
-        """Read your own scoped send result and separate delivery_receipt observations.
-        Pass exactly one of send_id or request_id (the key you chose for the send): request_id recovers a
-        result whose response was lost, and needs no read access to the chat.
-        Provider acceptance is not recipient delivery/read. Missing receipts are unknown;
-        exact provider times remain null. A sent result adds messenger_reports (the receipt
-        levels this chat can ever report) and receipt_state (pending, overdue, delivered, read,
-        played, not_reported, receipt_error or unknown). Never sends, retries or marks a chat read.
-        """
-        return call(ctx,'get_send_status',**{k:v for k,v in (('send_id',send_id),('request_id',request_id)) if v is not None})
 
 
 def register_upload_tools(mcp, call, read, upload_write):

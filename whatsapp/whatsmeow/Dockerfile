@@ -10,7 +10,9 @@ RUN go mod download
 COPY . ./
 ARG DEEDKIT_SOURCE_SHA
 # The source revision is the holder's hello `holder_source_sha`; timetzdata: the image has no zoneinfo.
-RUN CGO_ENABLED=0 go build -trimpath -tags timetzdata -ldflags "-X main.sourceSHA=${DEEDKIT_SOURCE_SHA:-unknown}" \
+# Keep compiler output out of the new layer created for every source SHA.
+RUN --mount=type=cache,id=deedkit-whatsapp-holder-go,target=/go-build,sharing=locked \
+    GOCACHE=/go-build CGO_ENABLED=0 go build -trimpath -tags timetzdata -ldflags "-X main.sourceSHA=${DEEDKIT_SOURCE_SHA:-unknown}" \
         -o /out/anymsg-whatsmeow . \
     && mkdir -p /out/licenses \
     && go list -m all > /out/licenses/modules.txt \
