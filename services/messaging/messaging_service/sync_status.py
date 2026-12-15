@@ -34,7 +34,7 @@ def _sender_observation(row):
         attachment = (holder.get('state'), holder.get('generation'), holder.get('code'), holder.get('reason'))
     # Even a ready sender can have waiting, stalled or expired work. A cooldown
     # can also outlast the queue without changing its size or the sender state.
-    return (outbound['sender'], outbound.get('reason_code'),
+    return (outbound['sender'], outbound.get('reason_code'), row.get('cooldown_until'),
             connection.get('state'), connection.get('reason_code'), attachment,
             outbound.get('queued'), outbound.get('expired_unsettled'), outbound.get('next_action'),
             'outbound_queue_stalled' in row.get('alerts', ()))

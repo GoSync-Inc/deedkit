@@ -200,3 +200,25 @@ def test_refresh_replaces_outdated_queue_advice_across_windows(out, change):
     assert not hit and latest[0] == original[0] and latest != original
     assert read() == (latest, False)
     assert read() == (latest, True)
+
+
+# spec: ANYM-671, ANYM-865
+@pytest.mark.parametrize('detailed_first', [False, True])
+def test_extended_cooldown_replaces_the_deadline_in_other_reports(out, detailed_first):
+    def read(detailed, refresh=False):
+        summary = out.store.get_sync_status(out.key, refresh=refresh, include_latency=detailed)
+        row = next(s for s in summary['sources'] if s['account'] == 'out-wa')
+        assert row['outbound']['sender'] == 'cooling_down' and row['outbound']['queued'] == 0
+        return row['cooldown_until'], summary['cache']['hit']
+
+    state, _ = out.states['out-wa']
+    state.defer(30)
+    original, hit = read(detailed_first)
+    assert not hit
+    assert read(not detailed_first, refresh=True) == (original, False)
+    assert read(detailed_first) == (original, True)
+    state.defer(900)
+    extended, hit = read(not detailed_first, refresh=True)
+    assert not hit and extended != original
+    assert read(detailed_first) == (extended, False)
+    assert read(detailed_first) == (extended, True)
