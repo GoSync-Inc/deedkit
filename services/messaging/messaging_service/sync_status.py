@@ -1,5 +1,8 @@
 """Read-only sync evidence, scoped by the caller's existing archive permissions."""
+from collections import OrderedDict
 from datetime import datetime, timezone
+import json
+import threading
 
 from .envelope import stable_id
 from .policy import scope_filter
@@ -18,6 +21,36 @@ ENRICHMENT_STATES = ('unconfigured', 'queued', 'leased', 'ready', 'unsupported',
 # download counts each current file occurrence once: ready equals stored_files;
 # current_files sums every state except superseded (replaced older revisions).
 DOWNLOAD_BASIS = 'current_file_occurrences'
+
+
+class SummaryCache:
+    """Expiry uses elapsed time. Concurrent refreshes compete by observation time."""
+    ttl = 10
+
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    def read(self, key, now):
+        with self.lock:
+            entry = self.entries.get(key)
+            if entry is None or now - entry[0] >= self.ttl:
+                return None
+            self.entries.move_to_end(key)
+        result = json.loads(entry[2])
+        result['cache'] = {'hit': True, 'age_seconds': max(0, round(now - entry[0], 3)), 'max_age_seconds': self.ttl}
+        return result
+
+    def remember(self, key, started, observed_at, result):
+        payload = json.dumps(result)
+        with self.lock:
+            prior = self.entries.get(key)
+            if prior and prior[1] > observed_at:
+                return
+            self.entries[key] = (started, observed_at, payload)
+            self.entries.move_to_end(key)
+            if len(self.entries) > 128:
+                self.entries.popitem(last=False)
 
 
 def _latest(previous, value):
@@ -402,6 +435,7 @@ def _account_sources(c, accounts):
 def get_sync_status(c, p, claims=None):
     """The account summary. `claims` (a dict) receives, by account, the queued or leased job rows with their download
     claim for an unscoped principal (ANYM-917), so the latency block's download wait reads no second pass."""
+    observed_at = datetime.now(timezone.utc)
     where, args = scope_filter(p, alias='c', chat_column='id')
     catalog = c.execute('SELECT c.account,c.id,a.platform FROM chats c JOIN accounts a ON a.id=c.account WHERE '+where, args).fetchall()
     catalogs = {}
@@ -427,6 +461,9 @@ def get_sync_status(c, p, claims=None):
         from .conflict_reevaluation import status as reevaluation_status
         reevaluations = reevaluation_status(c, accounts)
         sources, outbound = _account_sources(c, accounts)
+        if sources:
+            # Date the sender verdict at its SQL snapshot, before optional latency work.
+            observed_at = sources[0]['status_at'].astimezone(timezone.utc)
         for row in sources:
             row['catalog_chats'] = catalogs.get(row['account'], {}).get('catalog_chats', 0)
             # ANYM-914: which host owns the provider session (random host IDs, a generation and times only).
@@ -499,7 +536,7 @@ def get_sync_status(c, p, claims=None):
             codes = ((health or {}).get('accounts') or {}).get(account, {}).get('codes', [])
             row['coverage'] = coverage.block(row, row['platform'], row['files'], tallies.get(account) or coverage.empty_tally(),
                 eligibility.get(account), codes, lease_live)
-    return {'scope': 'permitted_chats' if scoped else 'permitted_accounts',
+    return {'scope': 'permitted_chats' if scoped else 'permitted_accounts', 'observed_at': observed_at,
             'coverage': 'partial', 'sources': sources,
             # Account-wide queue facts: never for a chat-restricted principal (ANYM-785).
             'enrichment_health': health}
