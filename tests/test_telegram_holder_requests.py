@@ -83,6 +83,36 @@ def test_telegram_client_reads_history_and_cross_dc_parts_without_an_mtproto_sen
 
 
 # spec: ANYM-938
+def test_home_dc_document_and_photo_use_the_existing_connection(socket_dir):
+    async def scenario():
+        main = AsyncMock(return_value=upload.File(storage.FileUnknown(), 0, b'part'))
+        main.session.dc_id = 2
+        exported = []
+
+        @asynccontextmanager
+        async def export(dc):
+            exported.append(dc)
+            if dc == main.session.dc_id:
+                raise errors.DcIdInvalidError(request=None)
+            yield main
+
+        path = socket_dir / 'holder.sock'
+        token = 'a' * 32
+        server = await serve(path, token, authorize=AsyncMock(return_value=True), main=main, exported=export)
+        client = RemoteTelegramClient(lambda lane, frame, dc: request(path, token, lane, frame, dc))
+        document = types.Document(11, 22, b'ref', None, 'application/octet-stream', 4, 2, [])
+        photo = types.InputPhotoFileLocation(33, 44, b'ref', 'x')
+        async with server:
+            assert [part async for part in client.iter_download(document)] == [b'part']
+            assert [part async for part in client.iter_download(photo, dc_id=2, file_size=4)] == [b'part']
+        assert exported == []
+        assert [type(call.args[0].location) for call in main.await_args_list] == [
+            types.InputDocumentFileLocation, types.InputPhotoFileLocation]
+
+    asyncio.run(scenario())
+
+
+# spec: ANYM-938
 def test_holder_checks_the_tl_type_and_lane_before_using_a_sender():
     async def scenario():
         provider = AsyncMock(side_effect=AssertionError('refusal reached provider'))
