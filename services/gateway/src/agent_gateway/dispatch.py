@@ -25,7 +25,7 @@ from .dispatch_shaping import (  # noqa: F401  (the moved names stay importable 
     CALENDAR_CONSTRAINTS, EXACT_TO, FILE_NAME, INLINE_UPLOAD_FIELDS, MIN_PAYLOAD, MIN_TOKEN, NAMED_WINDOWS, PHONE,
     REFERENCE_KEY, TIME_KEY, TIMESTAMP, WRITE_ONLY_ARGUMENTS, branches, caller_payload, candidate_query, carries,
     exposed, fixed, found, inline_upload_next, payload_strings, relayed_error, resolver_query, sensitive,
-    shape_result)
+    send_recovery, shape_result)
 
 PLAIN_PATH = "/mcp"
 MODULE_PATH = "/mcp/modules/"
@@ -809,6 +809,9 @@ class Dispatch:
                 **safe_error("mutation_outcome_unknown", unknown_outcome=True),
                 **{key: diagnostics[key] for key in FAILURE_FIELDS if key in diagnostics},
             }
+            if module == "messaging" and tool["operation"] == "send_message":
+                error.detail = send_recovery(error.detail, values,
+                                             lambda step: self.next_call(step, current, principal, caps))
             if module == "android" and tool["operation"] in {"execute", "run_flow", "courier_chat", "courier_call_sheet"}:
                 error.detail.update(request_id=values["request_id"],
                                     next_action="read_android_get_operation_with_original_request_id")
