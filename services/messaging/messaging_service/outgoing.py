@@ -506,26 +506,28 @@ def connection_blocks(connected):
 
 STALL_AFTER_S=120
 OUTBOUND_SQL='''SELECT a.id AS account,p.account IS NOT NULL AS has_policy,p.enabled,p.send_enabled,
-    l.account IS NOT NULL AS has_lease,l.expires_at>clock_timestamp() AS active,h.account IS NOT NULL AS has_health,h.operations,
-    greatest(0,extract(epoch FROM h.cooldown_until-clock_timestamp())) AS cooldown_s,
-    q.queued,q.oldest_age,q.expires_in,q.last_expires_in,x.expired_unsettled
+    q.queued,q.oldest_age,q.expires_in,q.last_expires_in,q.expired_unsettled
     FROM accounts a LEFT JOIN account_policies p ON p.account=a.id
-    LEFT JOIN collector_leases l ON l.account=a.id LEFT JOIN collector_health h ON h.account=a.id
-    CROSS JOIN LATERAL (SELECT count(*) AS queued,extract(epoch FROM clock_timestamp()-min(created_at)) AS oldest_age,
-        extract(epoch FROM (array_agg(expires_at ORDER BY created_at,id))[1]-clock_timestamp()) AS expires_in,
-        extract(epoch FROM max(expires_at)-clock_timestamp()) AS last_expires_in
-        FROM outgoing_messages WHERE account=a.id AND status='queued' AND expires_at>clock_timestamp()) q
-    CROSS JOIN LATERAL (SELECT count(*) AS expired_unsettled FROM outgoing_messages
-        WHERE account=a.id AND status='queued' AND expires_at<=clock_timestamp()) x
+    CROSS JOIN LATERAL (
+        SELECT count(*) FILTER (WHERE unexpired) AS queued,
+            extract(epoch FROM statement_timestamp()-min(created_at) FILTER (WHERE unexpired)) AS oldest_age,
+            extract(epoch FROM (array_agg(expires_at ORDER BY created_at,id) FILTER (WHERE unexpired))[1]-statement_timestamp()) AS expires_in,
+            extract(epoch FROM max(expires_at) FILTER (WHERE unexpired)-statement_timestamp()) AS last_expires_in,
+            count(*) FILTER (WHERE NOT unexpired) AS expired_unsettled
+        FROM (SELECT id,created_at,expires_at,expires_at>statement_timestamp() AS unexpired
+            FROM outgoing_messages WHERE account=a.id AND status='queued') pending) q
     WHERE a.id=ANY(%s)'''
 UNAVAILABLE={'sender':'unavailable','queued':None,'oldest_queued_age_s':None,'expires_in_s':None,'expired_unsettled':None}
 
 
-def _outbound_block(row):
+def outbound_block(source,row):
     from .status_details import describe
-    account=row['account']
+    account=source['account']
     policy={'enabled':row['enabled'],'send_enabled':row['send_enabled']} if row['has_policy'] else None
-    connected={'active':bool(row['active']),'operations':row['operations'] or {}} if row['has_lease'] and row['has_health'] else None
+    at=source['status_at']
+    lease=source['collector_lease_until']
+    connected={'active':lease>at,'operations':source['operations']} if lease and source['operations'] is not None else None
+    cooldown=(source['cooldown_until']-at).total_seconds() if source['cooldown_until'] else 0
     queued=int(row['queued']);expired=int(row['expired_unsettled'])
     age=None if not queued else max(0.0,round(float(row['oldest_age']),1))
     left=None if not queued else max(0.0,round(float(row['expires_in']),1))
@@ -539,8 +541,8 @@ def _outbound_block(row):
             reason='The collector is not running, so nothing can be sent.' if code=='collector_not_running'
                 else 'The provider session is not connected: '+describe(code)['explanation'])
         if code!='collector_not_running' and phase.get('retry_at'):block['retry_at']=phase['retry_at']
-    elif row['cooldown_s'] and row['cooldown_s']>0:
-        block.update(sender='cooling_down',cooldown_remaining_s=round(float(row['cooldown_s']),1),
+    elif cooldown>0:
+        block.update(sender='cooling_down',cooldown_remaining_s=round(cooldown,1),
             reason='The provider asked the account to slow down; the sender resumes when the cooldown ends.')
     sender=block['sender']
     # One instruction per state, composed: expired rows, the sender's recovery and the waiting queue all apply at once.
@@ -573,22 +575,6 @@ def outbound_alerts(block):
     if block['sender']=='not_ready':return ['outbound_sender_not_ready']
     if block['sender']=='ready' and block['oldest_queued_age_s']>STALL_AFTER_S:return ['outbound_queue_stalled']
     return []
-
-
-def outbound_status(c,accounts):
-    """Per-account outbound block from one read-only query in its own savepoint with a 2 s statement timeout:
-    an error or timeout gives the unavailable block for every account and never reaches the caller (ANYM-671)."""
-    accounts=list(accounts)
-    try:
-        with c.transaction():
-            previous=c.execute("SELECT current_setting('statement_timeout') AS v").fetchone()['v']
-            c.execute("SELECT set_config('statement_timeout','2000',true)")
-            rows=c.execute(OUTBOUND_SQL,(accounts,)).fetchall()
-            c.execute("SELECT set_config('statement_timeout',%s,true)",(previous,))
-        found={row['account']:_outbound_block(row) for row in rows}
-    except Exception:
-        found={}
-    return {account:found.get(account) or dict(UNAVAILABLE) for account in accounts}
 
 
 def enqueue(c,p,account,chat_id,text,request_id,reply_to='',format='plain',
