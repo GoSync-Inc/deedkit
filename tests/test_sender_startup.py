@@ -250,3 +250,6 @@ def test_direct_and_composite_tools_explain_different_recovery_after_a_lost_repl
     composite = tools['messages_send']
     assert 'continue pending steps' in composite and 'do not resend' in composite
     assert 'get_send_status' not in composite and 'repeat it after a network failure' not in composite
+    assert 'no direct receipt' in composite
+    receipt = tools['get_send_status']
+    assert 'direct' in receipt and 'Never use a composite' in receipt and 'unrelated' in receipt

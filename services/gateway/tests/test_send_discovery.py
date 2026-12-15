@@ -33,8 +33,15 @@ def test_lost_reply_guidance_distinguishes_receipt_reads_from_continuing_a_send(
         assert (status in json.dumps(cards[direct])) is can_check
         if can_check:
             assert status in text and "original request_id" in text and "not_found" in text and "HTTP trace" in text
+            # A direct send and a composite parent can use identical keys for different actions.
+            receipt = cards[status]["description"]
+            assert "direct" in receipt and "Never use a composite" in receipt
+            assert "unrelated" in receipt
+            key = cards[status]["inputSchema"]["properties"]["request_id"]
+            assert "direct send only" in key["description"]
         assert status not in cards[composite]["description"]
         assert "continue" in cards[composite]["description"]
+        assert "no direct receipt" in cards[composite]["description"]
         key_help = cards[composite]["inputSchema"]["properties"]["request_id"]["description"]
         assert "repeat it" not in key_help and "confirm_token" in key_help
     assert not seen

@@ -599,15 +599,13 @@ def register_send_tools(mcp, call, async_call, read):
                    schedule_at: Annotated[StrictStr | None,Field(description=scheduled_send.MESSAGES_SEND,
                                                                  json_schema_extra=no_schema_default)]=None
                    ) -> dict[str,Any]:
-        """Send text and files to anyone in one call: preview, confirm, send, wait, resume.
-
-        Confirm with the owner before any send: call with dry_run true, show the owner the
-        preview (recipient, visible text, warnings, links, reply target, files, caption
-        handling) and get their exact confirmation; then call again with its confirm_token.
-        The token binds the preview. The server does not verify owner approval. A live send needs
-        confirm_token or request_id (8-128 characters, one key per approved action).
-        After a lost reply, do not resend or change keys. The same key can continue pending steps.
-        Check available history and report uncertainty. Rich format needs a preview (preview_required).
+        """Send text and files. Before any send use dry_run true. Show the owner the recipient,
+        text, warnings, links, reply target, files and caption handling. Get exact confirmation,
+        then call with confirm_token. It binds the preview. The server does not verify approval.
+        A live send needs confirm_token or request_id (8-128 characters, one key per approved action).
+        Rich format needs a preview (preview_required). A parent key has no direct receipt lookup.
+        After a lost reply report unknown and do not resend or change keys.
+        The same key can continue pending steps.
         to: anything platform_resolve_target resolves exactly (person, chat_ or msg_ ID,
         phone, @username, JID); reply_to (a msg_ ID) alone sends into its chat. files: up to
         10 of {upload_id} (messages_prepare_file_upload), {attachment_id} (forward an
@@ -633,11 +631,13 @@ def register_send_tools(mcp, call, async_call, read):
     @mcp.tool(structured_output=True,annotations=read)
     def get_send_status(ctx: Context,
                         send_id: Annotated[StrictStr | None,Field(json_schema_extra=no_schema_default)]=None,
-                        request_id: Annotated[StrictStr | None,Field(json_schema_extra=no_schema_default)]=None
+                        request_id: Annotated[StrictStr | None,Field(
+                            description="Original key of a direct send only. A composite parent key cannot recover its result here.",
+                            json_schema_extra=no_schema_default)]=None
                         ) -> dict[str,Any]:
         """Read your own scoped send result and separate delivery_receipt observations.
-        Pass exactly one of send_id or request_id (the key you chose for the send): request_id recovers a
-        result whose response was lost, and needs no read access to the chat.
+        Pass exactly one of send_id or the original request_id of a direct send. No chat read access is needed.
+        Never use a composite parent key here. It can match an unrelated direct send.
         Provider acceptance is not recipient delivery/read. Missing receipts are unknown;
         exact provider times remain null. A sent result adds messenger_reports (the receipt
         levels this chat can ever report) and receipt_state (pending, overdue, delivered, read,
