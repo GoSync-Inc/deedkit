@@ -413,7 +413,12 @@ and proof evidence outside the helper's writable payload. A failed run's
 `status.json` (and `last-failure.json`, which later busy, idle or verified runs
 keep) adds `diagnostic`: the exception class chain (cause/context, at most four)
 with code frames as `[file, line, function]`, never messages, arguments or
-locals. The service prints the same code and diagnostic as one JSON line to
+locals. A `botocore.exceptions.ClientError` frame group can also contain
+`http_status`, an integer from 400 to 599 taken from the response metadata.
+No headers, request IDs or storage error strings are copied. The frames identify
+the failing step, such as listing objects or reading a receipt. This field does
+not change `storage_unavailable` or the retry policy.
+The service prints the same code and diagnostic as one JSON line to
 stderr (the journal). Two facts make a run's stream and helper visible (ANYM-633).
 `stream_resumes` counts the ranged-GET attempts the full cloud stream used, failed
 ones included. It appears in a verified `status.json` and `last-success.json`, and
