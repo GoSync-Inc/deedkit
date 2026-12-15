@@ -19,9 +19,10 @@ RUN uv sync --frozen --no-dev --no-cache \
 FROM python-base
 # containerd shares an unpacked layer only when its entire parent chain also matches.
 COPY --from=dependencies /export/ /
+# PyAV ships its codecs. Telegram uses external PCM in both directions.
 # Debian packages follow security updates within the digest-pinned base release; image scans verify the result.
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 libsndfile1 libopus0 ffmpeg ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libglib2.0-0 libsndfile1 libopus0 libstdc++6 ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 RUN groupadd -g 10001 voiceworker && useradd -u 10001 -g voiceworker -M voiceworker
