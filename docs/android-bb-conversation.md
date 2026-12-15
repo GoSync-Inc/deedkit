@@ -102,12 +102,13 @@ and what has already happened. Stopping work does not cancel a placed order.
 ### Local commands for the bound BB agent
 
 The host operator sets the installed executable and config paths. These commands
-run locally in the original BB thread. Both take image bytes on standard input.
+run locally in the original BB thread. Both take image bytes on standard input
+when importing or sharing a picture.
 They add no device command interface for the remote caller.
 
 ```sh
 deedkit-android gallery-image --config "$PHONE_CONFIG" < "$INPUT_PICTURE"
-deedkit-android share-image --config "$PHONE_CONFIG" < "$REQUESTED_SCREENSHOT"
+deedkit-android share-image --config "$PHONE_CONFIG" --request-id "$SHARE_UUID" < "$REQUESTED_SCREENSHOT"
 ```
 
 Import into the gallery only when needed for the task. The helper targets the
@@ -121,6 +122,20 @@ returned ID in the completed reply so the relay carries it. Shares are scoped
 to the configured binding, readable for one hour, and limited to 16 slots per
 state directory. The next publication reclaims expired files. A host shutdown
 does not extend the access period. No URL or caller-supplied path is accepted.
+
+Choose and retain a fresh UUID for each requested picture before sharing it.
+If the command's output is lost, use that same UUID in the original thread
+to recover the opaque image ID. This reads a local receipt without stdin.
+
+```sh
+deedkit-android share-image --config "$PHONE_CONFIG" --read-receipt "$SHARE_UUID"
+```
+
+The lookup succeeds only while the completed picture is readable in the
+same binding. It does not publish a picture or renew its lifetime. If the
+lookup fails, report the result as unconfirmed and do not repeat the share.
+Pass only the returned image ID to the caller. A share made without the
+optional request ID has no recovery receipt.
 
 ## Caller contract
 

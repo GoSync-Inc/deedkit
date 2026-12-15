@@ -450,3 +450,131 @@ def test_recover_staged_share_without_overwriting_a_published_picture(backend, m
     assert not staging.exists() and published.read_bytes() == picture()
     assert bb_images.share_path(directory, target, second).read_bytes() == picture('JPEG')
     assert not bb.calls
+
+
+# spec: ANYM-1008
+def test_local_image_receipt_recovers_only_the_completed_share(backend, monkeypatch):  # noqa: F811
+    import os
+
+    from deedkit_android import bb_images
+    from deedkit_android.config import Refused
+
+    config, bb = backend
+    monkeypatch.setenv('BB_THREAD_ID', TARGET['thread_id'])
+    monkeypatch.setattr(bb_images, 'SLOTS', 1)
+    request = str(uuid.uuid4())
+    raw = picture()
+    link = os.link
+
+    def lose_reply(*args):
+        link(*args)
+        raise BrokenPipeError
+
+    with monkeypatch.context() as loss:
+        loss.setattr(bb_images.os, 'link', lose_reply)
+        with pytest.raises(BrokenPipeError):
+            bb_images.publish(config, raw, request_id=request)
+    settings, target = bb_images.bound_host(config)
+    directory = Path(settings.state_dir) / 'bb-images'
+    before = {p.name: p.stat().st_mtime_ns for p in directory.iterdir()}
+    token = bb_images.share_receipt(config, request)
+    assert bb_images.share_receipt(config, request) == token
+    with pytest.raises(Refused):
+        bb_images.share_receipt(config, str(uuid.uuid4()))
+    assert before == {p.name: p.stat().st_mtime_ns for p in directory.iterdir()}
+    with TestClient(create_app(config)) as client:
+        assert base64.b64decode(post(client, 'image', image_id=token).json()['image']['data']) == raw
+        assert post(client, 'image', image_id=token, key='two').status_code == 404
+    value = json.loads(config.read_text())
+    config.write_text(json.dumps(value | {'bb_conversation': TARGET | {'host_id': 'other'}}))
+    with pytest.raises(Refused):
+        bb_images.share_receipt(config, request)
+    config.write_text(json.dumps(value))
+    path = bb_images.share_path(directory, target, token)
+    os.utime(path, (1, 1))
+    with pytest.raises(Refused):
+        bb_images.share_receipt(config, request)
+    second = bb_images.publish(config, picture('JPEG'))
+    assert token != second and not path.exists()
+    assert {p.name for p in directory.iterdir()} == {'.lock', bb_images.share_path(directory, target, second).name}
+    assert not bb.calls
+
+
+# spec: ANYM-1008
+def test_receipt_alone_never_proves_image_publication(backend, monkeypatch):  # noqa: F811
+    from deedkit_android import bb_images
+    from deedkit_android.config import Refused
+
+    config, bb = backend
+    monkeypatch.setenv('BB_THREAD_ID', TARGET['thread_id'])
+    request = str(uuid.uuid4())
+
+    def fail_link(*args):
+        raise OSError('synthetic')
+
+    with monkeypatch.context() as loss:
+        loss.setattr(bb_images.os, 'link', lambda *_: pytest.fail('invalid ID reached publication'))
+        with pytest.raises(Refused):
+            bb_images.publish(config, picture(), request_id='../bad')
+        loss.setattr(bb_images.os, 'link', fail_link)
+        with pytest.raises(OSError):
+            bb_images.publish(config, picture(), request_id=request)
+    with pytest.raises(Refused):
+        bb_images.share_receipt(config, request)
+    other = str(uuid.uuid4())
+    token = bb_images.publish(config, picture(), request_id=other)
+    with pytest.raises(Refused):
+        bb_images.publish(config, picture('JPEG'), request_id=other)
+    assert bb_images.share_receipt(config, other) == token
+    with pytest.raises(Refused):
+        bb_images.share_receipt(config, request)
+    assert not bb.calls
+
+
+# spec: ANYM-1008
+def test_concurrent_local_shares_have_one_winner_per_request(backend, monkeypatch):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from deedkit_android import bb_images
+    from deedkit_android.config import Refused
+
+    config, bb = backend
+    monkeypatch.setenv('BB_THREAD_ID', TARGET['thread_id'])
+    request = str(uuid.uuid4())
+    ready = Barrier(2, timeout=5)
+
+    def share(raw):
+        ready.wait()
+        try:
+            return bb_images.publish(config, raw, request_id=request), raw
+        except Refused as error:
+            assert error.code == 'image_already_shared'
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winner, = filter(None, pool.map(share, [picture(), picture('JPEG')]))
+    token, raw = winner
+    assert bb_images.share_receipt(config, request) == token
+    with TestClient(create_app(config)) as client:
+        assert base64.b64decode(post(client, 'image', image_id=token).json()['image']['data']) == raw
+    assert not bb.calls
+
+
+# spec: ANYM-1008
+def test_local_share_cli_read_receipt_does_not_consume_input(backend, monkeypatch, capsys):  # noqa: F811
+    import sys
+
+    from deedkit_android import cli
+
+    config, bb = backend
+    monkeypatch.setenv('BB_THREAD_ID', TARGET['thread_id'])
+    request = str(uuid.uuid4())
+    args = ['share-image', '--config', str(config)]
+    monkeypatch.setattr(sys, 'stdin', io.TextIOWrapper(io.BytesIO(picture())))
+    cli.main([*args, '--request-id', request])
+    published = capsys.readouterr().out.strip()
+    assert len(published) == 64
+    monkeypatch.setattr(sys, 'stdin', None)
+    cli.main([*args, '--read-receipt', request])
+    assert capsys.readouterr().out.strip() == published
+    assert not bb.calls

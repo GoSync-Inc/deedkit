@@ -15,10 +15,17 @@ def main(argv=None):
         from . import bb_images
         parser = argparse.ArgumentParser(description='Read one PNG/JPEG from stdin in the bound BB thread.')
         parser.add_argument('--config', required=True)
+        if argv[0] == 'share-image':
+            mode = parser.add_mutually_exclusive_group()
+            mode.add_argument('--request-id', metavar='UUID', help='Keep a local lookup for this share')
+            mode.add_argument('--read-receipt', metavar='UUID', help='Read a completed share ID without publishing')
         args = parser.parse_args(argv[1:])
+        if argv[0] == 'share-image' and args.read_receipt is not None:
+            print(bb_images.share_receipt(args.config, args.read_receipt))
+            return
         raw = sys.stdin.buffer.read(bb_images.MAX_BYTES + 1)
         if argv[0] == 'share-image':
-            print(bb_images.publish(args.config, raw))
+            print(bb_images.publish(args.config, raw, request_id=args.request_id))
         else:
             import json
             print(json.dumps(bb_images.gallery(args.config, raw)))
