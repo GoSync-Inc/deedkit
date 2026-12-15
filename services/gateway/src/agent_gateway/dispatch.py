@@ -564,6 +564,9 @@ class Dispatch:
         dry_run and an execute otherwise. Preview's request_id is accepted and never forwarded, and wait_s=0 is not
         sent, so a backend from before ANYM-549 keeps taking these calls; a real wait needs the backend's bound."""
         operation = tool["operation"]
+        if tool["name"] == "messages_get_send_status" and not composite_receipts(caps):
+            # Older backends reject even null composite selectors. Admission rejects non-null ones.
+            args = {k: v for k, v in args.items() if k not in ("parent_request_id", "confirm_token")}
         if tool.get("routes_actions"):
             operation = "preview_messenger_operation" if args.get("dry_run") else "execute_messenger_operation"
             args = {k: v for k, v in args.items() if k != "dry_run"}

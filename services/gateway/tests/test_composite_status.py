@@ -91,3 +91,24 @@ def test_no_composite_receipt_hint_without_a_live_send_and_a_visible_read(tmp_pa
         result = call(client, SEND_TOOL, args, path=ROUTE)
     assert result['isError'] and len(seen) == 1
     assert 'next_call' not in result['structuredContent'] and STATUS not in json.dumps(result)
+
+
+# spec: ANYM-546, ANYM-160, ANYM-205
+@pytest.mark.parametrize('direct', [{'request_id': SEND['request_id']}, {'send_id': 'send_' + 'a' * 32}])
+def test_direct_receipt_survives_backend_rollback_with_null_composite_fields(tmp_path, direct):
+    caps = manifest()
+    app, seen = setup(tmp_path, ('send',), tools=TOOLS, manifest=caps)
+    with TestClient(app) as client:
+        cards = mcp(client, 'tools/list', path=ROUTE).json()['result']['tools']
+        status = next(card for card in cards if card['name'] == STATUS)
+        assert 'parent_request_id' in status['inputSchema']['properties']
+        caps.pop('composite_receipts')
+        # A client built from the earlier schema can serialize unused selectors as null.
+        args = {**direct, 'confirm_token': None, 'parent_request_id': None}
+        assert not call(client, STATUS, args, path=ROUTE)['isError']
+        assert not call(client, 'platform_call_tool', {'name': STATUS, 'arguments': args},
+                        path='/mcp/compact')['isError']
+        assert client.post('/v1/' + STATUS, json=args, headers=HEADERS).status_code == 200
+        denied = client.post('/v1/' + STATUS, json={**args, 'confirm_token': TOKEN}, headers=HEADERS)
+        assert denied.is_error
+    assert seen == [('/v1/get_send_status', direct)] * 3
