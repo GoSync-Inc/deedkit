@@ -11,7 +11,7 @@ from platform_contracts.agent import MAX_CANDIDATES, PLACEHOLDER_REQUEST_ID, val
 from .adapters.calls import receipt_reference  # noqa: F401
 from .adapters import agents, android
 
-from .catalog import arguments, caller_tool, CATALOG, InvalidArguments, routed, scopes_met
+from .catalog import arguments, caller_tool, composite_receipts, CATALOG, InvalidArguments, routed, scopes_met
 from .diagnostics import (FAILURE_FIELDS, discovery, gateway_build, manifest_lacks, manifest_summary, module_conditions,
                           module_health, operation_missing_detail, stale_arguments_hint, unavailable, unknown_tool_denial)
 from .field_errors import root_refusal
@@ -352,9 +352,7 @@ class Dispatch:
         allowed = list(visible)
         actions = self.actions(current, principal, capabilities.get("messaging", {}))
         visible = [
-            n
-            for n in visible
-            if CATALOG[n]["module"] == "gateway"
+            n for n in visible if CATALOG[n]["module"] == "gateway"
             or (
                 states.get(CATALOG[n]["module"]) == "ready"
                 and scopes_met(CATALOG[n], scopes[CATALOG[n]["module"]])
@@ -374,6 +372,7 @@ class Dispatch:
         manifests = {module: summary for module, caps, _ in results
                      if (summary := manifest_summary(caps)) is not None}
         unavailable_modules, builds = module_conditions(allowed, states, capabilities)
+        receipts = composite_receipts(capabilities.get("messaging", {}))
         phone = recipes.phone_features(capabilities.get("android", {}))
         if "messages_get_attachment" in visible and (selected is None or "messaging" in selected):
             phone.add("originals")
@@ -381,9 +380,9 @@ class Dispatch:
             "states": states, "scopes": scopes, "actions": actions,
             "unavailable_modules": unavailable_modules, "backend_builds": builds,
             "module_health": module_health([m for m in modules if states.get(m) == "ready"], unavailable_modules, capabilities),
-            "discovery": discovery(visible, actions, current["revision"], phone),
+            "discovery": discovery(visible, actions, current["revision"], phone, receipts=receipts),
             "backend_tool_manifests": manifests, "selected": selected,
-            "phone_features": phone,
+            "phone_features": phone, "receipts": receipts,
         }
 
     async def select_modules(self, key, route, modules):
@@ -410,7 +409,7 @@ class Dispatch:
             if selected is not None:
                 visible = [n for n in usable if CATALOG[n]["module"] in selected | {"gateway"}]
             visible = route.listed(visible)
-            states["discovery"] = discovery(visible, states["actions"], snapshot["revision"], states["phone_features"])
+            states["discovery"] = discovery(visible, states["actions"], snapshot["revision"], states["phone_features"], receipts=states["receipts"])
         counts = {}
         for name in usable:
             if CATALOG[name]["module"] != "gateway":
@@ -454,7 +453,7 @@ class Dispatch:
         try:
             if not isinstance(value, dict) or set(value) != {"tool", "arguments"} or value["tool"] not in visible:
                 return False
-            target = caller_tool(value["tool"], visible)
+            target = caller_tool(value["tool"], visible, receipts=composite_receipts(caps))
             checked = arguments(target, value["arguments"])
             if checked.get("request_id") == PLACEHOLDER_REQUEST_ID:
                 return False
@@ -468,9 +467,10 @@ class Dispatch:
             return False
 
     def argument_admission(self, tool, args, snapshot, agent, caps):
-        """The admission of one module call that depends on its backend's capabilities and on the arguments: scopes,
-        cursor-write for get_updates(start_from=now), the backend implementation, the calendar rules ceiling and the
-        action group. Returns the gateway actions the call may use; raises Denied otherwise."""
+        """Check this call against live backend capabilities, including changes since discovery."""
+        if tool["name"] == "messages_get_send_status" and not composite_receipts(caps):
+            if args.get("parent_request_id") is not None or args.get("confirm_token") is not None:
+                raise Denied("invalid_arguments", 422)
         module = tool["module"]
         if not scopes_met(tool, caps["permissions"]):
             raise Denied()
@@ -500,9 +500,7 @@ class Dispatch:
         if (module == "messaging" and tool["operation"] == "send_message"
                 and any(args.get(name) is not None for name in GUARD_ARGUMENTS)
                 and not self.guard_readable(snapshot, agent, caps, args.get("account"))):
-            # ANYM-736: before any backend send: a gateway that cannot read the chat learns nothing about it from
-            # the refusal's counts, even when the backend credential could. A lost response is recovered by
-            # request_id, never by repeating the guarded call.
+            # ANYM-736: hide chat counts without read access. Recover by request_id, never by resending.
             denied = Denied(GUARD_REFUSED, 403)
             denied.detail = {"error": GUARD_REFUSED, "next_action": "check_send_status_by_request_id"}
             raise denied
@@ -788,8 +786,7 @@ class Dispatch:
 
     def backend_failure(self, error, name, values, tool, read_only, caps, agent, snapshot, current, principal,
                         selected):
-        """A backend refusal of a non-agents call: the wait outcome of a full wait pool, else None after its body is
-        rewritten for the caller, who raises it unchanged otherwise."""
+        """Rewrite refusals in place, returning a wait result only for a full wait pool."""
         module = tool["module"]
         if error.code == "backend_busy" and module == "messaging" and tool["operation"] == "wait_for_subscription_events":
             # ANYM-518: a full wait pool is a wait outcome, not a bare 503.
@@ -808,8 +805,8 @@ class Dispatch:
                 **safe_error("mutation_outcome_unknown", unknown_outcome=True),
                 **{key: diagnostics[key] for key in FAILURE_FIELDS if key in diagnostics},
             }
-            if module == "messaging" and tool["operation"] == "send_message":
-                error.detail = send_recovery(error.detail, values,
+            if module == "messaging":
+                error.detail = send_recovery(error.detail, values, tool["operation"], caps,
                                              lambda step: self.next_call(step, current, principal, caps))
             if module == "android" and tool["operation"] in {"execute", "run_flow", "courier_chat", "courier_call_sheet"}:
                 error.detail.update(request_id=values["request_id"],
