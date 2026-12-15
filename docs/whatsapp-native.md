@@ -67,6 +67,12 @@ the holder. Without the key the collector runs child mode unchanged; that is the
   `holder_busy`, `collector_lease_unverified`, a protocol mismatch) is written once and retried in-process: every 60 s
   for a protocol mismatch, else 5 s doubling to 60 s, inside the connect timeout; then the ordinary connection
   backoff applies. A `collector_lease_invalid` answer at attach stops the collector (`collector_lease_lost`).
+- A reader requests `notify_disconnect: true` in the parameters of `start`. If that provider connection drops,
+  the holder writes one control line `{"provider_disconnected":true}` followed by LF to the subscribed reader.
+  The reader reports the loss even when idle and follows the existing disconnect path. The holder waits for
+  admitted operations to finish before closing the connection and never replays them. Older holders ignore
+  the option. Older readers receive only ordinary replies. During a staggered upgrade, prompt notification
+  requires both updated processes and a successful start on the attachment.
 
 ### Session holder cutover (live action)
 

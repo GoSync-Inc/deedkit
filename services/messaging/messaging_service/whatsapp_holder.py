@@ -103,8 +103,9 @@ def planned_stop(directory,attached_at):
 class Lane:
     """One attached socket. A pump reads its frames into a short queue, so a closed holder is seen while idle and a
     long media answer still has backpressure."""
-    def __init__(self,reader,writer):
+    def __init__(self,reader,writer,*,control=False):
         self.reader,self.writer=reader,writer
+        self.control=control;self.provider_lost=False
         self.lines=asyncio.Queue(LANE_QUEUE);self.closed=asyncio.Event();self.held=None
         self.task=asyncio.create_task(self._pump())
     async def _pump(self):
@@ -113,6 +114,9 @@ class Lane:
                 try:line=await self.reader.readline()
                 except (ValueError,OSError):line=b''  # over the frame limit, or a reset: the lane is unusable
                 if not line or not line.endswith(b'\n'):return
+                if self.control and line==b'{"provider_disconnected":true}\n':
+                    self.provider_lost=True
+                    return
                 await self.lines.put(line)
         finally:self.closed.set()
     def unread(self,line):self.held=line
@@ -193,7 +197,7 @@ async def open_lane(directory,name,lane,token,lease,account):
         attached=answer.get('attached') if isinstance(answer,dict) else None
         if not isinstance(attached,dict) or attached.get('lane')!=lane or attached.get('account')!=account:
             raise HolderRefused('holder_hello_invalid')
-        return Lane(reader,writer),hello,attached
+        return Lane(reader,writer,control=lane=='control'),hello,attached
     except (TimeoutError,ValueError,OSError):
         writer.close();raise HolderRefused('holder_unavailable') from None
     except BaseException:
@@ -257,7 +261,7 @@ class HolderProvider(WhatsmeowProvider):
         try:
             self.send_reader,self.send_writer=self.process.send,self.process.send.writer
             await self.keepalive()  # the holder connects only under a fresh policy
-            result=await self.call('start',{})
+            result=await self.call('start',{'notify_disconnect':True})
             generation=result.get('generation') if isinstance(result,dict) else None
             if type(generation) is not int or generation<1:raise RuntimeError('provider_protocol_error')
             self.started=True
@@ -297,6 +301,8 @@ class HolderProvider(WhatsmeowProvider):
     def failure_recorded(self):return False  # the holder owns .transport-failure; its replies carry the code
     async def child_stop(self):
         reason,end=self.reason,None
+        if reason is None and self.process and self.process.control.provider_lost:
+            reason='provider'
         if reason is None:
             reason,end=planned_stop(self.socket_directory,self.process.attached_at if self.process else time.time())
         self.reason=reason

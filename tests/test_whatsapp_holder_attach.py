@@ -442,3 +442,26 @@ def test_the_collector_attaches_to_the_real_holder_and_its_lease_is_checked_unde
     finally:
         if holder.process.poll() is None:
             holder.stop()
+
+
+# spec: ANYM-937
+def test_idle_reader_learns_of_provider_disconnect_without_another_request(tmp_path):
+    async def run():
+        with tempfile.TemporaryDirectory(prefix='hs') as directory:
+            async with FakeHolder(Path(directory)) as holder:
+                p = provider(Path(directory), tmp_path)
+                await p.set_policy(POLICY)
+                await p.connect()
+                try:
+                    waiting = asyncio.create_task(p.wait_disconnected())
+                    holder.writers[0].write(b'{"provider_disconnected":true}\n')
+                    with pytest.raises(RuntimeError, match='^provider_disconnected$') as stopped:
+                        await asyncio.wait_for(waiting, 1)
+                    assert stopped.value.detail == 'provider'
+                    assert p.state.observed[-1]['state'] == 'disconnected'
+                    assert p.state.observed[-1]['reason'] == 'provider'
+                    assert [r['method'] for r in holder.requests] == ['start']
+                    assert holder.requests[0]['params']['notify_disconnect'] is True
+                finally:
+                    await p.disconnect()
+    asyncio.run(run())
