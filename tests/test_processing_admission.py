@@ -734,7 +734,8 @@ def test_vision_memory_retry_after_covers_other_accounts_and_descriptions(config
     monkeypatch.setattr(enrichment,'time',SimpleNamespace(monotonic=lambda:now))
     calls=[]
     def refuse(request):
-        calls.append(now)
+        calls.append((now,request.method))
+        if request.method=='GET':return httpx.Response(200,json={'status':'ok','admission':'closed'})
         return httpx.Response(503,json={'error':{'code':'admission_closed'}},
             headers={'Retry-After':'30','X-Admission-Reason':reason})
     worker=make({kind:mini_profile(tmp_path,kind) for kind in ('image','document','audio')},
@@ -748,12 +749,15 @@ def test_vision_memory_retry_after_covers_other_accounts_and_descriptions(config
     with s.pool.connection() as c:
         c.execute("UPDATE attachment_text SET state='ready',text_content='example' WHERE attachment='doc'")
     assert worker.once() and worker.once() and not worker.once()
-    assert calls==[100]
+    # The common floor can be checked before another upload. A cold model
+    # refusal alone says nothing about the current general admission.
+    other_method='GET' if reason=='memory_floor' else 'POST'
+    assert calls==[(100,'POST'),(112,other_method),(112,other_method)]
     with s.pool.connection() as c:
         assert budgets(c)==(0,0)
         for account,kind in [('telegram-demo','document'),('whatsapp-demo-1','image')]:
             pause,=control(c,account,kind)
-            assert pause['pause_reason']=='model_backpressure' and 15<pause['seconds']<=18
+            assert pause['pause_reason']=='model_backpressure' and 27<pause['seconds']<=30
         assert c.execute("""SELECT count(*) n FROM attachment_enrichment WHERE state='queued' AND attempts=0
             AND lease_token IS NULL AND attachment IN ('photo','other','doc')""").fetchone()['n']==3
     add_file(s,'voice')
@@ -764,7 +768,7 @@ def test_vision_memory_retry_after_covers_other_accounts_and_descriptions(config
     with s.pool.connection() as c:
         c.execute("""UPDATE processing_control SET paused_until=clock_timestamp()-interval '1 second'
             WHERE pause_reason='model_backpressure'""")
-    assert worker.once() and calls==[100,130]
+    assert worker.once() and len(calls)==4 and calls[-1]==(130,'POST')
 
 
 # spec: ANYM-685
@@ -799,7 +803,16 @@ def test_memory_refusal_respects_endpoint_reuse_and_maximum_wait(configured,tmp_
     def refuse(*args):raise ModelBackpressure(9000,memory_pressure=True)
     worker.processor=refuse
     with pytest.raises(ModelBackpressure):worker.process_claim({'kind':'image'},profile)
-    worker.processor=lambda files,row,profile:{'text':'ok'}
+    def process(files,row,profile):
+        # A failed health read falls back to the remaining window.
+        if '_memory_probe' in profile:
+            def unavailable(request):
+                assert request.method=='GET'
+                return httpx.Response(503)
+            return through_the_provider(unavailable)(tmp_path,dict(row,source_digest='sample',mime='image/png'),profile)
+        return {'text':'ok'}
+    (tmp_path/'sample').write_bytes(PNG_1X1)
+    worker.processor=process
     assert worker.process_claim({'kind':'image','_reuse':True},profile)=={}
     assert worker.process_claim({'kind':'image'},other)=={'text':'ok'}
     now+=899
@@ -807,3 +820,91 @@ def test_memory_refusal_respects_endpoint_reuse_and_maximum_wait(configured,tmp_
     assert error.value.retry_after==1
     now+=1
     assert worker.process_claim({'kind':'image'},profile)=={'text':'ok'}
+
+
+# spec: ANYM-685
+@pytest.mark.parametrize('status',['open','closed','timeout','redirect','malformed','oversize','draining'])
+def test_other_scope_checks_current_floor_without_credentials_before_upload(tmp_path,monkeypatch,status):
+    from types import SimpleNamespace
+    from messaging_service import enrichment
+    now=100
+    monkeypatch.setattr(enrichment,'time',SimpleNamespace(monotonic=lambda:now))
+    calls=[]
+    def transport(request):
+        calls.append(request.method)
+        if request.method=='GET':
+            assert request.url.path=='/health' and not request.content
+            assert 'authorization' not in request.headers and 'cookie' not in request.headers
+            if status=='timeout':raise httpx.ReadTimeout('synthetic')
+            if status=='redirect':return httpx.Response(307,headers={'location':'https://never.invalid/'})
+            if status=='malformed':return httpx.Response(200,json=['open'])
+            if status=='oversize':return httpx.Response(200,content=b' '*2049+b'{"status":"ok","admission":"open"}')
+            if status=='draining':return httpx.Response(200,json={'status':'draining','admission':'closed'})
+            return httpx.Response(200,json={'status':'ok','admission':status})
+        assert request.url.path=='/v1/chat/completions'
+        if len(calls)==1:
+            return httpx.Response(503,json={'error':{'code':'admission_closed'}},
+                headers={'Retry-After':'30','X-Admission-Reason':'memory_floor'})
+        return httpx.Response(200,json={'choices':[{'message':{'content':'{"text":"ready"}'}}]})
+    profile=mini_profile(tmp_path,'document')
+    row={'kind':'document','source_digest':'sample','source_text':'example','mime':'text/plain'}
+    worker=EnrichmentWorker(None,tmp_path,{'profiles':{'document':profile}},processor=through_the_provider(transport))
+    with pytest.raises(ModelBackpressure) as first:
+        worker.process_claim(dict(row,account='first'),profile)
+    assert first.value.retry_after==30
+    now+=12
+    if status=='open':
+        assert worker.process_claim(dict(row,account='second'),profile)['text']=='ready'
+        assert calls==['POST','GET','POST']
+        assert worker.process_claim(dict(row,account='third'),profile)['text']=='ready'
+        assert calls==['POST','GET','POST','POST']
+    else:
+        with pytest.raises(ModelBackpressure) as second:
+            worker.process_claim(dict(row,account='second'),profile)
+        assert second.value.retry_after==(30 if status=='closed' else 18)
+        assert calls==['POST','GET']
+    assert '_memory_probe' not in profile
+
+
+# spec: ANYM-685
+def test_open_floor_releases_only_the_other_scope_and_preserves_retry_after(configured,tmp_path):
+    s,make,_=configured
+    calls=[]
+    def handler(request):
+        calls.append(request.method)
+        if len(calls)==1:
+            return httpx.Response(503,json={'error':{'code':'admission_closed'}},
+                headers={'Retry-After':'30','X-Admission-Reason':'memory_floor'})
+        if request.method=='GET':
+            return httpx.Response(200,json={'status':'ok','admission':'open'})
+        return httpx.Response(200,json={'choices':[{'message':{'content':'{"text":"ready"}'}}]})
+    worker=make({'image':mini_profile(tmp_path)},accounts=['telegram-demo','whatsapp-demo-1'])
+    worker.processor=through_the_provider(handler)
+    add_file(s,'first',mime='image/png')
+    assert worker.once()
+    with s.pool.connection() as c:
+        pause,=control(c)
+        assert pause['pause_reason']=='model_backpressure' and 27<pause['seconds']<=30
+    add_file(s,'second','demo-wa-1',mime='image/png')
+    assert worker.once() and not worker.once()
+    with s.pool.connection() as c:
+        assert control(c)[0]['paused_until']==pause['paused_until']
+        assert budgets(c)==(1,1)
+        assert c.execute("""SELECT attachment,state,attempts FROM attachment_enrichment
+            WHERE attachment IN ('first','second') AND lease_token IS NULL ORDER BY attachment""").fetchall()==[
+            {'attachment':'first','state':'queued','attempts':0},
+            {'attachment':'second','state':'ready','attempts':1}]
+    assert calls==['POST','GET','POST']
+
+
+# spec: ANYM-685
+def test_bad_picture_never_checks_memory_readiness(tmp_path):
+    from messaging_service.enrichment_providers import ModelError
+    profile={**mini_profile(tmp_path),'_memory_probe':(18,30)}
+    def forbidden(request):
+        pytest.fail('bad media must not contact the service')
+    path=tmp_path/'broken'
+    path.write_bytes(b'not a picture')
+    for mime,code in [('image/png','invalid_image'),('image/unsupported','model_image_format_unsupported')]:
+        with pytest.raises(ModelError,match=code):
+            infer(profile,'image',path,mime,transport=httpx.MockTransport(forbidden))

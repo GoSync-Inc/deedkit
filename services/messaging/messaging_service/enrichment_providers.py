@@ -248,7 +248,7 @@ def request_json(client,url,*,local=False,tunnel=False,**kwargs):
                 if code is None or code in SERVICE_BACKPRESSURE:
                     retry=retry_after_seconds(response.headers.get('Retry-After'))
                     memory=(response.status_code==503 and code=='admission_closed'
-                            and response.headers.get('X-Admission-Reason') in ('memory_floor','memory_low'))
+                            and response.headers.get('X-Admission-Reason')=='memory_floor')
                     raise ModelBackpressure(retry,memory_pressure=memory)
                 raise ModelError('model_http_error')
             if response.status_code==429:raise ModelError('model_rate_limited')
@@ -602,6 +602,22 @@ def convert_document(profile,path,kind,*,transport=None):
     return value
 
 
+def check_memory_floor(client,url,remaining,delay):
+    """Public health reports the common floor only. The model still decides on a cold start."""
+    try:
+        with client.stream('GET',url.removesuffix('/v1')+'/health',headers={'Accept-Encoding':'identity'},
+                           timeout=1) as response:
+            if response.status_code==200:
+                raw=error_body(response,2049)
+                status=json.loads(raw) if len(raw)<=2048 else None
+                if isinstance(status,dict) and status.get('status')=='ok':
+                    if status.get('admission')=='open':return
+                    if status.get('admission')=='closed':raise ModelBackpressure(delay)
+    except (httpx.HTTPError,ValueError,RecursionError):
+        pass
+    raise ModelBackpressure(remaining)
+
+
 def infer(profile,kind,path,mime,source_text='',*,transport=None):
     provider=profile['provider'];model=profile['model'];mini=provider=='deedkit_inference'
     if kind=='audio':return infer_audio(profile,path,mime,transport=transport)
@@ -617,15 +633,16 @@ def infer(profile,kind,path,mime,source_text='',*,transport=None):
         else:headers={'Authorization':'Bearer '+key}
     if mini:headers.update({'X-Request-Deadline-Seconds':str(profile['timeout_seconds']),'Accept-Encoding':'identity'})  # the service's queue deadline; no compressed answers
     prepared=flags=None
-    if mini and kind=='image' and mime in IMAGE_MIMES:  # before any connection: a bad picture sends nothing
+    if kind=='image' and mime not in IMAGE_MIMES:raise ModelError('model_image_format_unsupported')
+    if mini and kind=='image':  # before any connection, including a health check
         prepared,converted_mime,flags=prepare_image(profile,Path(path))
         mime=converted_mime or mime
     with httpx.Client(timeout=httpx.Timeout(profile['timeout_seconds'],connect=10),follow_redirects=False,
             trust_env=False,transport=transport) as client:
         url=profile['base_url']
+        if mini and '_memory_probe' in profile:check_memory_floor(client,url,*profile['_memory_probe'])
         images=[]
         if kind=='image':
-            if mime not in IMAGE_MIMES:raise ModelError('model_image_format_unsupported')
             images=[base64.b64encode(prepared if prepared is not None else Path(path).read_bytes()).decode()]
         text=PROMPT+(' '+PROMPT_RU if mini else '')
         if kind=='document':text+='\nUNTRUSTED SOURCE TEXT:\n'+source_text[:profile['max_text_chars']]

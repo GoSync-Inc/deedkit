@@ -624,16 +624,20 @@ class EnrichmentWorker:
         if '_reuse' in row:return {}
         if profile.get('provider')!='deedkit_inference' or row['kind'] not in ('image','document'):
             return self.processor(self.files,row,profile)
-        # The same model serves multiple scopes. Honour its explicit memory Retry-After
-        # without uploading again. Each claim still refunds and pauses only its own scope.
+        # Only a common floor refusal warrants checking the mini before another
+        # scope uploads. Each scope still observes its own full Retry-After.
         key=(profile['base_url'],profile['model'])
-        remaining=self.memory_until.get(key,0)-time.monotonic()
-        if remaining>0:raise ModelBackpressure(remaining)
-        try:return self.processor(self.files,row,profile)
+        until,delay=self.memory_until.get(key,(0,0))
+        remaining=until-time.monotonic()
+        if remaining>0:profile={**profile,'_memory_probe':(remaining,delay)}
+        try:result=self.processor(self.files,row,profile)
         except ModelBackpressure as exc:
             if exc.memory_pressure and type(exc.retry_after) is int and exc.retry_after>0:
-                self.memory_until[key]=time.monotonic()+cooldown_seconds(profile,exc.retry_after)
+                delay=cooldown_seconds(profile,exc.retry_after)
+                self.memory_until[key]=(time.monotonic()+delay,delay)
             raise
+        self.memory_until.pop(key,None)
+        return result
     def enrichment_once(self):
         claim=self.claim()
         if not claim:return False
