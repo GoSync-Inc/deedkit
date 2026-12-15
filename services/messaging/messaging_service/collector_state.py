@@ -167,15 +167,20 @@ class CollectorState:
         # After a crash the old reader may still say connected. Retire that evidence
         # in the lease transaction, without disturbing a block or a retry deadline.
         previous=c.execute('SELECT '+identity_safe('operations')+''' AS operations,clock_timestamp() AS observed
-            FROM collector_health WHERE account=%s AND operations#>>'{connection,state}'='connected'
+            FROM collector_health WHERE account=%s AND (operations#>>'{connection,state}'='connected'
+                OR operations#>>'{holder,state}'='attached')
             FOR UPDATE''',(account,)).fetchone()
         if previous:
             state=cls(archive,account,(owner,row['epoch']))
             value=previous['operations']
-            value.pop('holder',None)  # The previous reader's attachment cannot outlive its lease.
-            state._phase(value,'connection','connecting','collector_starting',previous['observed'])
-            state._phase(value,'live_capture','starting','collector_starting',previous['observed'])
-            state._end_period(c)
+            # The attachment can be recorded before the reader is ready. A successor
+            # cannot inherit it, even while a retry deadline or a terminal block holds.
+            if isinstance(value.get('holder'),dict) and value['holder'].get('state')=='attached':
+                value.pop('holder')
+            if isinstance(value.get('connection'),dict) and value['connection'].get('state')=='connected':
+                state._phase(value,'connection','connecting','collector_starting',previous['observed'])
+                state._phase(value,'live_capture','starting','collector_starting',previous['observed'])
+                state._end_period(c)
             state._save_operations(c,value)
         return row['epoch']
 

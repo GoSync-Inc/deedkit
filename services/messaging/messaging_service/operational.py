@@ -101,6 +101,11 @@ def operations(row, history, files, now=None, *, eligibility=None):
     phases.pop('identity',None)
     lease=row.get('collector_lease_until')
     running=lease is not None and lease>now
+    # Losing the reader lease invalidates its observation, but says nothing
+    # about whether the separate holder still has a provider connection.
+    holder=phases.get('holder')
+    if not running and isinstance(holder,dict) and holder.get('state')=='attached':
+        phases['holder']={**holder,'reported_state':'attached','state':'unconfirmed'}
     for key in ('connection','live_capture'):
         phase=dict(phases.get(key) or {'state':'unknown','reason_code':'not_checked',
             'changed_at':None,'observed_at':None,'next_action':'check_collector_health'})
