@@ -59,12 +59,14 @@ def collector_stop(exc, component):
         except Exception:detail=None
         allowed=CAPTURE_STOP_DETAILS if text=='durable_capture_failed' else OVERLOAD_STOP_DETAILS
         if type(detail) is not str or detail not in allowed:detail=None
-    elif component=='whatsapp' and text=='provider_disconnected':
+    elif component in ('telegram','whatsapp') and text=='provider_disconnected':
         try:detail=getattr(exc,'detail',None)
         except Exception:detail=None
-        if type(detail) is not str or detail not in CHILD_EXIT_DETAILS:detail=None
+        allowed=CHILD_EXIT_DETAILS if component=='whatsapp' else ('holder_restart','session_window')
+        if type(detail) is not str or detail not in allowed:detail=None
     # A qualified code comes only from the fixed detail, never from exception text.
-    event=(text+'.'+detail if detail and text in ('durable_capture_failed','provider_disconnected') else
+    # A Telegram socket closing in a planned window is still the same disconnect signal.
+    event=(text+'.'+detail if detail and (text=='durable_capture_failed' or component=='whatsapp') else
         text if text in SUPERVISOR_STOP_CODES[component] or text in CONNECTION_ERRORS else 'collector_failed')
     return code,detail,event
 

@@ -151,7 +151,11 @@ COOLDOWN_RING=20
 
 
 class CollectorState:
-    def __init__(self,archive,account,lease): self.archive,self.account,self.lease=archive,account,lease
+    # The Telegram reader replaces this snapshot on attach and socket loss.
+    # Publish it in the same fenced transaction as the connection phase.
+    def __init__(self,archive,account,lease):
+        self.archive,self.account,self.lease=archive,account,lease
+        self.telegram_holder=None
 
     @classmethod
     def acquire_lease(cls,c,archive,account,owner,ttl):
@@ -168,6 +172,7 @@ class CollectorState:
         if previous:
             state=cls(archive,account,(owner,row['epoch']))
             value=previous['operations']
+            value.pop('holder',None)  # The previous reader's attachment cannot outlive its lease.
             state._phase(value,'connection','connecting','collector_starting',previous['observed'])
             state._phase(value,'live_capture','starting','collector_starting',previous['observed'])
             state._end_period(c)
@@ -238,6 +243,11 @@ class CollectorState:
             connected=name=='connection' and state=='connected'
             extra={'retry_at':None,'retry_attempts':0} if connected else {}
             self._phase(value,name,state,code,row['observed'],**extra)
+            if name=='connection' and self.telegram_holder is not None:
+                if connected:
+                    value['holder']={**self.telegram_holder,'observed_at':row['observed'].isoformat()}
+                else:
+                    value.pop('holder',None)
             if connected:self._start_period(c)
             elif name in ('connection','live_capture') and state!='receiving':self._end_period(c)
             if connected and self_provider_id is not None:
@@ -279,6 +289,8 @@ class CollectorState:
                 or code=='capture_overload' and detail in OVERLOAD_STOP_DETAILS)):detail=None
         with self.archive.store.pool.connection() as c:
             row=self._operations(c);value=row['operations'];now=row['observed']
+            if self.telegram_holder is not None:
+                value['holder']={**self.telegram_holder,'state':'disconnected','observed_at':now.isoformat()}
             attempts=min(1024,value.get('connection',{}).get('retry_attempts',0)+1)
             delay=min(300,5*2**min(attempts-1,6))
             from datetime import timedelta
