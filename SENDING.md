@@ -374,6 +374,11 @@ a pending step. A `replacement_used` match refers to another preview in the same
 lineage, so do not attribute the result to the original target. Delivery stays
 unknown. Only the original key with unchanged access can read the parent.
 
+An expired dispatch can leave the parent and step in `unknown` before the
+worker records its result. A later `observed_status` applies only to that
+step. For example, a confirmed first file leaves a pending second file
+unsent. The parent stays `unknown`. Do not resume or resend the batch.
+
 For a scheduled Telegram submission, `state=succeeded` with
 `detail_state=scheduled` means Telegram accepted at least one step for later.
 The submission keeps that original result. To check publication, read the

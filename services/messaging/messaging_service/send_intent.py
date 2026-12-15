@@ -819,7 +819,9 @@ def _receipt(store, c, p, request_id, token):
             item['recorded_status'] = 'scheduled'
         elif step.get('error') == 'scheduled_cancelled':
             item['recorded_status'] = 'scheduled_cancelled'
-        if handle and (step['state'] == 'running' or scheduled):
+        # A worker may finish after an expired dispatch was observed as unknown.
+        # Read its receipt without reopening the parent or advancing the next step.
+        if handle and (step['state'] in ('running', 'unknown') or scheduled):
             if 'send_id' in handle:
                 item['observation_of'] = 'send'
                 item['observed_status'] = outgoing.status(c, p, handle['send_id'])['status']

@@ -202,3 +202,35 @@ def test_cancelled_schedule_before_collection_cannot_be_resumed(world, kind):  #
     before = records(world.s)
     assert world.call(confirm_token=token, resume=True, wait_s=0) == done
     assert records(world.s) == before
+
+
+# spec: ANYM-546, ANYM-167, ANYM-160
+@pytest.mark.parametrize('outcome,expected', [('confirmed', 'succeeded'), ('unknown', 'unknown')])
+def test_late_file_result_is_visible_without_resuming_an_uncertain_batch(world, outcome, expected):  # noqa: F811
+    files = [{'upload_id': world.upload(f'file {n}'.encode(), f'late-receipt-{n}')} for n in range(2)]
+    token = world.call(to=CHAT, files=files, dry_run=True)['confirm_token']
+    parent = 'late-file-receipt'
+    intent = world.call(confirm_token=token, request_id=parent, wait_s=0)['operation']['id']
+    observed = []
+
+    async def adapter(job):
+        # The worker still owns the dispatch when the foreground read sees an expired command.
+        with world.s.pool.connection() as c:
+            c.execute("UPDATE messenger_commands SET expires_at=clock_timestamp()-interval '1 ms' WHERE id=%s",
+                      (job['id'],))
+        observed.append(world.s.messages_send_advance(world.key, intent, {})['result'])
+        return {'outcome': outcome, 'provider_message_id': '207'} if outcome == 'confirmed' else {'outcome': outcome}
+
+    assert asyncio.run(CommandWorker(world.state, adapter).once())
+    initial, = observed
+    assert initial['state'] == 'unknown' and not initial['next']
+    before = records(world.s)
+    assert len(before[3]) == 1
+    for selector in ({'confirm_token': token}, {'parent_request_id': parent}):
+        receipt = world.s.get_send_status(world.key, **selector)
+        assert receipt['recorded_state'] == receipt['delivery'] == 'unknown' and 'next' not in receipt
+        first, second = receipt['steps']
+        assert first['state'] == 'unknown' and first['observation_of'] == 'file'
+        assert first['observed_status'] == expected
+        assert second['state'] == 'pending' and not second['has_handle']
+    assert records(world.s) == before
