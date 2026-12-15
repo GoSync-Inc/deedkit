@@ -191,3 +191,48 @@ def test_active_writer_can_commit_during_copy_verification_without_invalidating_
     assert commits == [True]
     with closing(sqlite3.connect(tmp_path / 'restore/telegram-session/root/example.session')) as db:
         assert db.execute('SELECT seq FROM example').fetchall() == [(1,)]
+
+
+# spec: ANYM-1009
+@pytest.mark.parametrize('hold_seconds,budget', [(2, 120), (60, 120), (2, 1)])
+def test_online_cut_waits_for_a_short_journal_but_never_copies_it(seeded, tmp_path, monkeypatch, hold_seconds, budget):
+    from types import SimpleNamespace
+    from messaging_service import online_recovery
+    store, *_ = seeded
+    config = recovery_fixture(store, tmp_path)
+    session = tmp_path / 'session/example.session'
+    session.unlink()
+    database_file(session)
+    delays, cuts = [], []
+    export = backup.export_snapshot
+
+    def capture(connection):
+        cuts.append(export(connection))
+        return cuts[-1]
+
+    def wait(seconds):
+        delays.append(seconds)
+        if sum(delays) >= hold_seconds:
+            writer.commit()
+
+    monkeypatch.setattr(online_recovery, 'time', SimpleNamespace(monotonic=lambda: sum(delays), sleep=wait))
+    monkeypatch.setattr(online_recovery, 'MAX_SECONDS', budget)
+    monkeypatch.setattr(backup, 'export_snapshot', capture)
+    snap = tmp_path / 'snap'
+    with session_lock(session), closing(sqlite3.connect(session, timeout=0)) as writer:
+        writer.execute('INSERT INTO example VALUES(2)')
+        assert session.with_name(session.name + '-journal').is_file()
+        if hold_seconds == 60 or budget == 1:
+            with pytest.raises(online_recovery.Unstable) as failure:
+                backup.create_snapshot(store, snap, DUMP, config, online_sqlite=True)
+            assert failure.value.detail == 'online_journal_present'
+            assert writer.in_transaction and not cuts and not snap.exists()
+            assert len(delays) <= 7 and sum(delays) <= budget
+            return
+        backup.create_snapshot(store, snap, DUMP, config, online_sqlite=True)
+        assert len(cuts) == 1 and not writer.in_transaction
+        materialize_recovery(snap, tmp_path / 'restored')
+        restored = tmp_path / 'restored/telegram-session/root/example.session'
+        assert not restored.with_name(restored.name + '-journal').exists()
+        with closing(sqlite3.connect(restored)) as db:
+            assert db.execute('SELECT seq FROM example ORDER BY seq').fetchall() == [(1,), (2,)]

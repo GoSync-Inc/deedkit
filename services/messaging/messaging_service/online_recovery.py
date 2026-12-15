@@ -190,5 +190,7 @@ def online_capture(connection, config, temporary, export):
                 if destination.exists():
                     shutil.rmtree(destination)
                 if attempt + 1 < ATTEMPTS:
-                    time.sleep(0.05 * (attempt + 1))
+                    # Give a writer time to finish without holding a snapshot or reading its journal.
+                    delay = 0.05 * (2 ** attempt if reason == 'online_journal_present' else attempt + 1)
+                    time.sleep(min(delay, max(0, deadline - time.monotonic())))
     raise Unstable(reason)

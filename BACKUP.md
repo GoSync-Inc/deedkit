@@ -53,6 +53,10 @@ the local copy only. These can briefly delay commits. Copy progress checks a
 750 ms deadline. The worker releases readers before checking integrity, hashing
 the copies and dumping PostgreSQL. A change across the snapshot discards the
 cut before the dump. Up to eight attempts share a 120-second admission budget.
+If the worker sees a journal or SQLite sidecar, it discards the cut and
+backs off from 50 ms to at most 3.2 seconds between attempts. Seven such
+waits total at most 6.35 seconds, bounded by the remaining budget. The next
+attempt checks the source tree again. The worker never removes a source journal.
 Exhaustion fails the job with no automatic stop of a collector. Format 2's
 `quiesced` describes the stable recovery set at the cut. The original processes
 may still have live leases in the dump. The receiver verifies the original
