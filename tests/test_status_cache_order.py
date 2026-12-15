@@ -93,3 +93,36 @@ def test_narrowed_key_cannot_reuse_account_ready_evidence(out):
         source, = summary['sources']
         assert source['account'] == 'out-tg'
         assert not source.keys() & {'outbound', 'session_owner', 'operations'}
+
+
+# spec: ANYM-671, ANYM-865
+@pytest.mark.parametrize('first,second', [(None, 24), (24, None), (1, 72)])
+def test_sender_transition_invalidates_conflicting_latency_windows(out, first, second):
+    def read(window, refresh=False):
+        result = out.store.get_sync_status(out.key, refresh=refresh,
+                                           include_latency=window is not None, latency_window_h=window or 24)
+        assert ('latency' in result) == (window is not None)
+        return sender(result), result['cache']['hit']
+
+    assert read(first) == ('ready', False)
+    assert read(second) == ('ready', False)
+    assert read(first) == ('ready', True)
+    out.states['out-wa'][0].connection_failed('provider_disconnected')
+    assert read(second, refresh=True) == ('not_ready', False)
+    assert read(first) == ('not_ready', False)
+    assert read(second) == ('not_ready', True)
+    out.connection('out-wa', 'connected', 'provider_ready')
+    assert read(first, refresh=True) == ('ready', False)
+    assert read(second) == ('ready', False)
+
+
+# spec: ANYM-671, ANYM-865
+def test_late_summary_cannot_restore_a_stale_sender_in_another_window():
+    cache = sync_status.SummaryCache()
+    basic, detailed = ('key', 1, None), ('key', 1, 24)
+    ready = {'sources': [{'account': 'out-wa', 'outbound': {'sender': 'ready'}}]}
+    down = {'sources': [{'account': 'out-wa', 'outbound': {'sender': 'not_ready'}}]}
+    cache.remember(detailed, 2, 2, down)
+    cache.remember(basic, 1, 1, ready)
+    assert cache.read(basic, 3) is None
+    assert sender(cache.read(detailed, 3)) == 'not_ready'

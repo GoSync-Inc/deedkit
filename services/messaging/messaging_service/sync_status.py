@@ -42,13 +42,29 @@ class SummaryCache:
         return result
 
     def remember(self, key, started, observed_at, result):
+        from .stage_latency import WINDOWS
+
         payload = json.dumps(result)
+        senders = {row['account']: row['outbound']['sender'] for row in result['sources'] if 'outbound' in row}
+        key_id, scope_version, _ = key
         with self.lock:
-            prior = self.entries.get(key)
-            if prior and prior[1] > observed_at:
-                return
-            self.entries[key] = (started, observed_at, payload)
-            self.entries.move_to_end(key)
+            # The latency window changes the report, never who can send. Keep compatible
+            # reports warm, but don't let a late refresh reintroduce an older verdict.
+            stale = []
+            for window in (None, *WINDOWS):
+                variant = (key_id, scope_version, window)
+                prior = self.entries.get(variant)
+                if prior is None:
+                    continue
+                _, prior_at, _, prior_senders = prior
+                if variant != key and prior_senders == senders:
+                    continue
+                if prior_at > observed_at:
+                    return
+                stale.append(variant)
+            for variant in stale:
+                del self.entries[variant]
+            self.entries[key] = (started, observed_at, payload, senders)
             if len(self.entries) > 128:
                 self.entries.popitem(last=False)
 
