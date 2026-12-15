@@ -227,14 +227,18 @@ def synced(root: Path, base: str, target: str, syncs: Callable[[datetime, bool],
         commits.append((sha, moment(stamp)))
     if not commits:
         raise Refused("no main commit lies between the watermark and the target")
-    # A sync run is created after its commit; the successful runs decide, so the common listing stays small.
-    runs = listed(syncs, min(stamp for _, stamp in commits) - SYNC_SLACK, True)
-    done = {sha for sha, _ in commits if any(run["conclusion"] == "success" for run in sync_runs(runs, sha))}
-    if len(done) == len(commits):
-        report(f"All {len(commits)} main commit(s) after the watermark have a successful Tiden sync.")
-        return True
-    # Only to name the state of each waiting commit: every run since the oldest of them.
-    runs = listed(syncs, min(stamp for sha, stamp in commits if sha not in done) - SYNC_SLACK, False)
+    # GitHub's status=success filter can omit a finished sync visible in the full listing.
+    # Keep the small first lookup and use the same proof for missing commits on the second.
+    done = set()
+    for filtered in (True, False):
+        pending = [(sha, stamp) for sha, stamp in commits if sha not in done]
+        runs = listed(syncs, min(stamp for _, stamp in pending) - SYNC_SLACK, filtered)
+        for sha, _ in pending:
+            if any(r["status"] == "completed" and r["conclusion"] == "success" for r in sync_runs(runs, sha)):
+                done.add(sha)
+        if len(done) == len(commits):
+            report(f"All {len(commits)} main commit(s) after the watermark have a successful Tiden sync.")
+            return True
     states = []
     for sha, _ in reversed(commits):  # oldest first
         kept = sync_runs(runs, sha)
