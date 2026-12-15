@@ -27,6 +27,6 @@ def test_calls_places_the_locked_environment_directly_on_the_pinned_base():
     assert re.search(r'find /export/app -exec touch -h -d @\d+ \{\} \+', sync)
     assert lines[final + 1] == f"COPY --from={deps[0]['name']} /export/ /"
     packages, = [line.split() for line in lines[final + 2:] if 'apt-get update' in line]
-    assert {'libglib2.0-0', 'libsndfile1', 'libopus0', 'ca-certificates'} <= set(packages)
+    assert {'libglib2.0-0', 'libsndfile1', 'libopus0', 'libstdc++6', 'libgomp1', 'ca-certificates'} <= set(packages)
     # Browser audio uses PyAV; the Telegram adapter supplies PCM, never a file or URL.
     assert 'ffmpeg' not in packages
