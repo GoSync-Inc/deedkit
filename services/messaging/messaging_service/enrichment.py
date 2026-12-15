@@ -622,7 +622,7 @@ class EnrichmentWorker:
         return first() or (not STOP.is_set() and second())
     def process_claim(self,row,profile):
         if '_reuse' in row:return {}
-        if profile['provider']!='deedkit_inference' or row['kind'] not in ('image','document'):
+        if profile.get('provider')!='deedkit_inference' or row['kind'] not in ('image','document'):
             return self.processor(self.files,row,profile)
         # The same model serves multiple scopes. Honour its explicit memory Retry-After
         # without uploading again. Each claim still refunds and pauses only its own scope.
