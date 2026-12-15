@@ -84,6 +84,14 @@ another one: an indefinite pause (such as `model_auth_failed`) stays, and of two
 wins. It is shown in the published profile state like any pause. A mini that is off therefore costs each worker one
 claim and one refund per scope per cooldown, and no attempt or daily budget.
 
+For image and document descriptions, one worker honours the same model's memory refusal across
+accounts and kinds at the same configured URL. This requires a 503 with `admission_closed`,
+`X-Admission-Reason: memory_low` or `memory_floor`, and a positive integer `Retry-After`.
+Until that deadline (at most 900 seconds), the worker can reuse an existing result. Otherwise it
+returns the claim with the usual refund and pauses just that scope for the remaining seconds,
+without starting a child or uploading the file again. This shared deadline lives in the worker only.
+The individual pauses survive a restart. Structure conversion and audio have independent admission.
+
 Readiness events for old attachments carry no message age. While a backlog drains, an agent that needs it looks
 up the message's `sent_at`.
 

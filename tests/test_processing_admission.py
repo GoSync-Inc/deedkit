@@ -474,6 +474,12 @@ def test_child_reports_backpressure_with_the_retry_after_and_the_worker_raises_i
     monkeypatch.setattr(sys,'argv',['enrichment','--child'])
     module.main()
     assert json.loads(capsys.readouterr().out)=={'error':'model_backpressure','retry_after':33}
+    def memory_refusal(*args,**kwargs):raise ModelBackpressure(30,memory_pressure=True)
+    Stdin.buffer.seek(0)
+    monkeypatch.setattr(module,'infer',memory_refusal)
+    module.main()
+    refusal=capsys.readouterr().out.encode()
+    assert json.loads(refusal)=={'error':'model_backpressure','retry_after':30,'memory_pressure':True}
     # The parent side: process() raises it, with the retry_after the child reported (garbage becomes None).
     data=b'safe-original';sha=hashlib.sha256(data).hexdigest();(tmp_path/sha).write_bytes(data)
     row={'source_digest':sha,'bytes':len(data),'kind':'image','mime':'image/png'}
@@ -489,6 +495,10 @@ def test_child_reports_backpressure_with_the_retry_after_and_the_worker_raises_i
         FakeChild.answer=answer
         with pytest.raises(ModelBackpressure) as error:module.process(tmp_path,row,mini_profile(tmp_path))
         assert error.value.retry_after==wanted
+        assert not error.value.memory_pressure
+    FakeChild.answer=refusal
+    with pytest.raises(ModelBackpressure) as error:module.process(tmp_path,row,mini_profile(tmp_path))
+    assert error.value.memory_pressure and error.value.retry_after==30
 
 
 def test_shared_local_slot_blocks_other_worker_without_charging_attempt(configured,tmp_path):
@@ -712,3 +722,88 @@ def test_application_ogg_never_becomes_a_document_job(configured,tmp_path):
     assert w.claim() is None
     with s.pool.connection() as c:
         assert c.execute("SELECT attempts FROM attachment_enrichment WHERE attachment='application-ogg'").fetchone()['attempts']==0
+
+
+# spec: ANYM-685
+@pytest.mark.parametrize('reason',['memory_floor','memory_low'])
+def test_vision_memory_retry_after_covers_other_accounts_and_descriptions(configured,tmp_path,monkeypatch,reason):
+    from types import SimpleNamespace
+    from messaging_service import enrichment
+    s,make,_=configured
+    now=100
+    monkeypatch.setattr(enrichment,'time',SimpleNamespace(monotonic=lambda:now))
+    calls=[]
+    def refuse(request):
+        calls.append(now)
+        return httpx.Response(503,json={'error':{'code':'admission_closed'}},
+            headers={'Retry-After':'30','X-Admission-Reason':reason})
+    worker=make({kind:mini_profile(tmp_path,kind) for kind in ('image','document','audio')},
+        accounts=['telegram-demo','whatsapp-demo-1'])
+    worker.processor=through_the_provider(refuse)
+    add_file(s,'photo',mime='image/png')
+    assert worker.once()
+    now+=12
+    add_file(s,'other','demo-wa-1',mime='image/png')
+    add_file(s,'doc',mime='text/plain',data=b'example')
+    with s.pool.connection() as c:
+        c.execute("UPDATE attachment_text SET state='ready',text_content='example' WHERE attachment='doc'")
+    assert worker.once() and worker.once() and not worker.once()
+    assert calls==[100]
+    with s.pool.connection() as c:
+        assert budgets(c)==(0,0)
+        for account,kind in [('telegram-demo','document'),('whatsapp-demo-1','image')]:
+            pause,=control(c,account,kind)
+            assert pause['pause_reason']=='model_backpressure' and 15<pause['seconds']<=18
+        assert c.execute("""SELECT count(*) n FROM attachment_enrichment WHERE state='queued' AND attempts=0
+            AND lease_token IS NULL AND attachment IN ('photo','other','doc')""").fetchone()['n']==3
+    add_file(s,'voice')
+    row,_=worker.claim()
+    assert row['kind']=='audio'
+    assert worker.finish(row,normalize_result({'text':'voice'}))
+    now=130
+    with s.pool.connection() as c:
+        c.execute("""UPDATE processing_control SET paused_until=clock_timestamp()-interval '1 second'
+            WHERE pause_reason='model_backpressure'""")
+    assert worker.once() and calls==[100,130]
+
+
+# spec: ANYM-685
+@pytest.mark.parametrize('status,code,reason,retry',[
+    (503,'admission_closed','worker_lost','30'),(503,'queue_full','memory_low','30'),
+    (502,'admission_closed','memory_low','30'),(429,'admission_closed','memory_low','30'),
+    (503,'admission_closed','memory_low','bad'),(503,'admission_closed','','30')])
+def test_only_explicit_memory_refusal_shares_a_retry_window(configured,tmp_path,status,code,reason,retry):
+    s,make,_=configured
+    calls=[]
+    def refuse(request):
+        calls.append(request.url.host)
+        return httpx.Response(status,json={'error':{'code':code}},
+            headers={'Retry-After':retry,'X-Admission-Reason':reason})
+    worker=make({'image':mini_profile(tmp_path)},accounts=['telegram-demo','whatsapp-demo-1'])
+    worker.processor=through_the_provider(refuse)
+    add_file(s,'photo',mime='image/png')
+    add_file(s,'other','demo-wa-1',mime='image/png')
+    assert worker.once() and worker.once() and len(calls)==2
+
+
+# spec: ANYM-685
+def test_memory_refusal_respects_endpoint_reuse_and_maximum_wait(configured,tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    from messaging_service import enrichment
+    _,make,_=configured
+    profile=mini_profile(tmp_path)
+    other=mini_profile(tmp_path,base_url='https://second.tail1234.ts.net/v1')
+    worker=make({'image':profile})
+    now=100
+    monkeypatch.setattr(enrichment,'time',SimpleNamespace(monotonic=lambda:now))
+    def refuse(*args):raise ModelBackpressure(9000,memory_pressure=True)
+    worker.processor=refuse
+    with pytest.raises(ModelBackpressure):worker.process_claim({'kind':'image'},profile)
+    worker.processor=lambda files,row,profile:{'text':'ok'}
+    assert worker.process_claim({'kind':'image','_reuse':True},profile)=={}
+    assert worker.process_claim({'kind':'image'},other)=={'text':'ok'}
+    now+=899
+    with pytest.raises(ModelBackpressure) as error:worker.process_claim({'kind':'image'},profile)
+    assert error.value.retry_after==1
+    now+=1
+    assert worker.process_claim({'kind':'image'},profile)=={'text':'ok'}

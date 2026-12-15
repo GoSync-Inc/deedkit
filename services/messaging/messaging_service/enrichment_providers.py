@@ -45,8 +45,9 @@ class ModelError(Exception):
 
 class ModelBackpressure(ModelError):
     """The mini cannot take the job now (down, full, busy). The job waits and costs nothing: never a failed attempt."""
-    def __init__(self,retry_after=None):
+    def __init__(self,retry_after=None,*,memory_pressure=False):
         super().__init__('model_backpressure');self.retry_after=retry_after
+        self.memory_pressure=memory_pressure
 
 
 def private_text(path,maximum=8192):
@@ -245,7 +246,10 @@ def request_json(client,url,*,local=False,tunnel=False,**kwargs):
             if local and response.status_code in (502,503,504):
                 code=service_error_code(error_body(response))
                 if code is None or code in SERVICE_BACKPRESSURE:
-                    raise ModelBackpressure(retry_after_seconds(response.headers.get('Retry-After')))
+                    retry=retry_after_seconds(response.headers.get('Retry-After'))
+                    memory=(response.status_code==503 and code=='admission_closed'
+                            and response.headers.get('X-Admission-Reason') in ('memory_floor','memory_low'))
+                    raise ModelBackpressure(retry,memory_pressure=memory)
                 raise ModelError('model_http_error')
             if response.status_code==429:raise ModelError('model_rate_limited')
             if response.status_code in (401,403):raise ModelError('model_auth_failed')
