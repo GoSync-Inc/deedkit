@@ -528,11 +528,27 @@ def _steps_public(steps):
             for step in steps]
 
 
+def _scheduled_step(step):
+    return (step.get('receipt') or {}).get('status') == 'scheduled'
+
+
+def _submission_result(result):
+    """Apply Telegram's schedule semantics to new and previously stored submissions."""
+    steps = result.get('steps', ())
+    if result['state'] == 'succeeded' and any(_scheduled_step(step) for step in steps):
+        return {**result, 'detail_state': 'scheduled',
+                'hint': 'Telegram accepted a schedule. Check each step with get_send_status before reporting publication.'}
+    if result['state'] == 'failed' and any(step.get('error') == 'scheduled_cancelled' for step in steps):
+        return {**result, 'detail_state': 'scheduled_cancelled', 'resumable': False, 'next': None,
+                'hint': 'The scheduled message was cancelled. Ask the owner before scheduling again.'}
+    return result
+
+
 def _finish(c, row, steps, state, reason=None):
     operation = {'module': 'messaging', 'id': row['id']}
     if state == 'succeeded':
-        result = agent_result('succeeded', detail_state='sent', request_id=row['request_id'], operation=operation,
-                              steps=_steps_public(steps))
+        result = agent_result('succeeded', detail_state='sent', request_id=row['request_id'],
+                              operation=operation, steps=_steps_public(steps))
     elif state == 'failed':
         result = agent_result('failed', detail_state=reason, request_id=row['request_id'], operation=operation,
                               resumable=True, reason=reason, steps=_steps_public(steps),
@@ -541,12 +557,13 @@ def _finish(c, row, steps, state, reason=None):
         result = agent_result('unknown', detail_state='uncertain', request_id=row['request_id'], operation=operation,
                               steps=_steps_public(steps),
                               hint='A step may have been delivered: check the chat history before any new send.')
+    result = _submission_result(result)
     plan = row['plan']
     # Text stays only while a resume may still send it: an unsent text or phone step, or an unsent file's caption.
-    sent = None if state != 'failed' else \
+    sent = None if not result.get('resumable') else \
         {int(s['name'][4:]) - 1 for s in steps if s['kind'] == 'file' and s['state'] == 'succeeded'}
     resolution = _scrubbed(plan['resolution'], sent)
-    if state != 'failed' or not any(s['kind'] != 'file' and s['state'] != 'succeeded' for s in steps):
+    if not result.get('resumable') or not any(s['kind'] != 'file' and s['state'] != 'succeeded' for s in steps):
         plan = {'value': {**plan['value'], 'text': ''}, 'resolution': {**resolution, 'text': None}}
     else:
         plan = {**plan, 'resolution': resolution}
@@ -567,8 +584,11 @@ def advance(store, c, p, intent_id, *, resume=False, first=False, open_chat=OPEN
         raise _error('in_progress', 409) from None
     if not row: raise APIError('not_found', 404)
     if row['key_id'] != p['key_id']: raise _error('idempotency_conflict', 409)
-    if resume and row['state'] == 'failed' and (row['result'] or {}).get('resumable'): row = _restart(c, row)
-    if row['state'] != 'running': return {'result': row['result']}
+    if row['state'] != 'running':
+        result = _submission_result(row['result'])
+        if not (resume and row['state'] == 'failed' and result.get('resumable')):
+            return {'result': result}
+        row = _restart(c, row)
     steps = row['steps']
     for step in steps:
         if step['state'] == 'succeeded': continue
@@ -794,7 +814,12 @@ def _receipt(store, c, p, request_id, token):
     for step in row['steps']:
         handle = step.get('handle')
         item = {'kind': step['kind'], 'state': step['state'], 'has_handle': bool(handle)}
-        if handle and step['state'] == 'running':
+        scheduled = _scheduled_step(step)
+        if scheduled:
+            item['recorded_status'] = 'scheduled'
+        elif step.get('error') == 'scheduled_cancelled':
+            item['recorded_status'] = 'scheduled_cancelled'
+        if handle and (step['state'] == 'running' or scheduled):
             if 'send_id' in handle:
                 item['observation_of'] = 'send'
                 item['observed_status'] = outgoing.status(c, p, handle['send_id'])['status']
