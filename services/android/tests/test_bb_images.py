@@ -280,3 +280,105 @@ def test_missing_photo_progress_does_not_change_a_committed_delivery(backend, mo
         assert post(client, 'receipt', request_id=key).json() == sent
         assert post(client, 'status', request_id=key).json()['input_progress']['link'] == 'unconfirmed'
     assert sum(args[1] == 'tell' for args, _ in bb.calls) == 1
+
+
+# spec: ANYM-1008, ANYM-993
+@pytest.mark.parametrize('fmt', ['PNG', 'JPEG'])
+def test_restart_removes_only_interrupted_bb_image_uploads(backend, monkeypatch, fmt):  # noqa: F811
+    from deedkit_android import bb_conversation
+
+    config, bb = backend
+    raw = picture(fmt)
+    staged = []
+    key = str(uuid.uuid4())
+
+    def interrupt(target, args, text=None):
+        if args[1] == 'tell':
+            staged.append(Path(args[args.index('--image') + 1]))
+            assert staged[0].read_bytes() == raw
+            raise TimeoutError
+        return bb(target, args, text)
+
+    monkeypatch.setattr(bb_conversation, 'run_cli', interrupt)
+    with TestClient(create_app(config)) as client:
+        receipt = post(client, 'message', text='Synthetic input', request_id=key,
+                       image_base64=base64.b64encode(raw).decode()).json()
+    assert receipt['delivery'] == 'unknown'
+    path, = staged
+    assert not path.exists()
+    # Model the filesystem after process death, before the context manager could unlink it.
+    path.write_bytes(raw)
+    path.chmod(0o600)
+    other = path.with_name('unrelated.png')
+    other.write_bytes(raw)
+    with TestClient(create_app(config)) as client:
+        assert not path.exists()
+        assert other.read_bytes() == raw
+        assert post(client, 'receipt', request_id=key).json() == receipt
+        assert post(client, 'status', request_id=key).json()['input_progress']['outcome'] == 'unknown'
+    assert len(staged) == 1
+
+
+# spec: ANYM-1008
+def test_upload_recovery_preserves_busy_files_and_unrelated_paths(tmp_path):
+    import os
+    from deedkit_android import bb_images
+    from deedkit_android.store import Store
+
+    root = tmp_path / 'state'
+    uploads = root / 'bb-uploads'
+    uploads.mkdir(mode=0o700, parents=True)
+    raw = picture()
+    outside = tmp_path / 'kept.png'
+    outside.write_bytes(raw)
+    outside.chmod(0o600)
+    alias = uploads / ('a'*32 + '.png')
+    alias.symlink_to(outside)
+    linked = uploads / ('b'*32 + '.png')
+    linked.hardlink_to(outside)
+    subdir = uploads / ('c'*32 + '.jpg')
+    subdir.mkdir()
+    public = uploads / ('d'*32 + '.png')
+    public.write_bytes(raw)
+    public.chmod(0o644)
+    with bb_images.attachment(uploads, (raw, 'image/png')) as flags:
+        path = Path(flags[-1])
+        first = Store(root)
+        try:
+            assert path.read_bytes() == raw
+            with pytest.raises(ValueError, match='state_directory_already_in_use'):
+                Store(root)
+        finally:
+            first.close()
+    assert not path.exists()
+    assert alias.is_symlink() and os.path.samefile(linked, outside)
+    assert subdir.is_dir() and public.read_bytes() == outside.read_bytes() == raw
+
+
+# spec: ANYM-1008
+def test_upload_remains_locked_in_the_cli_until_it_exits(tmp_path):
+    import sys
+    from types import SimpleNamespace
+    from deedkit_android import bb_conversation, bb_images
+
+    path = tmp_path / ('e'*32 + '.png')
+    path.write_bytes(picture())
+    path.chmod(0o600)
+    # Reading stdin waits for the parent to close its copy of the inherited descriptor.
+    cli = tmp_path / 'fixture.py'
+    cli.write_text("""import fcntl, json, sys
+sys.stdin.read()
+with open(sys.argv[-1], 'rb') as f:
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(json.dumps({'pinned': True}))
+    else:
+        print(json.dumps({'pinned': False}))
+""")
+    target = SimpleNamespace(cli=str(cli), node=sys.executable, server_url='http://127.0.0.1:1',
+                             cli_sha256=hashlib.sha256(cli.read_bytes()).hexdigest())
+    result = bb_conversation.run_cli(target, ['thread', 'tell', 'fixture', '--image', str(path)], 'fixture')
+    assert result == {'pinned': True}
+    bb_images.recover_uploads(tmp_path)
+    assert not path.exists()

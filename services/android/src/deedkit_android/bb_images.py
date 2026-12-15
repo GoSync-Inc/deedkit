@@ -48,11 +48,60 @@ def attachment(directory, picture):
     if picture is None:
         yield []
         return
+    from .bb_conversation import Conversation
+    directory.mkdir(mode=0o700, exist_ok=True)
+    Conversation.check_directory(directory)
     raw, mime = picture
-    with tempfile.NamedTemporaryFile(dir=directory, suffix='.png' if mime == 'image/png' else '.jpg') as stream:
-        stream.write(raw)
-        stream.flush()
-        yield ['--image', stream.name]
+    path = directory / (secrets.token_hex(16) + ('.png' if mime == 'image/png' else '.jpg'))
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w+b') as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH)
+            stream.write(raw)
+            stream.flush()
+            yield ['--image', str(path)]
+    finally:
+        path.unlink(missing_ok=True)
+
+
+@contextmanager
+def cli_upload(args):
+    """Keep the upload pinned if the CLI outlives the service that started it."""
+    if args[:2] != ['thread', 'tell'] or '--image' not in args:
+        yield ()
+        return
+    with open(args[args.index('--image') + 1], 'rb') as stream:
+        fcntl.flock(stream, fcntl.LOCK_SH)
+        yield (stream.fileno(),)
+
+
+def recover_uploads(directory):
+    """Called under the exclusive service lock. Never look inside a receipt or shared image."""
+    from .bb_conversation import Conversation
+    try:
+        Conversation.check_directory(directory)
+        if directory.resolve() != directory.absolute():
+            return
+        paths = list(directory.iterdir())
+    except (OSError, Refused):
+        return
+    for path in paths:
+        if not re.fullmatch(r'[0-9a-f]{32}\.(png|jpg)', path.name):
+            continue
+        try:
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                    or info.st_mode & 0o077):
+                continue
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if os.path.samestat(os.fstat(fd), path.lstat()):
+                    path.unlink()
+            finally:
+                os.close(fd)
+        except OSError:
+            continue  # A surviving CLI can still be reading it. Check again at the next start.
 
 
 def share_path(directory, target, token):

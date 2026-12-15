@@ -103,9 +103,10 @@ def run_cli(target, args, text=None):
         raise Refused('bb_cli_changed')
     env = dict(os.environ, BB_CLI=target.cli, BB_SERVER_URL=target.server_url)
     env.pop('BB_THREAD_ID', None)  # Owner message, not a send attributed to another agent.
-    process = subprocess.Popen([target.node, target.cli, *args], env=env, stdin=subprocess.PIPE,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, start_new_session=True)
+    with bb_images.cli_upload(args) as fds:
+        process = subprocess.Popen([target.node, target.cli, *args], env=env, stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, start_new_session=True, pass_fds=fds)
     try:
         stdout, _ = process.communicate(text, timeout=30)
     except BaseException:
@@ -223,10 +224,11 @@ class Progress:
 
 
 class Conversation:
-    def __init__(self, target, journal, authorize=lambda: None, run=None, progress=None):
+    def __init__(self, target, journal, authorize=lambda: None, run=None, progress=None, uploads=None):
         self.progress = progress if progress is not None else Progress()
         self.target, self.authorize = target, authorize
         self.journal = Path(journal).absolute()
+        self.uploads = uploads if uploads is not None else self.journal / 'bb-uploads'
         if self.journal.resolve() != self.journal:
             raise Refused('private_journal_required')
         if self.journal.exists():
@@ -394,7 +396,7 @@ class Conversation:
         started = time.time_ns() // 1_000_000
         hint = None
         try:
-            with bb_images.attachment(self.journal, picture) as flags:
+            with bb_images.attachment(self.uploads, picture) as flags:
                 value = self._run(['thread', 'tell', self.target.thread_id, '--mode', 'auto',
                                    '--message-file', '-', '--json', *flags], text)
             if value.get('ok') is True and value.get('delivery') in {'sent', 'queued'}:
@@ -513,6 +515,7 @@ async def handle(configuration, authorization, store, values):
         authorize()
         return result
     namespace = hashlib.sha256((principal.id + '\0' + target.device_id).encode()).hexdigest()
-    conversation = Conversation(target, store.directory / 'bb-conversation' / namespace, authorize, progress=store.bb_progress)
+    conversation = Conversation(target, store.directory / 'bb-conversation' / namespace, authorize,
+                                progress=store.bb_progress, uploads=store.bb_uploads)
     arguments = {key: value for key, value in values.items() if key != 'device_id' and value is not None}
     return await asyncio.to_thread(conversation.call, arguments)
