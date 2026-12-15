@@ -42,15 +42,14 @@ NESTED_NEXT_CALLS = (("history",), ("result_evidence", "history_hint"))
 GUARD_ARGUMENTS = ("expected_last_message_id", "guard")
 GUARD_CONTEXT_TOOL = "messages_get_context"
 GUARD_REFUSED = "send_guard_not_permitted"
-# One line each for an agent choosing what to load (ANYM-271); the ids are the deployable modules.
-# No ", " or ": ": the MCP text block is compact JSON (ANYM-408).
+# Domain labels for module selection. recipes.extend adds only usable operations (ANYM-271).
 MODULE_PURPOSES = {
-    "recordings": "Wearable recording metadata plus transcripts and summaries from permitted accounts",
-    "calendar": "Family calendar agenda and free slots with planned event changes",
-    "calls": "Voice calls with briefs and preflight plus placed calls and their records",
-    "messaging": "Messenger chats with search and the reply queue plus files and sending",
-    "agents": "Agent sessions on the Mac mini that work on a task and return a branch for review",
-    "android": "Physical Android devices with screen observation, ADB commands and file transfer",
+    "recordings": "Wearable recordings",
+    "calendar": "Family calendar",
+    "calls": "Voice calls",
+    "messaging": "Messenger chats",
+    "agents": "Agent sessions on the Mac mini",
+    "android": "Android phones",
 }
 
 

@@ -162,6 +162,9 @@ no tool, scope or action.
   set. `POST /v1/platform_select_modules` records the selection of plain `/mcp`; it affects MCP only.
 - **Summary.** `platform_capabilities` adds `selection_path`, `selected_modules` and `modules_available`: for
   each module with at least one usable tool for the key, `{id, purpose, tool_count, selected, path, health}`.
+  The one-line purpose names examples from the key's usable tools, including unselected modules.
+  A conversation-only Android profile sees `android_task` when enabled and shared images only when supported.
+  Check `tool_paths` for the full list.
   `health` is `{state: "ready"}`, or `{state: "degraded", reason: "operation_not_in_module_build"}` when the module's
   build lacks tools the key may use (the same condition `unavailable` lists as `outdated`); a module whose backend
   is down has no row and stays in `unavailable`. The Android row adds `device` (`attached` when one of the key's
