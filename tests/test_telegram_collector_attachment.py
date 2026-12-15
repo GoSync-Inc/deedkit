@@ -217,3 +217,53 @@ def test_replacing_the_lease_retires_the_old_reader_attachment(seeded):
         record = c.execute("SELECT operations FROM collector_health WHERE account='fixture'").fetchone()['operations']
     assert record['connection']['state'] == 'connecting'
     assert 'holder' not in record
+
+
+# spec: ANYM-938, ANYM-896
+@pytest.mark.parametrize('reply', [{'error': 'provider_disconnected'}, {'ok': True}, None])
+def test_provider_disconnect_survives_the_earlier_close_of_the_data_socket(monkeypatch, reply):
+    from services.telegram_holder import attachment
+    from services.telegram_holder.local_socket import WIRE, close, read_frame, write_frame
+    from services.telegram_holder.wire import RequestRefused
+    from messaging_service.telegram_attached import socket_lost
+
+    async def exercise(directory):
+        policy_received = asyncio.Event()
+        release_reply = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def control(reader, writer):
+            try:
+                await write_frame(writer, dict(wire=WIRE, account='fixture', supported=[1, 1], methods=['read', 'media']))
+                await read_frame(reader)
+                await write_frame(writer, dict(attachment='fixture', generation=3))
+                await read_frame(reader)
+                policy_received.set()
+                await release_reply.wait()
+                if reply is not None:
+                    await write_frame(writer, reply)
+            finally:
+                await close(writer)
+                finished.set()
+
+        (directory/'token').write_text('a'*64)
+        (directory/'token').chmod(0o600)
+        async with await asyncio.start_unix_server(control, path=directory/'control.sock'):
+            async with asyncio.timeout(3):
+                with pytest.raises(ExceptionGroup) as lost:
+                    async with attachment.attach(directory, 'fixture', 'reader', 1, read_policy=lambda: {'enabled': True}):
+                        await policy_received.wait()
+                        # Holder.conversation tears down the data lane before run posts the control error.
+                        release_reply.set()
+                        raise RequestRefused('telegram_holder_frame_invalid')
+                await finished.wait()
+                if reply and 'error' in reply:
+                    assert not socket_lost(lost.value)
+                    assert any(isinstance(e, RequestRefused) and e.args == ('provider_disconnected',)
+                               for e in lost.value.exceptions)
+                else:
+                    assert socket_lost(lost.value)
+
+    monkeypatch.setattr(attachment, 'KEEPALIVE_SECONDS', .01)
+    with TemporaryDirectory(dir='/tmp') as ipc:
+        asyncio.run(exercise(Path(ipc)))
