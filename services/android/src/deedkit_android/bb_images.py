@@ -162,6 +162,10 @@ def publish(config, raw):
     token = secrets.token_hex(32)
     with (directory / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        # Only the lock owner uses this name. A killed writer may have left it
+        # behind, even after linking a complete image into its public slot.
+        staging = directory / '.share-incomplete'
+        staging.unlink(missing_ok=True)
         live = 0
         for path in directory.iterdir():
             if re.fullmatch('[0-9a-f]{64}', path.name):
@@ -171,9 +175,14 @@ def publish(config, raw):
                     live += 1
         if live >= SLOTS:
             raise Refused('image_slots_full')
-        with os.fdopen(os.open(share_path(directory, target, token),
-                               os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600), 'wb') as stream:
-            stream.write(raw)
+        fd = os.open(staging, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(raw)
+            # Publish only after close, never replacing an existing share.
+            os.link(staging, share_path(directory, target, token))
+        finally:
+            staging.unlink(missing_ok=True)
     return token
 
 

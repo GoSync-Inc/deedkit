@@ -382,3 +382,71 @@ with open(sys.argv[-1], 'rb') as f:
     assert result == {'pinned': True}
     bb_images.recover_uploads(tmp_path)
     assert not path.exists()
+
+
+# spec: ANYM-1008
+def test_partial_share_leaves_capacity_for_the_next_requested_image(backend, monkeypatch):  # noqa: F811
+    from contextlib import contextmanager
+    import errno
+    import os
+
+    from deedkit_android import bb_images
+    from deedkit_android.config import Refused
+
+    config, bb = backend
+    monkeypatch.setenv('BB_THREAD_ID', TARGET['thread_id'])
+    monkeypatch.setattr(bb_images, 'SLOTS', 2)
+    original = bb_images.publish(config, picture())
+    fdopen = os.fdopen
+
+    @contextmanager
+    def interrupted(fd, mode):
+        with fdopen(fd, mode) as stream:
+            yield stream
+            raise OSError(errno.ENOSPC, 'synthetic flush failure')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, 'fdopen', interrupted)
+        with pytest.raises(OSError) as error:
+            bb_images.publish(config, picture(color='blue'))
+        assert error.value.errno == errno.ENOSPC
+    next_image = picture('JPEG')
+    current = bb_images.publish(config, next_image)
+    with pytest.raises(Refused, match='image_slots_full'):
+        bb_images.publish(config, picture())
+    with TestClient(create_app(config)) as client:
+        for ref, expected in [(original, picture()), (current, next_image)]:
+            result = post(client, 'image', image_id=ref)
+            assert base64.b64decode(result.json()['image']['data']) == expected
+    assert not bb.calls
+
+
+# spec: ANYM-1008
+def test_recover_staged_share_without_overwriting_a_published_picture(backend, monkeypatch):  # noqa: F811
+    import os
+
+    from deedkit_android import bb_images
+
+    config, bb = backend
+    monkeypatch.setenv('BB_THREAD_ID', TARGET['thread_id'])
+    settings, target = bb_images.bound_host(config)
+    directory = Path(settings.state_dir) / 'bb-images'
+    staging = directory / '.share-incomplete'
+    ref = bb_images.publish(config, picture())
+    published = bb_images.share_path(directory, target, ref)
+
+    # Process exited after link, before removing the staging name.
+    os.link(published, staging)
+    with monkeypatch.context() as collision:
+        collision.setattr(bb_images.secrets, 'token_hex', lambda size: ref)
+        with pytest.raises(FileExistsError):
+            bb_images.publish(config, picture(color='blue'))
+    assert not staging.exists() and published.read_bytes() == picture()
+
+    # Process exited during the write, before link.
+    staging.write_bytes(b'partial')
+    staging.chmod(0o600)
+    second = bb_images.publish(config, picture('JPEG'))
+    assert not staging.exists() and published.read_bytes() == picture()
+    assert bb_images.share_path(directory, target, second).read_bytes() == picture('JPEG')
+    assert not bb.calls
