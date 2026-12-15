@@ -17,6 +17,11 @@ from .spool import DurableSpool
 
 
 GAP_REASONS=('app_state_sync_error','provider_disconnected','provider_reconnected','read_state_write_failed')
+CAPTURE_ORIGINS={
+    'message_receipt':'receipt','owner_read_state':'owner_read_state','read_state_gap':'read_state_gap',
+    'poll_vote':'poll_vote','telegram_poll_results':'poll_vote','telegram_poll_votes':'poll_vote',
+    'telegram_delete':'deletion','whatsapp_delete':'deletion',
+}
 
 
 def validate_capture(value):
@@ -350,11 +355,10 @@ class CollectorState:
                 extra['last_commit']={'captured_at':observed.isoformat() if observed else None,'committed_by':now.isoformat(),
                     'capture_to_commit_seconds':round(max(0,(now-observed).total_seconds()),3) if observed else None,
                     'provider_age_at_capture_seconds':round((observed-sent).total_seconds(),3) if sent and observed else None,
-                    'origin':envelope['origin'] if envelope else
-                        'receipt' if capture['kind']=='message_receipt' else 'owner_read_state' if capture['kind']=='owner_read_state'
-                        else 'poll_vote' if capture['kind'] in ('poll_vote','telegram_poll_results','telegram_poll_votes')
-                        else 'deletion',
+                    'origin':envelope['origin'] if envelope else CAPTURE_ORIGINS[capture['kind']],
                     'mcp_available_after_commit':True,'measurement':'upper_bound_after_archive_commit' if observed else 'capture_time_not_recorded'}
+                if capture['kind']=='read_state_gap':
+                    extra['last_commit']['reason_code']=capture['reason']
             # ANYM-813: the first live message committed under the native WhatsApp provider (the drain keeps the
             # batch's first one, not only its last item); written once. Diagnostics only: a bad candidate is ignored.
             if (first_live is not None and not previous.get('native_live_since')
