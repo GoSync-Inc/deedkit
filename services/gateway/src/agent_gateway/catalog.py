@@ -165,6 +165,10 @@ def caller_tool(name, visible, phone=None):
 
 def _profile_tool(name, visible):
     tool = CATALOG[name]
+    if name == 'messages_send_message' and 'messages_get_send_status' in visible:
+        return {**tool, 'guidance': (
+            'Check queued sends or lost replies via messages_get_send_status with your original request_id. '
+            'Never use the HTTP trace ID. A not_found lookup leaves the outcome unknown.')}
     if tool['module'] != 'android' or not conversation_only(visible):
         return tool
     if name == 'android_agent':
