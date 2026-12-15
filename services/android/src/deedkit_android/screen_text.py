@@ -103,7 +103,8 @@ def tesseract_lines(image, ocr, origin=(0, 0), min_confidence=60):
         # Tesseract 5.5.0, CI run 43844885607 timed out); single-threaded it stays near 0.2 s with identical TSV.
         engine_env = {**os.environ, 'OMP_THREAD_LIMIT': '1'}
         try:
-            done = subprocess.run([ocr['command'], str(path), 'stdout', '-l', ocr['languages'], '--psm', '11', 'tsv'],
+            done = subprocess.run([ocr['command'], str(path), 'stdout', '-l', ocr['languages'], '--psm', '11',
+                                   '-c', 'tessedit_create_tsv=1'],
                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=OCR_TIMEOUT_S, check=False,
                                   env=engine_env)
         except subprocess.TimeoutExpired:

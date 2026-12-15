@@ -70,7 +70,8 @@ def test_screen_text_returns_ordered_lines_in_full_screen_coordinates(tmp_path):
     assert device.shells == [(['screencap', '-p'], None)]
     call = json.loads(record.read_text())
     assert call['existed'] and call['size'] == [50, 40]
-    assert call['argv'][1:] == ['stdout', '-l', 'eng+ind', '--psm', '11', 'tsv']
+    # A language-only installation can lack configs/tsv and silently return plain text.
+    assert call['argv'][1:] == ['stdout', '-l', 'eng+ind', '--psm', '11', '-c', 'tessedit_create_tsv=1']
     assert not Path(call['argv'][0]).parent.exists()
     assert result['key'] == 'orders' and result['region'] == {'x': 10, 'y': 20, 'w': 50, 'h': 40}
     assert result['lines'] == [
