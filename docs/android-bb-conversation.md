@@ -147,7 +147,11 @@ that exact event, its text digest, attachment kind, local send interval and BB
 acceptance of the same client request. Photo inputs without a sequence stay
 `unconfirmed` even if another input has the same caption. For text alone without
 a sequence, the digest match must be unique within the send interval.
-The host keeps the sequence in the private receipt. A `matching_input` link
+The host commits the delivery receipt first. It stores the exact sequence and
+time bounds separately in a private `.progress` file beside the receipt. A
+missing or incomplete file leaves the link unconfirmed. Older hosts can still
+read the same receipt after rollback, without matching the photo to text.
+A `matching_input` link
 gives the turn ID and, when observed, the latest public item ID in that turn
 before the next input or turn boundary. Only BB knows
 what the agent was answering. Never use it as evidence that an order succeeded.

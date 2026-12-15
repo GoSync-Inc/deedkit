@@ -140,9 +140,8 @@ def public_message(event):
         return item
 
 
-def match_input(result, events, record, start, end):
+def match_input(result, events, record, start, end, sequence):
     """Check BB's delivered event, or a unique legacy text input, then follow its request ID."""
-    sequence = record.get('bb_sequence')
     photo = 'image_sha256' in record
     matches = []
     for row in events:
@@ -318,22 +317,29 @@ class Conversation:
 
     def receipt(self, request_id):
         value = self._record(request_id)
-        return {key: val for key, val in value.items() if key not in ('digest', 'send_window', 'bb_sequence')}
+        return {key: val for key, val in value.items() if key not in ('digest', 'send_window')}
 
     def input_progress(self, request_id):
         """A matching log input gives turn context. No event proves a task outcome."""
         record = self._record(request_id)
         result = dict(request_id=request_id, delivery=record['delivery'], link='unconfirmed', outcome='unknown')
-        if record['delivery'] != 'sent' or 'send_window' not in record:
+        if record['delivery'] != 'sent':
             return result
-        after, start, end = record['send_window']
-        sequence = record.get('bb_sequence')
-        if sequence is not None:
-            if type(sequence) is not int or sequence <= after:
+        sequence = None
+        if 'send_window' in record:
+            if 'image_sha256' in record:
+                return result  # A legacy caption alone cannot identify the uploaded picture.
+            after, start, end = record['send_window']
+        else:
+            try:
+                hint = private_json(self._path(request_id).with_suffix('.progress'))
+            except (OSError, ValueError, Refused):
+                return result
+            sequence, start, end = hint.get('sequence'), hint.get('start'), hint.get('end')
+            if (hint.get('request_id') != request_id or hint.get('task_id') != record['task_id']
+                    or not all(type(v) is int for v in (sequence, start, end)) or sequence <= 0):
                 return result
             after = sequence - 1
-        elif 'image_sha256' in record:
-            return result  # A caption alone cannot identify the uploaded picture.
         events = []
         for _ in range(4):
             try:
@@ -348,7 +354,7 @@ class Conversation:
             after = page[-1]['seq']
         else:
             return result  # partial history could hide a duplicate
-        return match_input(result, events, record, start, end)
+        return match_input(result, events, record, start, end, sequence)
 
     def message(self, request_id, text, image_base64=None):
         path = self._path(request_id)
@@ -386,6 +392,7 @@ class Conversation:
         self._sync_directory()
         after = self.progress.position(self.target)
         started = time.time_ns() // 1_000_000
+        hint = None
         try:
             with bb_images.attachment(self.journal, picture) as flags:
                 value = self._run(['thread', 'tell', self.target.thread_id, '--mode', 'auto',
@@ -393,10 +400,13 @@ class Conversation:
             if value.get('ok') is True and value.get('delivery') in {'sent', 'queued'}:
                 record['delivery'] = value['delivery']
                 if value['delivery'] == 'sent':
-                    record['send_window'] = [after, started, time.time_ns() // 1_000_000]
+                    ended = time.time_ns() // 1_000_000
                     sequence = value.get('messageSequence')
-                    if type(sequence) is int and sequence > 0:
-                        record['bb_sequence'] = sequence
+                    if type(sequence) is int and sequence > after:
+                        hint = dict(request_id=request_id, task_id=record['task_id'], sequence=sequence,
+                                    start=started, end=ended)
+                    elif not image_sha and sequence is None:
+                        record['send_window'] = [after, started, ended]
                 queued = value.get('queuedMessage')
                 if isinstance(queued, dict) and isinstance(queued.get('id'), str):
                     record['queued_message_id'] = queued['id']
@@ -410,6 +420,15 @@ class Conversation:
             os.fsync(stream.fileno())
         os.replace(temporary, path)
         self._sync_directory()
+        # Old readers expose new receipt fields and try text matching whenever send_window exists.
+        # Keep the exact event separate. Losing it can only leave progress unconfirmed.
+        if hint is not None:
+            try:
+                fd = os.open(path.with_suffix('.progress'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, 'w') as stream:
+                    json.dump(hint, stream)
+            except OSError:
+                pass
         return self.receipt(request_id)
 
     def _sync_directory(self):

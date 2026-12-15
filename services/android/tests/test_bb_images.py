@@ -209,3 +209,74 @@ def test_status_uses_the_accepted_event_not_a_neighbour_with_the_same_caption(ba
             expected.update(link='matching_input', turn_id='ours', public_item_id='ours-update')
         assert progress == expected
     assert sum(args[1] == 'tell' for args, _ in bb.calls) == 1
+
+
+# spec: ANYM-1008, ANYM-993
+@pytest.mark.parametrize('kind', ['photo', 'photo_without_sequence', 'text'])
+def test_progress_keeps_the_previous_reader_receipt_and_cannot_lend_a_photo_to_text(backend, monkeypatch, kind):  # noqa: F811
+    from deedkit_android import bb_conversation
+
+    config, bb = backend
+    key = str(uuid.uuid4())
+
+    def cli(target, args, text=None):
+        reply = bb(target, args, text)
+        if args[1] == 'tell' and kind != 'photo_without_sequence':
+            reply['messageSequence'] = 12
+        return reply
+
+    monkeypatch.setattr(bb_conversation, 'run_cli', cli)
+    args = {} if kind == 'text' else {'image_base64': base64.b64encode(picture()).decode()}
+    with TestClient(create_app(config)) as client:
+        sent = post(client, 'message', request_id=key, text='Same caption', **args).json()
+    path, = config.parent.rglob(f'bb-message-{key}.json')
+    record = json.loads(path.read_text())
+    # Older hosts expose everything except these two fields and only match text inside send_window.
+    assert {k: v for k, v in record.items() if k not in ('digest', 'send_window')} == sent
+    assert 'send_window' not in record
+    assert sent['delivery'] == 'sent'
+    if kind != 'photo_without_sequence':
+        progress = path.with_suffix('.progress')
+        assert progress.stat().st_mode & 0o077 == 0
+        assert 'Same caption' not in progress.read_text()
+        progress.write_text('{')  # Simulate an interruption after the receipt was committed.
+    with TestClient(create_app(config)) as client:
+        assert post(client, 'receipt', request_id=key).json() == sent
+        assert post(client, 'status', request_id=key).json()['input_progress'] == dict(
+            request_id=key, delivery='sent', link='unconfirmed', outcome='unknown')
+    assert sum(args[1] == 'tell' for args, _ in bb.calls) == 1
+
+
+# spec: ANYM-1008, ANYM-993
+def test_missing_photo_progress_does_not_change_a_committed_delivery(backend, monkeypatch):  # noqa: F811
+    import os
+    from deedkit_android import bb_conversation
+
+    config, bb = backend
+    key = str(uuid.uuid4())
+    original = os.open
+    committed = []
+
+    def fail_progress(path, flags, *args, **kwargs):
+        if isinstance(path, Path) and path.suffix == '.progress' and flags & os.O_CREAT:
+            committed.append(json.loads(path.with_suffix('.json').read_text())['delivery'])
+            raise OSError('no space for optional progress')
+        return original(path, flags, *args, **kwargs)
+
+    def cli(target, args, text=None):
+        reply = bb(target, args, text)
+        if args[1] == 'tell':
+            reply['messageSequence'] = 8
+        return reply
+
+    monkeypatch.setattr(bb_conversation, 'run_cli', cli)
+    with monkeypatch.context() as failure:
+        failure.setattr(os, 'open', fail_progress)
+        with TestClient(create_app(config)) as client:
+            sent = post(client, 'message', request_id=key, text='Check label',
+                        image_base64=base64.b64encode(picture()).decode()).json()
+    assert committed == ['sent']
+    with TestClient(create_app(config)) as client:
+        assert post(client, 'receipt', request_id=key).json() == sent
+        assert post(client, 'status', request_id=key).json()['input_progress']['link'] == 'unconfirmed'
+    assert sum(args[1] == 'tell' for args, _ in bb.calls) == 1
