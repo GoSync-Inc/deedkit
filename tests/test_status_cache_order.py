@@ -168,3 +168,35 @@ def test_cached_overview_tracks_attachment_generation_but_ignores_heartbeat_time
     assert read(1) == (1, True)
     assert read(2, detailed=True) == (2, False)
     assert read(2) == (2, False)
+
+
+# spec: ANYM-671, ANYM-865
+@pytest.mark.parametrize('change', ['expired', 'more_waiting', 'stalled', 'cooldown'])
+def test_refresh_replaces_outdated_queue_advice_across_windows(out, change):
+    def read(diagnostic=False):
+        result = out.store.get_sync_status(out.key, refresh=diagnostic, include_latency=diagnostic)
+        row = next(s for s in result['sources'] if s['account'] == 'out-tg')
+        queue = row['outbound']
+        return (queue['sender'], queue['queued'], queue['expired_unsettled'], queue['next_action'],
+                'outbound_queue_stalled' in row['alerts']), result['cache']['hit']
+
+    send_id, = out.send('out-tg')
+    if change == 'cooldown':
+        out.states['out-tg'][0].defer(900)
+    original, hit = read()
+    assert not hit
+    out.wait('out-tg', 10)
+    assert read(True) == (original, False)
+    assert read() == (original, True)  # queue age alone should not throw away a compatible summary
+    if change == 'expired':
+        out.expire(send_id)
+    elif change == 'more_waiting':
+        out.send('out-tg')
+    elif change == 'stalled':
+        out.wait('out-tg', 120)
+    else:
+        out.sql("UPDATE collector_health SET cooldown_until=clock_timestamp()+interval '30 seconds' WHERE account='out-tg'")
+    latest, hit = read(True)
+    assert not hit and latest[0] == original[0] and latest != original
+    assert read() == (latest, False)
+    assert read() == (latest, True)

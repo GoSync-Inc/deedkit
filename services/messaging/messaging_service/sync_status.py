@@ -24,7 +24,7 @@ DOWNLOAD_BASIS = 'current_file_occurrences'
 
 
 def _sender_observation(row):
-    """A policy can keep sending disabled across a reconnect. Ignore heartbeat timestamps."""
+    """Compare actionable changes across reports, not heartbeat or queue age ticks."""
     outbound = row['outbound']
     operations = row.get('operations', {})
     connection = operations.get('connection', {})
@@ -32,8 +32,12 @@ def _sender_observation(row):
     attachment = None
     if isinstance(holder, dict):
         attachment = (holder.get('state'), holder.get('generation'), holder.get('code'), holder.get('reason'))
+    # Even a ready sender can have waiting, stalled or expired work. A cooldown
+    # can also outlast the queue without changing its size or the sender state.
     return (outbound['sender'], outbound.get('reason_code'),
-            connection.get('state'), connection.get('reason_code'), attachment)
+            connection.get('state'), connection.get('reason_code'), attachment,
+            outbound.get('queued'), outbound.get('expired_unsettled'), outbound.get('next_action'),
+            'outbound_queue_stalled' in row.get('alerts', ()))
 
 
 class SummaryCache:
