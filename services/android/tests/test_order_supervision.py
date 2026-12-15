@@ -173,8 +173,16 @@ def test_lost_native_start_receipt_remains_unknown_across_ticks_and_restart_with
     config, record = host(tmp_path, monkeypatch, lose=True)
     with Service(config) as service:
         token = service.lease()
+        # A slow synthetic peer can deliver the bind after its own 200 ms deadline.
+        # Advance only the order clock once the foreground turn has bound the order.
+        order_time = time.time()
+        service.app.state.agents.orders.events.clock = lambda: order_time
         original = service.start(token, goal='native-control')
-        service.finished(original['request_id'])
+        first = service.finished(original['request_id'])
+        assert first['state'] == 'succeeded', first
+        obligation, = rows(service, 'SELECT next_check_at FROM android_order_obligations WHERE task_only=0')
+        assert obligation['next_check_at'] > order_time and not wakes(service)
+        order_time = obligation['next_check_at']
         until(lambda: wakes(service) and wakes(service)[0]['state'] == 'unknown')
         wake = wakes(service)[0]['wake_id']
         assert native_receipt(service, wake)['status'] == 'unknown'
