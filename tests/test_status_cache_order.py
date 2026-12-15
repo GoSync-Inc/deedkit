@@ -126,3 +126,45 @@ def test_late_summary_cannot_restore_a_stale_sender_in_another_window():
     cache.remember(basic, 1, 1, ready)
     assert cache.read(basic, 3) is None
     assert sender(cache.read(detailed, 3)) == 'not_ready'
+
+
+# spec: ANYM-671, ANYM-115, ANYM-865
+@pytest.mark.parametrize('recover', [True, False])
+def test_not_ready_cannot_hide_a_new_connection_or_policy_observation(out, recover):
+    def read(detailed):
+        result = out.store.get_sync_status(out.key, refresh=detailed, include_latency=detailed)
+        row = next(source for source in result['sources'] if source['account'] == 'out-wa')
+        assert row['outbound']['sender'] == 'not_ready'
+        return row['operations']['connection']['state'], row['outbound']['reason_code'], result['cache']['hit']
+
+    out.archive.set_sending('out-wa', False)
+    out.states['out-wa'][0].connection_failed('provider_disconnected')
+    assert read(False) == ('retry_wait', 'sending_disabled', False)
+    if recover:
+        out.connection('out-wa', 'connected', 'provider_ready')
+        expected = ('connected', 'sending_disabled', False)
+    else:
+        out.archive.set_sending('out-wa', True)
+        expected = ('retry_wait', 'provider_disconnected', False)
+    assert read(True) == expected
+    assert read(False) == expected
+
+
+# spec: ANYM-115, ANYM-865, ANYM-937
+def test_cached_overview_tracks_attachment_generation_but_ignores_heartbeat_time(out):
+    from messaging_service.whatsapp_holder import HolderState
+
+    state, _ = out.states['out-wa']
+    holder = HolderState(out.archive, state.account, state.lease)
+
+    def read(generation, detailed=False):
+        holder.holder_observation(state='attached', generation=generation, protocol=1)
+        result = out.store.get_sync_status(out.key, refresh=detailed, include_latency=detailed)
+        row = next(source for source in result['sources'] if source['account'] == 'out-wa')
+        return row['operations']['holder']['generation'], result['cache']['hit']
+
+    assert read(1) == (1, False)
+    assert read(1, detailed=True) == (1, False)
+    assert read(1) == (1, True)
+    assert read(2, detailed=True) == (2, False)
+    assert read(2) == (2, False)

@@ -23,6 +23,19 @@ ENRICHMENT_STATES = ('unconfigured', 'queued', 'leased', 'ready', 'unsupported',
 DOWNLOAD_BASIS = 'current_file_occurrences'
 
 
+def _sender_observation(row):
+    """A policy can keep sending disabled across a reconnect. Ignore heartbeat timestamps."""
+    outbound = row['outbound']
+    operations = row.get('operations', {})
+    connection = operations.get('connection', {})
+    holder = operations.get('holder')
+    attachment = None
+    if isinstance(holder, dict):
+        attachment = (holder.get('state'), holder.get('generation'), holder.get('code'), holder.get('reason'))
+    return (outbound['sender'], outbound.get('reason_code'),
+            connection.get('state'), connection.get('reason_code'), attachment)
+
+
 class SummaryCache:
     """Expiry uses elapsed time. Concurrent refreshes compete by observation time."""
     ttl = 10
@@ -45,7 +58,7 @@ class SummaryCache:
         from .stage_latency import WINDOWS
 
         payload = json.dumps(result)
-        senders = {row['account']: row['outbound']['sender'] for row in result['sources'] if 'outbound' in row}
+        observations = {row['account']: _sender_observation(row) for row in result['sources'] if 'outbound' in row}
         key_id, scope_version, _ = key
         with self.lock:
             # The latency window changes the report, never who can send. Keep compatible
@@ -56,15 +69,15 @@ class SummaryCache:
                 prior = self.entries.get(variant)
                 if prior is None:
                     continue
-                _, prior_at, _, prior_senders = prior
-                if variant != key and prior_senders == senders:
+                _, prior_at, _, prior_observations = prior
+                if variant != key and prior_observations == observations:
                     continue
                 if prior_at > observed_at:
                     return
                 stale.append(variant)
             for variant in stale:
                 del self.entries[variant]
-            self.entries[key] = (started, observed_at, payload, senders)
+            self.entries[key] = (started, observed_at, payload, observations)
             if len(self.entries) > 128:
                 self.entries.popitem(last=False)
 
