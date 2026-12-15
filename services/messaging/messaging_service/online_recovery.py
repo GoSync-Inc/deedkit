@@ -40,7 +40,7 @@ def fingerprint(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def inventory(sources):
+def inventory(sources, readers):
     result = {}
     total = 0
 
@@ -60,7 +60,11 @@ def inventory(sources):
             if path.name.endswith(('-journal', '-wal', '-shm')):
                 raise Changed('online_journal_present')
     for source in sources.values():
-        visit(source['path'])
+        root = source['path']
+        visit(root)
+        # A session file can itself be the configured root. Its journal is a sibling.
+        if root in readers and os.path.lexists(root.with_name(root.name + '-journal')):
+            raise Changed('online_journal_present')
     return result
 
 
@@ -165,7 +169,7 @@ def online_capture(connection, config, temporary, export):
                 versions = {path: version(db) for path, db in readers.items()}
                 if any(db.execute('PRAGMA journal_mode').fetchone() != ('delete',) for db in readers.values()):
                     raise ValueError('unsupported_online_database')
-                before = inventory(sources)
+                before = inventory(sources, readers)
                 if any(before.get(path, ())[:2] != identity for path, identity in identities.items()):
                     raise ValueError('online_database_replaced')
                 if any(path.suffix in ('.sqlite', '.session', '.db') and path not in readers for path in before):
@@ -175,7 +179,7 @@ def online_capture(connection, config, temporary, export):
                 if shutil.disk_usage(temporary).free - sum(before[p][2] for p in paths) < 1024**3:
                     raise RuntimeError('backup_disk_reserve')
                 cut = export(connection)
-                if before != inventory(sources):
+                if before != inventory(sources, readers):
                     raise Changed('online_source_changed')
                 rows = connection.execute('SELECT id,platform FROM accounts WHERE NOT synthetic').fetchall()
                 if {r['id']:r['platform'] for r in rows} != platforms:
@@ -201,7 +205,8 @@ def online_capture(connection, config, temporary, export):
                     shutil.rmtree(destination)
                 if attempt + 1 < ATTEMPTS:
                     time.sleep(min(0.05 * (attempt + 1), max(0, deadline - time.monotonic())))
-                    if reason == 'online_journal_present':
+                    # An exclusive writer can block data_version before inventory sees the journal.
+                    if reason in ('online_journal_present', 'online_sqlite_busy'):
                         # Absence only permits another full attempt, never acceptance of this cut.
                         wait_for_writer(paths, deadline)
     raise Unstable(reason)

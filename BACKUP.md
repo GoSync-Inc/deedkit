@@ -57,7 +57,10 @@ If a journal invalidates a cut, the worker rolls back and discards that cut.
 While a known session database has a rollback journal, the worker checks
 for its presence every 100 ms within the same budget. It holds no SQLite
 read transaction or exported PostgreSQL snapshot while waiting. It never
-removes a source journal. Once the journal disappears, the next attempt
+removes a source journal. The same wait applies if an exclusive writer
+blocks the initial SQLite read and a rollback journal exists. For a session
+file configured as a source, both inventories check its adjacent journal.
+Once the journal disappears, the next attempt
 rechecks the full source tree, SQLite versions and snapshot boundary.
 Exhaustion fails the job with no automatic stop of a collector. Format 2's
 `quiesced` describes the stable recovery set at the cut. The original processes

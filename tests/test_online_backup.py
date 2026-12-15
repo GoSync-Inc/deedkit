@@ -310,3 +310,40 @@ def test_journal_after_export_discards_snapshot_before_waiting(seeded, tmp_path,
     assert (tmp_path / 'restored/telegram-spool/root/pending.json').read_text() == 'changed during wait'
     with closing(sqlite3.connect(tmp_path / 'restored/telegram-session/root/example.session')) as db:
         assert db.execute('SELECT seq FROM example ORDER BY seq').fetchall() == [(1,), (2,)]
+
+
+# spec: ANYM-1009
+@pytest.mark.parametrize('writer_mode', ['exclusive', 'file_root'])
+def test_online_cut_waits_when_inventory_cannot_see_the_journal(seeded, tmp_path, monkeypatch, writer_mode):
+    from types import SimpleNamespace
+    from messaging_service import online_recovery
+    store, *_ = seeded
+    config = recovery_fixture(store, tmp_path)
+    session = tmp_path / 'session/example.session'
+    session.unlink()
+    database_file(session)
+    if writer_mode == 'file_root':
+        config['sources'][0]['path'] = str(session)
+    elapsed = 0
+
+    def wait(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        if elapsed >= 3:
+            writer.commit()
+
+    monkeypatch.setattr(online_recovery, 'time', SimpleNamespace(monotonic=lambda: elapsed, sleep=wait))
+    snap = tmp_path / 'snap'
+    with session_lock(session), closing(sqlite3.connect(session, timeout=0)) as writer:
+        if writer_mode == 'exclusive':
+            # A writer may already hold an exclusive lock when the worker reads data_version.
+            writer.execute('BEGIN EXCLUSIVE')
+        writer.execute('INSERT INTO example VALUES(2)')
+        assert session.with_name(session.name + '-journal').is_file()
+        backup.create_snapshot(store, snap, DUMP, config, online_sqlite=True)
+        assert not writer.in_transaction
+    materialize_recovery(snap, tmp_path / 'restore')
+    root = tmp_path / 'restore/telegram-session/root'
+    restored = root if writer_mode == 'file_root' else root / session.name
+    with closing(sqlite3.connect(restored.as_uri() + '?mode=ro', uri=True)) as db:
+        assert db.execute('SELECT seq FROM example ORDER BY seq').fetchall() == [(1,), (2,)]
