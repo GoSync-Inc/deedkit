@@ -539,6 +539,28 @@ def test_a_structure_database_error_pauses_structure_work_only(clean, tmp_path, 
     assert w.structure.step() is True and row_of(s, 'err-pdf')['state'] == 'ready'
 
 
+# spec: ANYM-851, ANYM-685
+def test_vision_memory_refusal_does_not_delay_document_structure_or_audio(clean, tmp_path):
+    s, _, _ = clean
+    add_media(s); add_document(s, 'waiting-pdf')
+    mini = Mini()
+    worker = make(s, write_config(tmp_path, kinds=('image', 'audio')), mini)
+    worker.kinds = frozenset({'image'})
+    process = worker.processor
+
+    def refuse_vision(files, row, profile):
+        if row['kind'] == 'image':
+            raise ModelBackpressure(30, memory_pressure=True)
+        return process(files, row, profile)
+
+    worker.processor = refuse_vision
+    assert worker.once() and enrichment_state(s, 'lane-image') == 'queued'
+    assert worker.once() and row_of(s, 'waiting-pdf')['state'] == 'ready'
+    lane = EnrichmentWorker(s.pool.conninfo, s.files, worker.config, processor=process, kinds={'audio'})
+    assert lane.once() and enrichment_state(s, 'lane-audio') == 'ready'
+    assert mini.paths == ['/v1/documents/convert', '/v1/audio/transcriptions']
+
+
 # spec: ANYM-851
 @pytest.mark.parametrize('held', ['/chat/completions', '/documents/convert'])
 def test_a_fresh_voice_note_is_sent_at_once_beside_image_and_structure_work(clean, tmp_path, held):

@@ -84,6 +84,18 @@ another one: an indefinite pause (such as `model_auth_failed`) stays, and of two
 wins. It is shown in the published profile state like any pause. A mini that is off therefore costs each worker one
 claim and one refund per scope per cooldown, and no attempt or daily budget.
 
+A 503 with `admission_closed`, `X-Admission-Reason: memory_floor` and a positive integer
+`Retry-After` closes the common memory floor. During that interval (at most 900 seconds),
+another eligible image or document scope using the same URL and model checks the mini's
+unauthenticated `GET /health` before uploading. The request carries no key or file. If admission
+is still closed, the scope gets its own pause of the same length and a refund. An unavailable
+or invalid check defers it for the remaining interval. An open check allows the normal request,
+which still goes through model admission. A cold model can return `memory_low` even when
+the floor is open, so that refusal pauses only the requesting scope.
+
+The worker forgets the shared hint on success or restart. Individual pauses persist in PostgreSQL.
+Result reuse, structure conversion and audio need no extra check.
+
 Readiness events for old attachments carry no message age. While a backlog drains, an agent that needs it looks
 up the message's `sent_at`.
 

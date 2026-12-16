@@ -222,7 +222,8 @@ def process(files,row,profile):
             if not isinstance(code,str) or not re.fullmatch('[a-z_]{1,64}',code):code='model_process_failed'
             if code=='model_backpressure':  # the child could not reach the mini, or the mini said "not now"
                 hint=result.get('retry_after')
-                raise ModelBackpressure(hint if type(hint) in (int,float) else None)
+                raise ModelBackpressure(hint if type(hint) in (int,float) else None,
+                    memory_pressure=result.get('memory_pressure') is True)
             raise ModelError(code)
         result['truncated']=bool(result.get('truncated')) or input_truncated
         return result
@@ -252,6 +253,7 @@ class EnrichmentWorker:
         self.confinement=confinement
         # The kinds this lane claims; profile publication always covers every configured kind (main lane only).
         self.kinds=frozenset(config['profiles'] if kinds is None else kinds)
+        self.memory_until={}
         self.requeueing=False
         self.lock_directory=lock_directory or os.environ.get('PROCESSING_LOCK_DIR','/processing-locks')
         # ANYM-851: the main lane (never the audio lane) also serves structure jobs, alternating with its own kinds.
@@ -618,11 +620,29 @@ class EnrichmentWorker:
                       else (self.enrichment_once,self.structure.step))
         self.structure_turn=not self.structure_turn
         return first() or (not STOP.is_set() and second())
+    def process_claim(self,row,profile):
+        if '_reuse' in row:return {}
+        if profile.get('provider')!='deedkit_inference' or row['kind'] not in ('image','document'):
+            return self.processor(self.files,row,profile)
+        # Only a common floor refusal warrants checking the mini before another
+        # scope uploads. Each scope still observes its own full Retry-After.
+        key=(profile['base_url'],profile['model'])
+        until,delay=self.memory_until.get(key,(0,0))
+        remaining=until-time.monotonic()
+        if remaining>0:profile={**profile,'_memory_probe':(remaining,delay)}
+        try:result=self.processor(self.files,row,profile)
+        except ModelBackpressure as exc:
+            if exc.memory_pressure and type(exc.retry_after) is int and exc.retry_after>0:
+                delay=cooldown_seconds(profile,exc.retry_after)
+                self.memory_until[key]=(time.monotonic()+delay,delay)
+            raise
+        self.memory_until.pop(key,None)
+        return result
     def enrichment_once(self):
         claim=self.claim()
         if not claim:return False
         row,profile=claim
-        try:unwritten=self.write_result(row,{} if '_reuse' in row else self.processor(self.files,row,profile))
+        try:unwritten=self.write_result(row,self.process_claim(row,profile))
         except WorkerStopping:
             self.requeueing=True
             self.requeue(row)
@@ -724,7 +744,10 @@ def main():
             encoded=json.dumps(result,ensure_ascii=False).encode()
             if len(encoded)>MAX_RESULT_BYTES:raise ModelError('model_response_too_large')
             sys.stdout.buffer.write(encoded)
-        except ModelBackpressure as exc:print(json.dumps({'error':exc.code,'retry_after':exc.retry_after}))
+        except ModelBackpressure as exc:
+            answer={'error':exc.code,'retry_after':exc.retry_after}
+            if exc.memory_pressure:answer['memory_pressure']=True
+            print(json.dumps(answer))
         except ModelError as exc:print(json.dumps({'error':exc.code}))
         except Exception:print(json.dumps({'error':'enrichment_failed'}))
         return
