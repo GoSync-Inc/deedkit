@@ -35,6 +35,9 @@ QUERY='could not execute query: ERROR:  '
 DETAIL_TEMPLATES=(
     re.compile(QUERY+OBJECT+r' ".*" (does not exist|already exists)'),
     re.compile(QUERY+r'(extension) ".*" (is not available)'),
+    re.compile(QUERY+r'(could not create unique index) "[^"]+"'),
+    re.compile(QUERY+r'(canceling statement due to lock timeout)'),
+    re.compile(r'(could not read from input file: end of file)'),
     re.compile(r'(COPY failed) for table ".*": ERROR:  .*'),
     re.compile(r'(?:'+QUERY+r')?(permission denied|out of memory|could not extend file|could not write to file|'
                r'deadlock detected|canceling statement due to (?:statement timeout|user request))\b.*'),

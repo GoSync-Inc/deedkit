@@ -413,7 +413,12 @@ and proof evidence outside the helper's writable payload. A failed run's
 `status.json` (and `last-failure.json`, which later busy, idle or verified runs
 keep) adds `diagnostic`: the exception class chain (cause/context, at most four)
 with code frames as `[file, line, function]`, never messages, arguments or
-locals. The service prints the same code and diagnostic as one JSON line to
+locals. A `botocore.exceptions.ClientError` frame group can also contain
+`http_status`, an integer from 400 to 599 taken from the response metadata.
+No headers, request IDs or storage error strings are copied. The frames identify
+the failing step, such as listing objects or reading a receipt. This field does
+not change `storage_unavailable` or the retry policy.
+The service prints the same code and diagnostic as one JSON line to
 stderr (the journal). Two facts make a run's stream and helper visible (ANYM-633).
 `stream_resumes` counts the ranged-GET attempts the full cloud stream used, failed
 ones included. It appears in a verified `status.json` and `last-success.json`, and
@@ -428,7 +433,8 @@ Both reach the journal too, because later runs overwrite the files: the failure 
 carries them, and a verified run prints `status`, `verification_id` and
 `stream_resumes` to stdout. A failed `pg_restore` also adds `detail`: its first
 `pg_restore: error:` line as one fixed phrase (the kind of a missing or existing schema
-object, a COPY failure, a resource category) or `unclassified pg_restore error`,
+object, a COPY failure, a resource category, unexpected end of input, a lock
+timeout or failure to create a unique index) or `unclassified pg_restore error`,
 never a name, message text or row value. The helper writes
 it to `failure-detail.json` beside the unchanged `failure.json`. Before the restore
 the helper creates the fixed roles the schema names (`RESTORE_ROLES`) as NOLOGIN in
