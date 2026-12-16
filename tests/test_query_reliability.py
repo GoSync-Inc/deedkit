@@ -143,14 +143,66 @@ def test_start_now_does_not_skip_an_uncommitted_event_sequence(seeded):
     assert [e['event_sequence'] for e in s.get_updates(a,'during-write')['items']]==[eid]
 
 
-def test_chat_tail_keeps_numeric_telegram_and_opaque_whatsapp_ties(seeded):
+def recent_reply_pair(c,account,incoming,reply):
     from test_conversation_queries import add
+    add(c,incoming,'9',account=account)
+    add(c,reply,'10',account=account,direction='outgoing')
+    # The shared pagination fixture has a fixed date. Keep this tie in the default 14-day attention window.
+    c.execute("""UPDATE messages SET sent_at=date_trunc('second',CURRENT_TIMESTAMP)-interval '1 hour'
+        WHERE id IN (%s,%s)""",(incoming,reply))
+
+
+def recent_group_reply_pair(c,account,prefix):
+    question,answer=prefix+'-question',prefix+'-answer'
+    recent_reply_pair(c,account,question,answer)
+    c.execute('''UPDATE message_metadata SET metadata=metadata||'{"mentions_owner":true}'::jsonb
+        WHERE message=%s''',[question])
+    c.execute('''UPDATE message_metadata SET metadata=metadata||'{"reply_to_provider_id":"9"}'::jsonb
+        WHERE message=%s''',[answer])
+
+
+# spec: ANYM-42, ANYM-277
+@pytest.mark.parametrize('kind,reason',[
+    ('private','ambiguous_message_order'),
+    ('group','ambiguous_attention_reply_order'),
+])
+def test_whatsapp_reply_tie_expires_in_both_card_and_queue(seeded,kind,reason):
+    s,key,_=seeded
+    account='whatsapp-demo-1'
+    with s.pool.connection() as c:
+        c.execute('UPDATE chats SET chat_type=%s WHERE account=%s',(kind,account))
+        if kind=='group':
+            recent_group_reply_pair(c,account,'wa')
+        else:
+            recent_reply_pair(c,account,'wa-question','wa-answer')
+
+    def check(waiting,**window):
+        options=dict(account=account,view='conversation',include_coverage=False,**window)
+        card,=s.list_chats(key,**options)['items']
+        assert card['awaiting_reply'] is waiting
+        assert card['awaiting_reply_confidence']==(reason if waiting else None)
+        queue=s.list_chats(key,awaiting_reply=True,**options)
+        assert queue['awaiting_reply_total']==int(waiting)
+        assert [item['id'] for item in queue['items']]==([card['id']] if waiting else [])
+
+    # The pair starts an hour old. Move both rows across the default 14-day cutoff together.
+    with s.pool.connection() as c:
+        c.execute("UPDATE messages SET sent_at=sent_at-interval '13 days' WHERE id IN ('wa-question','wa-answer')")
+    check(True)
+    check(False,awaiting_reply_days=13)
+    with s.pool.connection() as c:
+        c.execute("UPDATE messages SET sent_at=sent_at-interval '1 day' WHERE id IN ('wa-question','wa-answer')")
+    check(False)
+    check(True,awaiting_reply_days=15)
+    check(True,awaiting_reply_days=0)
+
+
+def test_chat_tail_keeps_numeric_telegram_and_opaque_whatsapp_ties(seeded):
     s,a,b=seeded
     with s.pool.connection() as c:
         c.execute("UPDATE chats SET chat_type='private'")
         for account,prefix in [('telegram-demo','tg'),('whatsapp-demo-1','wa')]:
-            add(c,prefix+'-z-first','9',account=account)
-            add(c,prefix+'-a-second','10',account=account,direction='outgoing')
+            recent_reply_pair(c,account,prefix+'-z-first',prefix+'-a-second')
     rows={row['account']:row for row in s.list_chats(a,include_coverage=False)['items']}
     assert rows['telegram-demo']['last_message_id']=='tg-a-second'
     assert rows['telegram-demo']['awaiting_reply'] is False
@@ -321,17 +373,11 @@ def test_conversation_head_read_ignores_newer_messages_of_other_accounts(seeded,
 
 
 def test_group_reply_heads_keep_telegram_order_and_whatsapp_same_second_uncertainty(seeded):
-    from test_conversation_queries import add
     s,a,b=seeded
     with s.pool.connection() as c:
         c.execute("UPDATE chats SET chat_type='group'")
         for account,prefix in [('telegram-demo','tg'),('whatsapp-demo-1','wa')]:
-            add(c,prefix+'-group-question','9',account=account)
-            add(c,prefix+'-group-answer','10',account=account,direction='outgoing')
-            c.execute('''UPDATE message_metadata SET metadata=metadata||'{"mentions_owner":true}'::jsonb
-                WHERE message=%s''',[prefix+'-group-question'])
-            c.execute('''UPDATE message_metadata SET metadata=metadata||'{"reply_to_provider_id":"9"}'::jsonb
-                WHERE message=%s''',[prefix+'-group-answer'])
+            recent_group_reply_pair(c,account,prefix+'-group')
     rows={r['account']:r for r in s.list_chats(a,view='conversation',include_coverage=False)['items']}
     assert rows['telegram-demo']['awaiting_reply'] is False
     assert rows['telegram-demo']['conversation']['owner_attention']['target_message'] is None

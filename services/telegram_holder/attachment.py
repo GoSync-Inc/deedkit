@@ -12,6 +12,9 @@ from .local_socket import (METHODS, POLICY_EPOCH_BITS, POLICY_TTL, WIRE, close, 
 from .remote import RemoteTelegramClient
 from .wire import RequestRefused, unpack
 
+KEEPALIVE_SECONDS = 15
+
+
 def read_token(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as src:
         info = os.fstat(src.fileno())
@@ -73,27 +76,38 @@ async def attach(directory, account, owner, epoch, *, read_policy):
             entities='entities' in hello['methods'], me=unpack(ready['me']) if 'me' in ready else None)
 
         finishing = asyncio.Event()
+        awaiting_reply = False
 
         async def keepalive():
+            nonlocal awaiting_reply
             revision = 0
             while True:
                 try:
-                    await asyncio.wait_for(finishing.wait(), 15)
+                    await asyncio.wait_for(finishing.wait(), KEEPALIVE_SECONDS)
                 except TimeoutError:
                     pass
                 async with asyncio.timeout(5):
                     revision += 1
                     await write_frame(writer, {'policy': await policy(epoch, read_policy, revision)})
+                    awaiting_reply = True
                     reply = await response(reader)
+                    awaiting_reply = False
                 if finishing.is_set():
                     return
                 if reply.get('reconnect'):
                     raise RequestRefused('holder_reconnect')
 
         async with asyncio.TaskGroup() as tasks:
-            tasks.create_task(keepalive())
+            control = tasks.create_task(keepalive())
             try:
                 yield Attachment(client, ready['generation'], 'updates' in hello['methods'], ready.get('draining', False))
+            except RequestRefused as exc:
+                # The holder closes the data lane before reporting a provider disconnect on
+                # control. Let that in-flight reply finish within its existing timeout.
+                if awaiting_reply and exc.args in (('telegram_holder_frame_invalid',), ('telegram_holder_unavailable',)):
+                    finishing.set()
+                    await asyncio.wait({control})
+                raise
             finally:
                 finishing.set()
     finally:

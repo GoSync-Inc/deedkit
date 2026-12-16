@@ -591,7 +591,7 @@ class Runner(_profiles.StagedProfile):
     def status(self,state,code=None,**detail):
         previous=read_json(self.status_path) if self.status_path.exists() else {}
         data={**previous,'state':state,'updated_at':datetime.now(timezone.utc).isoformat()}
-        for key in ('error_code','error_detail','error_mounts'):data.pop(key,None)
+        for key in ('error_code','error_detail','error_mounts','error_image'):data.pop(key,None)
         if code:data['error_code']=code
         data.update(detail)
         if self.journal:data['id']=self.journal['id']
@@ -772,7 +772,7 @@ class Runner(_profiles.StagedProfile):
             self.resume_if_captured(work)
             info=self.check_worker(self.docker.inspect(self.journal['container']))
             if info is None:raise RuntimeError('backup_container_disappeared')
-            if not info['State']['Running']:raise _profiles.capture_failure(work,self.cfg.get('online_sqlite'))
+            if not info['State']['Running']:raise _profiles.capture_failure(work,self.cfg.get('online_sqlite'),info.get('Image'))
             if self.clock()-started>self.cfg['timeout_seconds']:raise RuntimeError('backup_capture_timeout')
             self.sleep(POLL_SECONDS)
         self.resume_collectors()
@@ -983,7 +983,8 @@ class Runner(_profiles.StagedProfile):
             self.finish(work,result,receipt)
         except BaseException as exc:
             self.status('skipped' if isinstance(exc,Skip) else 'error',str(exc) if str(exc) in SAFE_ERRORS else 'backup_job_failed',
-                        **({'error_detail':exc.detail} if isinstance(exc,(DockerFailure,_profiles.CaptureFailure)) else {}))
+                        **({'error_detail':exc.detail} if isinstance(exc,(DockerFailure,_profiles.CaptureFailure)) else {}),
+                        **({'error_image':exc.image} if isinstance(exc,_profiles.CaptureFailure) and exc.image else {}))
             # A snapshot producer not verified gone still holds the file: the recovery reaps it first, then cleans.
             if self.staged_profile and not (self.journal or {}).get('exec_target') and not (self.journal or {}).get('helper'):
                 try:self.clean_staging()

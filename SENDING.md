@@ -361,6 +361,36 @@ above itself. It needs `send` (and `read` for its preview); files need what
    not connected) and `unknown` (a step may have been delivered: check the chat
    history, never resend). `wait_s` (0–25) waits for the receipts in the call.
 
+After a lost composite response, use the read-only `get_send_status` (gateway
+`messages_get_send_status`) with the original `confirm_token` if supplied,
+otherwise pass the original `request_id` as `parent_request_id`. Use exactly
+one selector. The plain `request_id` selector can match an unrelated direct send.
+If the selector is unavailable or the result is `not_found`, report unknown.
+Never resend to resolve uncertainty.
+
+A recorded parent proves admission only. Check each step's `observed_status`
+when present. Opening a chat does not queue its text. The read never advances
+a pending step. A `replacement_used` match refers to another preview in the same
+lineage, so do not attribute the result to the original target. Delivery stays
+unknown. Only the original key with unchanged access can read the parent.
+
+An expired dispatch can leave the parent and step in `unknown` before the
+worker records its result. A later `observed_status` applies only to that
+step. For example, a confirmed first file leaves a pending second file
+unsent. The parent stays `unknown`. Do not resume or resend the batch.
+
+For a scheduled Telegram submission, `state=succeeded` with
+`detail_state=scheduled` means Telegram accepted at least one step for later.
+The submission keeps that original result. To check publication, read the
+composite status. A step with `recorded_status=scheduled` has a separate
+`observed_status` for its current state. Look for `sent` for published text,
+`succeeded` for a published file, or `scheduled_cancelled` for a cancellation.
+While it still says `scheduled`, report it as scheduled.
+If the cancellation reached the service before the step was collected,
+the submission ends with `state=failed`, `detail_state=scheduled_cancelled`
+and `resumable=false`. The step records `recorded_status=scheduled_cancelled`.
+Ask the owner before scheduling again.
+
 Repeating a call with the same `request_id` or `confirm_token` (with no other
 fields, or with the same payload) reads the record and continues; a different
 payload with that key gets `idempotency_conflict`. Text leaves both tables once

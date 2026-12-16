@@ -1,5 +1,8 @@
 """Read-only sync evidence, scoped by the caller's existing archive permissions."""
+from collections import OrderedDict
 from datetime import datetime, timezone
+import json
+import threading
 
 from .envelope import stable_id
 from .policy import scope_filter
@@ -18,6 +21,69 @@ ENRICHMENT_STATES = ('unconfigured', 'queued', 'leased', 'ready', 'unsupported',
 # download counts each current file occurrence once: ready equals stored_files;
 # current_files sums every state except superseded (replaced older revisions).
 DOWNLOAD_BASIS = 'current_file_occurrences'
+
+
+def _sender_observation(row):
+    """Compare actionable changes across reports, not heartbeat or queue age ticks."""
+    outbound = row['outbound']
+    operations = row.get('operations', {})
+    connection = operations.get('connection', {})
+    holder = operations.get('holder')
+    attachment = None
+    if isinstance(holder, dict):
+        attachment = (holder.get('state'), holder.get('generation'), holder.get('code'), holder.get('reason'))
+    # Even a ready sender can have waiting, stalled or expired work. A cooldown
+    # can also outlast the queue without changing its size or the sender state.
+    return (outbound['sender'], outbound.get('reason_code'), row.get('cooldown_until'),
+            connection.get('state'), connection.get('reason_code'), attachment,
+            outbound.get('queued'), outbound.get('expired_unsettled'), outbound.get('next_action'),
+            'outbound_queue_stalled' in row.get('alerts', ()))
+
+
+class SummaryCache:
+    """Expiry uses elapsed time. Concurrent refreshes compete by observation time."""
+    ttl = 10
+
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.lock = threading.Lock()
+
+    def read(self, key, now):
+        with self.lock:
+            entry = self.entries.get(key)
+            if entry is None or now - entry[0] >= self.ttl:
+                return None
+            self.entries.move_to_end(key)
+        result = json.loads(entry[2])
+        result['cache'] = {'hit': True, 'age_seconds': max(0, round(now - entry[0], 3)), 'max_age_seconds': self.ttl}
+        return result
+
+    def remember(self, key, started, observed_at, result):
+        from .stage_latency import WINDOWS
+
+        payload = json.dumps(result)
+        observations = {row['account']: _sender_observation(row) for row in result['sources'] if 'outbound' in row}
+        key_id, scope_version, _ = key
+        with self.lock:
+            # The latency window changes the report, never who can send. Keep compatible
+            # reports warm, but don't let a late refresh reintroduce an older verdict.
+            stale = []
+            for window in (None, *WINDOWS):
+                variant = (key_id, scope_version, window)
+                prior = self.entries.get(variant)
+                if prior is None:
+                    continue
+                _, prior_at, _, prior_observations = prior
+                if variant != key and prior_observations == observations:
+                    continue
+                if prior_at > observed_at:
+                    return
+                stale.append(variant)
+            for variant in stale:
+                del self.entries[variant]
+            self.entries[key] = (started, observed_at, payload, observations)
+            if len(self.entries) > 128:
+                self.entries.popitem(last=False)
 
 
 def _latest(previous, value):
@@ -365,9 +431,44 @@ def _eligibility(c, accounts, claims):
     return result
 
 
+ACCOUNT_SQL = '''SELECT a.id AS account,statement_timestamp() AS status_at,a.platform,h.status,h.detail_code,h.cooldown_until,
+    h.updated_at,h.discovery_started_at,h.discovery_completed_at,h.discovery_count,h.discovery_limited,'''+identity_safe('h.operations')+''' AS operations,
+    l.expires_at AS collector_lease_until,
+    s.last_ingest_at,s.detail_code AS archive_detail_code,
+    k.host_id AS claim_host_id,k.holder_kind AS claim_holder_kind,k.generation AS claim_generation,
+    k.seen_at AS claim_seen_at,k.released_at AS claim_released_at,k.restore_hold AS claim_restore_hold,
+    k.waiting_host_id AS claim_waiting_host_id
+    FROM accounts a LEFT JOIN collector_health h ON h.account=a.id
+    LEFT JOIN source_status s ON s.account=a.id
+    LEFT JOIN collector_leases l ON l.account=a.id
+    LEFT JOIN session_claims k ON k.account=a.id
+    WHERE a.id=ANY(%s) ORDER BY a.id'''
+
+
+def _account_sources(c, accounts):
+    # A handover may commit during the archive scans. Read connection, lease,
+    # policy and queue together, with a single cutoff even for expiring jobs.
+    from . import outgoing
+    query = f'''SELECT s.*,to_jsonb(q) AS queue FROM ({ACCOUNT_SQL}) s
+        JOIN ({outgoing.OUTBOUND_SQL}) q USING(account) ORDER BY s.account'''
+    try:
+        with c.transaction():
+            previous = c.execute("SELECT current_setting('statement_timeout') AS v").fetchone()['v']
+            c.execute("SELECT set_config('statement_timeout','2000',true)")
+            sources = c.execute(query, (accounts, accounts)).fetchall()
+            c.execute("SELECT set_config('statement_timeout',%s,true)", (previous,))
+        outbound = {row['account']: outgoing.outbound_block(row, row.pop('queue')) for row in sources}
+    except Exception:
+        # ANYM-671: a slow or unavailable queue cannot hide the rest of the status.
+        sources = c.execute(ACCOUNT_SQL, (accounts,)).fetchall()
+        outbound = {account: dict(outgoing.UNAVAILABLE) for account in accounts}
+    return sources, outbound
+
+
 def get_sync_status(c, p, claims=None):
     """The account summary. `claims` (a dict) receives, by account, the queued or leased job rows with their download
     claim for an unscoped principal (ANYM-917), so the latency block's download wait reads no second pass."""
+    observed_at = datetime.now(timezone.utc)
     where, args = scope_filter(p, alias='c', chat_column='id')
     catalog = c.execute('SELECT c.account,c.id,a.platform FROM chats c JOIN accounts a ON a.id=c.account WHERE '+where, args).fetchall()
     catalogs = {}
@@ -381,47 +482,30 @@ def get_sync_status(c, p, claims=None):
         min(m.sent_at) AS oldest_message_at,max(m.sent_at) AS newest_message_at
         FROM messages m WHERE '''+where+' GROUP BY m.account', args)}
     scoped = p['chat_ids'] is not None
-    if scoped:
-        # No collector_health/source_status read for a chat-restricted principal.
-        sources = [catalogs[k] for k in sorted(catalogs)]
-    else:
-        sources = c.execute('''SELECT a.id AS account,a.platform,h.status,h.detail_code,h.cooldown_until,
-            h.updated_at,h.discovery_started_at,h.discovery_completed_at,h.discovery_count,h.discovery_limited,'''+identity_safe('h.operations')+''' AS operations,
-            l.expires_at AS collector_lease_until,
-            s.last_ingest_at,s.detail_code AS archive_detail_code,
-            k.host_id AS claim_host_id,k.holder_kind AS claim_holder_kind,k.generation AS claim_generation,
-            k.seen_at AS claim_seen_at,k.released_at AS claim_released_at,k.restore_hold AS claim_restore_hold,
-            k.waiting_host_id AS claim_waiting_host_id
-            FROM accounts a LEFT JOIN collector_health h ON h.account=a.id
-            LEFT JOIN source_status s ON s.account=a.id
-            LEFT JOIN collector_leases l ON l.account=a.id
-            LEFT JOIN session_claims k ON k.account=a.id
-            WHERE a.id=ANY(%s) ORDER BY a.id''', (p['accounts'],)).fetchall()
+    accounts = [] if scoped else p['accounts']
+    if accounts or catalogs:
+        checkpoints = _checkpoints(c, p, {row['id'] for row in catalog})
+        tallies = {}
+        claims = None if scoped else ({} if claims is None else claims)
+        downloads, files = _files(c, p, tallies=tallies, claims=claims)
+    if accounts:
+        eligibility = _eligibility(c, accounts, claims)
+        conflicts = grouped(c, 'account', accounts)
+        from .conflict_reevaluation import status as reevaluation_status
+        reevaluations = reevaluation_status(c, accounts)
+        sources, outbound = _account_sources(c, accounts)
+        if sources:
+            # Date the sender verdict at its SQL snapshot, before optional latency work.
+            observed_at = sources[0]['status_at'].astimezone(timezone.utc)
         for row in sources:
             row['catalog_chats'] = catalogs.get(row['account'], {}).get('catalog_chats', 0)
             # ANYM-914: which host owns the provider session (random host IDs, a generation and times only).
             owner = {key: row.pop('claim_'+key) for key in
                      ('host_id', 'holder_kind', 'generation', 'seen_at', 'released_at', 'restore_hold', 'waiting_host_id')}
             row['session_owner'] = owner if owner['generation'] is not None else None
-    if sources:
-        checkpoints = _checkpoints(c, p, {row['id'] for row in catalog})
-        tallies = {}
-        claims = None if scoped else ({} if claims is None else claims)
-        downloads, files = _files(c, p, tallies=tallies, claims=claims)
-    conflicts = {}
-    reevaluations = {}
-    eligibility = {}
-    if sources and not scoped:
-        eligibility = _eligibility(c, [row['account'] for row in sources], claims)
-        # The archive detail code is sticky once any conflict was observed; the
-        # alert follows conflicts which are still unresolved.
-        conflicts = grouped(c, 'account', [row['account'] for row in sources])
-        from .conflict_reevaluation import status as reevaluation_status
-        reevaluations = reevaluation_status(c, [row['account'] for row in sources])
-    outbound = {}
-    if sources and not scoped:
-        from .outgoing import outbound_status
-        outbound = outbound_status(c, [row['account'] for row in sources])
+    else:
+        # No collector_health/source_status read for a chat-restricted principal.
+        sources = [catalogs[k] for k in sorted(catalogs)] if scoped else []
     deletion_status = {}
     if sources and not scoped:
         from .message_purge import deletions
@@ -464,7 +548,8 @@ def get_sync_status(c, p, claims=None):
         row['files'] = files.get(account) or empty_files()
         row['files']['download'] = {**dict.fromkeys(DOWNLOAD_STATES, 0), **downloads.get(account, {})}
         if not scoped:
-            row['operations']=operations(row,row['history'],row['files'],eligibility=eligibility.get(account))
+            at = row.pop('status_at')
+            row['operations']=operations(row,row['history'],row['files'],now=at,eligibility=eligibility.get(account))
             row['liveness']=liveness(row['operations'])
             row['freshness']=freshness(row['history'].get('last_scan_at'),operational=row['operations'])
             row['outbound']=outbound[account]
@@ -480,11 +565,11 @@ def get_sync_status(c, p, claims=None):
             # ANYM-812: one verdict under the current policy; account-wide, so never for a chat-scoped key.
             from . import coverage
             lease = row.get('collector_lease_until')
-            lease_live = lease is not None and lease > datetime.now(timezone.utc)
+            lease_live = lease is not None and lease > at
             codes = ((health or {}).get('accounts') or {}).get(account, {}).get('codes', [])
             row['coverage'] = coverage.block(row, row['platform'], row['files'], tallies.get(account) or coverage.empty_tally(),
                 eligibility.get(account), codes, lease_live)
-    return {'scope': 'permitted_chats' if scoped else 'permitted_accounts',
+    return {'scope': 'permitted_chats' if scoped else 'permitted_accounts', 'observed_at': observed_at,
             'coverage': 'partial', 'sources': sources,
             # Account-wide queue facts: never for a chat-restricted principal (ANYM-785).
             'enrichment_health': health}
