@@ -407,3 +407,59 @@ def test_expired_rows_and_a_disconnected_sender_give_both_instructions(out):
     owner = out.outbound('out-wa')
     assert 'even once the account is back' in owner['next_action'] and 'Tell the owner' in owner['next_action']
     assert 'out-wa' in owner['next_action'] and 'same thing again' in owner['next_action']
+
+
+# spec: ANYM-115, ANYM-937, ANYM-938
+@pytest.mark.parametrize('account', ['out-tg', 'out-wa'])
+def test_expired_attachment_is_historical_even_before_lease_takeover(out, account):
+    out.sql("""UPDATE collector_health SET operations=jsonb_set(operations,'{holder}',
+        '{"state":"attached","generation":7}') WHERE account=%s""", account)
+    assert out.status(account)['operations']['holder']['state'] == 'attached'
+    out.archive.release(account, *out.states[account][0].lease)
+    result = out.status()
+    row = next(item for item in result['sources'] if item['account'] == account)
+    holder = row['operations']['holder']
+    assert holder['state'] == 'unconfirmed' and holder['reported_state'] == 'attached'
+    assert holder['generation'] == 7 and not row['liveness']['connected']
+    compact = render('get_sync_status', result, 'compact')
+    summary = next(item for item in compact['sources'] if item['account'] == account)
+    assert summary['operations']['holder']['state'] == 'unconfirmed'
+
+
+# spec: ANYM-115, ANYM-937, ANYM-938
+@pytest.mark.parametrize('phase', ['connecting', 'blocked', 'retry_wait'])
+def test_successor_drops_old_attachment_without_changing_the_connection_gate(out, phase):
+    account = 'out-wa'
+    deadline = '2099-01-01T00:00:00+00:00' if phase == 'retry_wait' else None
+    out.connection(account, phase, 'provider_temporarily_unavailable', retry_at=deadline)
+    out.sql("""UPDATE collector_health SET operations=jsonb_set(operations,'{holder}',
+        '{"state":"attached","generation":7}') WHERE account=%s""", account)
+    before = out.status(account)['operations']['connection']
+    out.archive.release(account, *out.states[account][0].lease)
+    lease = ('successor', out.archive.acquire(account, 'successor'))
+    try:
+        after = out.status(account)['operations']
+        assert after['connection'] == before
+        assert 'holder' not in after
+    finally:
+        out.archive.release(account, *lease)
+
+
+# spec: ANYM-115, ANYM-938, ANYM-896
+def test_recorded_disconnect_keeps_its_window_and_retry_deadline_on_takeover(out):
+    account = 'out-tg'
+    state, _ = out.states[account]
+    state.telegram_holder = {'state': 'disconnected', 'generation': 7, 'code': 'provider_disconnected',
+                             'reason': 'session_window', 'planned_end': '2099-01-01T00:00:00+00:00'}
+    state.connection_failed('provider_disconnected')
+    before = out.status(account)['operations']
+    out.archive.release(account, *state.lease)
+    assert out.status(account)['operations']['holder'] == before['holder']
+    lease = ('successor', out.archive.acquire(account, 'successor'))
+    try:
+        after = out.status(account)['operations']
+        assert after['holder'] == before['holder']
+        assert after['connection']['retry_at'] == before['connection']['retry_at']
+        assert after['connection']['state'] == 'retry_wait'
+    finally:
+        out.archive.release(account, *lease)

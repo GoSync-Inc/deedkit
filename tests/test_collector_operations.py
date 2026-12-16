@@ -791,3 +791,29 @@ def test_shutdown_while_terminal_blocked_does_not_clear_gate_on_restart(wa):
     asyncio.run(check())
     assert calls==[]
     assert source(w,s)['operations']['connection']['state']=='blocked'
+
+
+# spec: ANYM-275, ANYM-115
+@pytest.mark.parametrize('reason', ['provider_disconnected', 'provider_reconnected',
+                                    'read_state_write_failed', 'app_state_sync_error'])
+def test_whatsapp_read_gap_is_not_reported_as_a_deletion(wa, reason):
+    w, s, _ = wa
+    w.state.apply(capture(event(1)))
+    w.state.phase('connection', 'connected', 'provider_ready')
+    w.events_spool.put({'kind': 'read_state_gap', 'account': w.account, 'reason': reason,
+                        'observed_at': datetime.now(timezone.utc).isoformat()})
+    asyncio.run(w.drain_captures([w.events_spool], [w.history_spool]))
+    row = source(w, s)
+    last = row['operations']['live_capture']['last_commit']
+    assert row['liveness']['last_live_event_origin'] == last['origin'] == 'read_state_gap'
+    assert last['reason_code'] == reason
+    limited = source(w, s, [stable_id('chat', w.account, '123@c.us')])
+    assert 'operations' not in limited and 'liveness' not in limited
+
+    w.events_spool.put({'kind': 'whatsapp_delete', 'account': w.account, 'chat': '123@c.us',
+                        'ids': [event(1)['messageId']], 'observed_at': datetime.now(timezone.utc).isoformat()})
+    asyncio.run(w.drain_captures([w.events_spool], [w.history_spool]))
+    row = source(w, s)
+    last = row['operations']['live_capture']['last_commit']
+    assert row['liveness']['last_live_event_origin'] == last['origin'] == 'deletion'
+    assert 'reason_code' not in last
