@@ -17,6 +17,7 @@ import time
 
 from psycopg.types.json import Jsonb
 
+from .holder_status import PLANNED_STOP_FILE as PLANNED_STOP_FILE, planned_stop
 from .whatsapp_collector import ProviderOperationError,WhatsAppCollector,WhatsAppState,WhatsmeowProvider
 
 # The collector's protocol range: it supports at least the previous holder protocol (COLLECTORS.md).
@@ -32,8 +33,6 @@ FRAME_LIMIT=1024*1024+1
 LANE_QUEUE=4
 # The policy version is the lease epoch in the high bits: a successor collector's versions are always newer.
 POLICY_CHANGE_BITS=20
-# ANYM-896 criterion 6: production.py writes it before it stops the holder for a session window.
-PLANNED_STOP_FILE='.planned-stop'
 DISCONNECT_REASONS=frozenset({'holder_restart','session_window','policy_expired','provider'})
 PROTOCOL_REFUSALS=frozenset({'holder_protocol_unsupported','collector_protocol_unsupported'})
 # Refusals that pass: the holder is starting, restarting (a new token) or still serving the predecessor.
@@ -84,20 +83,6 @@ def read_token(directory):
     finally:os.close(fd)
     if not re.fullmatch(r'[0-9a-f]{32,128}',token):raise HolderRefused('holder_unavailable')  # written right now
     return token
-
-
-def planned_stop(directory,attached_at):
-    """`(session_window, planned_end)` from a marker written after this attachment began, else holder_restart."""
-    try:
-        path=Path(directory)/PLANNED_STOP_FILE
-        info=path.lstat()
-        if not stat.S_ISREG(info.st_mode) or info.st_size>1024 or info.st_mtime<attached_at:return 'holder_restart',None
-        value=json.loads(path.read_text())
-        end=value.get('planned_end') if isinstance(value,dict) and value.get('reason')=='session_window' else None
-        if not isinstance(end,str) or len(end)>40:return 'holder_restart',None
-        from datetime import datetime
-        return 'session_window',datetime.fromisoformat(end).isoformat()
-    except (OSError,ValueError,TypeError):return 'holder_restart',None
 
 
 class Lane:

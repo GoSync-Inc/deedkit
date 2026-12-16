@@ -191,3 +191,159 @@ def test_active_writer_can_commit_during_copy_verification_without_invalidating_
     assert commits == [True]
     with closing(sqlite3.connect(tmp_path / 'restore/telegram-session/root/example.session')) as db:
         assert db.execute('SELECT seq FROM example').fetchall() == [(1,)]
+
+
+# spec: ANYM-1009
+@pytest.mark.parametrize('hold_seconds,budget', [(2, 120), (60, 120), (2, 1)])
+def test_online_cut_waits_for_a_short_journal_but_never_copies_it(seeded, tmp_path, monkeypatch, hold_seconds, budget):
+    from types import SimpleNamespace
+    from messaging_service import online_recovery
+    store, *_ = seeded
+    config = recovery_fixture(store, tmp_path)
+    session = tmp_path / 'session/example.session'
+    session.unlink()
+    database_file(session)
+    delays, cuts = [], []
+    export = backup.export_snapshot
+
+    def capture(connection):
+        cuts.append(export(connection))
+        return cuts[-1]
+
+    def wait(seconds):
+        delays.append(seconds)
+        if sum(delays) >= hold_seconds:
+            writer.commit()
+
+    monkeypatch.setattr(online_recovery, 'time', SimpleNamespace(monotonic=lambda: sum(delays), sleep=wait))
+    monkeypatch.setattr(online_recovery, 'MAX_SECONDS', budget)
+    monkeypatch.setattr(backup, 'export_snapshot', capture)
+    snap = tmp_path / 'snap'
+    with session_lock(session), closing(sqlite3.connect(session, timeout=0)) as writer:
+        writer.execute('INSERT INTO example VALUES(2)')
+        assert session.with_name(session.name + '-journal').is_file()
+        if hold_seconds >= budget:
+            with pytest.raises(online_recovery.Unstable) as failure:
+                backup.create_snapshot(store, snap, DUMP, config, online_sqlite=True)
+            assert failure.value.detail == 'online_journal_timeout'
+            assert writer.in_transaction and not cuts and not snap.exists()
+            assert sum(delays) == pytest.approx(budget)
+            return
+        backup.create_snapshot(store, snap, DUMP, config, online_sqlite=True)
+        assert len(cuts) == 1 and not writer.in_transaction
+        materialize_recovery(snap, tmp_path / 'restored')
+        restored = tmp_path / 'restored/telegram-session/root/example.session'
+        assert not restored.with_name(restored.name + '-journal').exists()
+        with closing(sqlite3.connect(restored)) as db:
+            assert db.execute('SELECT seq FROM example ORDER BY seq').fetchall() == [(1,), (2,)]
+
+
+# spec: ANYM-1009, ANYM-125, ANYM-126
+def test_busy_session_does_not_export_or_exhaust_local_cuts_while_waiting(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from messaging_service import backup_worker, online_recovery
+    session = tmp_path / 'busy.session'
+    database_file(session)
+    source = {'session': {'path': tmp_path}}
+    monkeypatch.setattr(online_recovery, 'recovery_sources', lambda *_: ({'example': session}, source))
+    elapsed = 0
+    rollbacks = []
+
+    def wait(seconds):
+        nonlocal elapsed
+        assert 0 < seconds <= 1
+        elapsed += seconds
+
+    monkeypatch.setattr(online_recovery, 'time', SimpleNamespace(monotonic=lambda: elapsed, sleep=wait))
+    connection = SimpleNamespace(rollback=lambda: rollbacks.append(elapsed))
+    with closing(sqlite3.connect(session, timeout=0)) as writer:
+        writer.execute('INSERT INTO example VALUES(2)')
+        with pytest.raises(online_recovery.Unstable) as failure:
+            online_recovery.online_capture(connection, {}, tmp_path, lambda _: pytest.fail('unexpected export'))
+        work = tmp_path / '20260101T000000Z-1234567890abcdef'
+        work.mkdir()
+        backup_worker.record_capture_error(work, work.name, failure.value)
+        reason = backup_runner._profiles.capture_failure(work, True, 'private-tag')
+        assert reason.detail == 'online_journal_timeout' and reason.image is None
+        assert not hasattr(backup_runner._profiles.capture_failure(work, False), 'detail')
+        assert elapsed == pytest.approx(online_recovery.MAX_SECONDS)
+        assert rollbacks == [0]
+        assert writer.in_transaction and session.with_name(session.name + '-journal').is_file()
+        writer.commit()
+
+
+# spec: ANYM-1009
+def test_journal_after_export_discards_snapshot_before_waiting(seeded, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from messaging_service import online_recovery
+    store, *_ = seeded
+    config = recovery_fixture(store, tmp_path)
+    session = tmp_path / 'session/example.session'
+    session.unlink()
+    database_file(session)
+    spool = tmp_path / 'spool/pending.json'
+    export = backup.export_snapshot
+    cuts = []
+    elapsed = 0
+
+    def race(connection):
+        cut = export(connection)
+        cuts.append(connection)
+        if len(cuts) == 1:
+            writer.execute('INSERT INTO example VALUES(2)')
+        return cut
+
+    def wait(seconds):
+        nonlocal elapsed
+        assert cuts[0].info.transaction_status.name == 'IDLE'
+        elapsed += seconds
+        if elapsed >= 36 and writer.in_transaction:
+            spool.write_text('changed during wait')
+            writer.commit()
+
+    monkeypatch.setattr(online_recovery, 'time', SimpleNamespace(monotonic=lambda: elapsed, sleep=wait))
+    monkeypatch.setattr(backup, 'export_snapshot', race)
+    with session_lock(session), closing(sqlite3.connect(session, timeout=0)) as writer:
+        backup.create_snapshot(store, tmp_path / 'snap', DUMP, config, online_sqlite=True)
+        assert len(cuts) == 2 and not writer.in_transaction
+    materialize_recovery(tmp_path / 'snap', tmp_path / 'restored')
+    assert (tmp_path / 'restored/telegram-spool/root/pending.json').read_text() == 'changed during wait'
+    with closing(sqlite3.connect(tmp_path / 'restored/telegram-session/root/example.session')) as db:
+        assert db.execute('SELECT seq FROM example ORDER BY seq').fetchall() == [(1,), (2,)]
+
+
+# spec: ANYM-1009
+@pytest.mark.parametrize('writer_mode', ['exclusive', 'file_root'])
+def test_online_cut_waits_when_inventory_cannot_see_the_journal(seeded, tmp_path, monkeypatch, writer_mode):
+    from types import SimpleNamespace
+    from messaging_service import online_recovery
+    store, *_ = seeded
+    config = recovery_fixture(store, tmp_path)
+    session = tmp_path / 'session/example.session'
+    session.unlink()
+    database_file(session)
+    if writer_mode == 'file_root':
+        config['sources'][0]['path'] = str(session)
+    elapsed = 0
+
+    def wait(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        if elapsed >= 3:
+            writer.commit()
+
+    monkeypatch.setattr(online_recovery, 'time', SimpleNamespace(monotonic=lambda: elapsed, sleep=wait))
+    snap = tmp_path / 'snap'
+    with session_lock(session), closing(sqlite3.connect(session, timeout=0)) as writer:
+        if writer_mode == 'exclusive':
+            # A writer may already hold an exclusive lock when the worker reads data_version.
+            writer.execute('BEGIN EXCLUSIVE')
+        writer.execute('INSERT INTO example VALUES(2)')
+        assert session.with_name(session.name + '-journal').is_file()
+        backup.create_snapshot(store, snap, DUMP, config, online_sqlite=True)
+        assert not writer.in_transaction
+    materialize_recovery(snap, tmp_path / 'restore')
+    root = tmp_path / 'restore/telegram-session/root'
+    restored = root if writer_mode == 'file_root' else root / session.name
+    with closing(sqlite3.connect(restored.as_uri() + '?mode=ro', uri=True)) as db:
+        assert db.execute('SELECT seq FROM example ORDER BY seq').fetchall() == [(1,), (2,)]

@@ -877,6 +877,7 @@
  },
  "synthetic": true,
  "tool_manifest": {
+  "composite_receipts": true,
   "discovery_action": "refresh_connection_if_tools_list_differs",
   "names": [
    "ack_subscription_events",

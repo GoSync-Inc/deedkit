@@ -15,8 +15,6 @@ import re
 import secrets
 import time
 import json
-import threading
-from collections import OrderedDict
 from uuid import UUID
 
 import psycopg
@@ -343,9 +341,9 @@ def serial(rows):
 class Store:
     def __init__(self, dsn: str, files: Path, public_url: str):
         from .security_logging import redact_library_logs
+        from .sync_status import SummaryCache
         redact_library_logs()
-        self._status_cache=OrderedDict()
-        self._status_cache_lock=threading.Lock()
+        self._status_cache=SummaryCache()
         self.files = files.resolve()
         self.public_url = public_url.rstrip('/')
         # Keepalives and tcp_user_timeout turn a half-open connection into a
@@ -627,11 +625,10 @@ class Store:
             return advance(self,c,p,intent_id,open_chat=open_grants(arguments),
                            files=arguments.get('allow_files') is not False)
 
-    def get_send_status(self,token,send_id=None,request_id=None):
-        from .outgoing import status
+    def get_send_status(self,token,send_id=None,request_id=None,parent_request_id=None,confirm_token=None):
+        from .send_intent import status
         with self.authorized(token,'get_send_status') as (c,p):
-            # A send_id call keeps the old call shape; only a request_id lookup (ANYM-736) names it.
-            return status(c,p,send_id) if request_id is None else status(c,p,send_id,request_id)
+            return status(self,c,p,send_id,request_id,parent_request_id,confirm_token)
 
     def prepare_file_upload(self,token,account,chat_id,filename,mime,bytes,sha256,request_id):
         from .uploads import prepare
@@ -803,26 +800,19 @@ class Store:
                 targets(p,[chat_id]);return serial(data[chat_id])
             if from_time or to_time:raise APIError('chat_required')
             cache_key=(p['key_id'],p['scope_version'],latency_window_h if include_latency else None)
-            now=time.monotonic()
-            with self._status_cache_lock:
-                cached=self._status_cache.get(cache_key)
-                if not refresh and cached and now-cached[0]<10:
-                    self._status_cache.move_to_end(cache_key)
-                    result=json.loads(cached[1])
-                    result['cache']={'hit':True,'age_seconds':round(now-cached[0],3),'max_age_seconds':10}
-                    return result
+            started=time.monotonic()
+            if not refresh:
+                cached=self._status_cache.read(cache_key,started)
+                if cached is not None:return cached
             claims={} if include_latency and p['chat_ids'] is None else None
-            result=serial(get_sync_status(c,p,claims))
+            summary=get_sync_status(c,p,claims)
+            result=serial(summary)
             if include_latency:
                 # Bounded, read-only and degraded per stage group; it never fails the summary (ANYM-865). The summary's
                 # job pass gives the download wait of an unscoped key (ANYM-917).
                 result.update(serial(stage_latency.read(c,p,latency_window_h,owner=(p['id'],p['key_id']),claims=claims)))
-            result['observed_at']=datetime.now(timezone.utc).isoformat()
-            with self._status_cache_lock:
-                self._status_cache[cache_key]=(time.monotonic(),json.dumps(result))
-                self._status_cache.move_to_end(cache_key)
-                if len(self._status_cache)>128:self._status_cache.popitem(last=False)
-            result['cache']={'hit':False,'age_seconds':0,'max_age_seconds':10}
+            self._status_cache.remember(cache_key,started,summary['observed_at'],result)
+            result['cache']={'hit':False,'age_seconds':0,'max_age_seconds':self._status_cache.ttl}
             return result
 
     def resolve_reference(self,token,account,provider_chat_id,provider_message_id=''):

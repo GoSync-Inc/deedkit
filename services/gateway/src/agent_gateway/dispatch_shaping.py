@@ -5,7 +5,7 @@ import re
 from platform_contracts.agent import MAX_CANDIDATES, PLACEHOLDER_REQUEST_ID, validate_candidate
 from .adapters.calls import receipt_reference
 
-from .catalog import routed, caller_tool, conversation_only
+from .catalog import routed, caller_tool, composite_receipts, conversation_only
 from .diagnostics import manifest_summary
 from .policy import Denied
 from .sections import capabilities_view, negotiation_calls, subscription_blocks
@@ -35,17 +35,34 @@ CALENDAR_CONSTRAINTS = {
 }
 
 
-def send_recovery(detail, values, qualify):
-    """Only the caller's action key can find this send. The HTTP request_id is a trace ID."""
+def send_recovery(detail, values, operation, caps, qualify):
+    """Point to a read, never to a call which could advance the parent or consume a preview."""
+    composite = operation == "messages_send"
+    if composite:
+        if values.get("dry_run") or not composite_receipts(caps):
+            return detail
+        # A consumed token takes precedence even if the caller also gave an unrelated request_id.
+        if values.get("confirm_token") is not None:
+            if not 1 <= len(values["confirm_token"]) <= 256:
+                return detail
+            step = {"tool": "get_send_status", "arguments": {}, "caller_supplies": ["confirm_token"]}
+            lookup = qualify({"next_call": step})
+            if "next_call" not in lookup:
+                return detail
+            return {**lookup, "hint": "Read status with your original confirm_token. Never resend, even on not_found.",
+                    **detail}
+    elif operation != "send_message":
+        return detail
     key = values.get("request_id")
     if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{8,128}", key) or key.startswith("agent-child:"):
         return detail
-    step = {"tool": "get_send_status", "arguments": {"request_id": key}, "caller_supplies": []}
+    field = "parent_request_id" if composite else "request_id"
+    step = {"tool": "get_send_status", "arguments": {field: key}, "caller_supplies": []}
     lookup = qualify({"next_call": step})
     if "next_call" not in lookup:
         return detail
     # Present the actionable key before the HTTP diagnostics to readers of the serialized error.
-    hint = ("Check status once using next_call.arguments.request_id exactly as given. "
+    hint = (f"Check status once using next_call.arguments.{field} exactly as given. "
             "Any top-level request_id is only an HTTP trace. Never resend, even on not_found.")
     return {**lookup, "hint": hint, **detail}
 
