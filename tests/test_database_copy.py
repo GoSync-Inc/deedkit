@@ -826,11 +826,12 @@ def test_a_planted_symlink_is_never_followed_or_removed_through(tmp_path):
     (target / "keep").write_text("synthetic")
     (tmp_path / "state").mkdir(mode=0o700)
     root = p.copies_root(tmp_path / "state", create=True)
-    (root / stamp(60)).symlink_to(target)
+    planted = root / stamp(60)
+    planted.symlink_to(target)
     assert p.expire_copies(tmp_path / "state") == [] and p.reconcile_copies(tmp_path / "state") == ([], [])
     assert (target / "keep").exists()
     with pytest.raises(FileExistsError):
-        p.new_file(root / stamp(60))
+        p.new_file(planted)
     other = tmp_path / "other"
     other.mkdir()
     (other / p.COPIES).symlink_to(target)
