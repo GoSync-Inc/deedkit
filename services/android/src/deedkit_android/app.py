@@ -340,7 +340,15 @@ def create_app(config_path, agent_url=None):
                     raise Refused('forbidden', 403)
                 if devices.locks[device].locked():
                     raise store.refusal('device_busy', owner, device)
+                helper = 'stopped'
+                if devices.ui:  # its on-device server blocks every other screen reader (DK-106)
+                    try:
+                        await devices.ui.close(device)
+                    except Refused:
+                        helper = 'cleanup_pending'  # the marker stays; the next phone operation fences it first
             result = store.reserve(owner, device, args["action"], args["session_id"], args["seconds"])
+            if args['action'] == 'release' and helper != 'stopped':
+                result['ui_helper'] = helper
             if args['action'] == 'release':
                 await request.app.state.agents.supervision.released(owner, device, args['session_id'])
         elif operation == "observe":
