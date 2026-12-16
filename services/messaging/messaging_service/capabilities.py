@@ -111,7 +111,7 @@ def capabilities(self, token, detail='full', sections=None):
         expires_at=p['key_expires_at']
         admission={'service': 'anymsg', 'version': __version__, 'build': _store.build(),
             'tool_manifest':{'version':__version__,'names':sorted(OPERATION_PERMISSIONS.keys()-{'download'}),
-                'discovery_action':'refresh_connection_if_tools_list_differs',
+                'composite_receipts':True,'discovery_action':'refresh_connection_if_tools_list_differs',
                 'rest_fallback':'POST /v1/{tool_name} with the same bearer and JSON parameters'},
             'principal': p['id'], 'scope_version': p['scope_version'],
             'credential_id':str(p['key_id']), 'permissions':p['permissions'],

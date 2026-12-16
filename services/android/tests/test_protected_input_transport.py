@@ -73,9 +73,12 @@ def fixture(tmp_path, *, response=True, lost_reply=False, delay_reply=False, **w
 
     def serve():
         with server:
-            server.settimeout(0.2)
-            data = bytearray()
             try:
+                # Preflight may still be journaling. run() closes the peer even on refusal.
+                data = bytearray(server.recv(4096))
+                if not data:
+                    return
+                server.settimeout(0.2)
                 while b'\r\n\r\n' not in data:
                     chunk = server.recv(4096)
                     if not chunk:
@@ -85,7 +88,10 @@ def fixture(tmp_path, *, response=True, lost_reply=False, delay_reply=False, **w
                 size = int(next(line.split(b':', 1)[1] for line in headers.split(b'\r\n')
                                 if line.lower().startswith(b'content-length:')))
                 while len(body) < size:
-                    body.extend(server.recv(4096))
+                    chunk = server.recv(4096)
+                    if not chunk:
+                        return
+                    body.extend(chunk)
                 received.append(json.loads(body))
                 if lost_reply:
                     return
@@ -262,3 +268,25 @@ def test_unsupported_target_never_reads_value_and_postcondition_cannot_resume_wr
     fx[4].sensitive_field_gone = changed_question
     result = run(fx)
     assert result.status == 'target_changed' and not result.resume_once and fx[4].held
+
+
+# spec: ANYM-998
+def test_preflight_can_outlast_the_synthetic_socket_read_timeout(tmp_path):
+    fx = fixture(tmp_path)
+    window, received = fx[4:6]
+
+    async def slow_recheck():
+        # The first request byte cannot arrive until preflight and the journal complete.
+        if not window.checks:
+            await asyncio.sleep(0.3)
+        return await Window.recheck(window)
+
+    async def changed_question():
+        window.binding = binding(native_turn_id='another-turn')
+        return True
+
+    window.recheck = slow_recheck
+    window.sensitive_field_gone = changed_question
+    result = run(fx)
+    assert (len(received), result.status) == (1, 'target_changed')
+    assert not result.resume_once and window.held

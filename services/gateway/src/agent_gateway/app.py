@@ -228,7 +228,7 @@ def create_app(policy_path, public_url, *, transports=None):
         snapshot, agent, visible, details = await dispatch.discover(current_key.get(), current_route.get())
         actions = details["actions"]
         return ListToolsResult(
-            tools=[Tool(**with_catalog(public(caller_tool(n, visible, details["phone_features"]), actions),
+            tools=[Tool(**with_catalog(public(caller_tool(n, visible, details["phone_features"], receipts=details["receipts"]), actions),
                                        details["discovery"])) for n in visible],
             _meta={"deedkit.discovery": details["discovery"]},
         )
