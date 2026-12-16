@@ -10,6 +10,7 @@ import sqlite3
 import time
 import uuid
 
+from . import bb_images
 from .bb_conversation import Progress
 from .config import Refused
 
@@ -44,6 +45,8 @@ class Store:
         except BlockingIOError:
             os.close(self.lock_fd)
             raise ValueError("state_directory_already_in_use") from None
+        self.bb_uploads = self.directory.absolute() / "bb-uploads"
+        bb_images.recover_uploads(self.bb_uploads)
         self.db = sqlite3.connect(self.directory / "state.sqlite3")
         (self.directory / "state.sqlite3").chmod(0o600)
         self.db.row_factory = sqlite3.Row

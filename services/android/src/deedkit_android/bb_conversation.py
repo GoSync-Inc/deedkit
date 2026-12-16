@@ -103,9 +103,10 @@ def run_cli(target, args, text=None):
         raise Refused('bb_cli_changed')
     env = dict(os.environ, BB_CLI=target.cli, BB_SERVER_URL=target.server_url)
     env.pop('BB_THREAD_ID', None)  # Owner message, not a send attributed to another agent.
-    process = subprocess.Popen([target.node, target.cli, *args], env=env, stdin=subprocess.PIPE,
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, start_new_session=True)
+    with bb_images.cli_upload(args) as fds:
+        process = subprocess.Popen([target.node, target.cli, *args], env=env, stdin=subprocess.PIPE,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, start_new_session=True, pass_fds=fds)
     try:
         stdout, _ = process.communicate(text, timeout=30)
     except BaseException:
@@ -140,21 +141,26 @@ def public_message(event):
         return item
 
 
-def match_input(result, events, digest, start, end):
-    """Correlate one exact tell within the local CLI interval, then follow BB's own request ID."""
+def match_input(result, events, record, start, end, sequence):
+    """Check BB's delivered event, or a unique legacy text input, then follow its request ID."""
+    photo = 'image_sha256' in record
     matches = []
     for row in events:
+        if sequence is not None and row['seq'] != sequence:
+            continue
         if (row.get('type') != 'client/turn/requested' or type(row.get('createdAt')) is not int
                 or not start <= row['createdAt'] <= end):
             continue
         data = row.get('data') or {}
         inputs = data.get('input') or []
         if (data.get('source') != 'tell' or data.get('initiator') != 'user' or not data.get('requestId')
-                or not isinstance(data['requestId'], str) or not isinstance(inputs, list) or len(inputs) != 1
+                or not isinstance(data['requestId'], str) or not isinstance(inputs, list) or len(inputs) != (2 if photo else 1)
                 or not isinstance(inputs[0], dict) or inputs[0].get('type') != 'text'):
             continue
+        if photo and (not isinstance(inputs[1], dict) or inputs[1].get('type') != 'localImage'):
+            continue
         text = inputs[0].get('text')
-        if isinstance(text, str) and hashlib.sha256(text.encode()).hexdigest() == digest:
+        if isinstance(text, str) and hashlib.sha256(text.encode()).hexdigest() == record['digest']:
             matches.append((row['seq'], data['requestId']))
     if len(matches) != 1:
         return result
@@ -218,10 +224,11 @@ class Progress:
 
 
 class Conversation:
-    def __init__(self, target, journal, authorize=lambda: None, run=None, progress=None):
+    def __init__(self, target, journal, authorize=lambda: None, run=None, progress=None, uploads=None):
         self.progress = progress if progress is not None else Progress()
         self.target, self.authorize = target, authorize
         self.journal = Path(journal).absolute()
+        self.uploads = uploads if uploads is not None else self.journal / 'bb-uploads'
         if self.journal.resolve() != self.journal:
             raise Refused('private_journal_required')
         if self.journal.exists():
@@ -318,9 +325,23 @@ class Conversation:
         """A matching log input gives turn context. No event proves a task outcome."""
         record = self._record(request_id)
         result = dict(request_id=request_id, delivery=record['delivery'], link='unconfirmed', outcome='unknown')
-        if record['delivery'] != 'sent' or 'send_window' not in record:
+        if record['delivery'] != 'sent':
             return result
-        after, start, end = record['send_window']
+        sequence = None
+        if 'send_window' in record:
+            if 'image_sha256' in record:
+                return result  # A legacy caption alone cannot identify the uploaded picture.
+            after, start, end = record['send_window']
+        else:
+            try:
+                hint = private_json(self._path(request_id).with_suffix('.progress'))
+            except (OSError, ValueError, Refused):
+                return result
+            sequence, start, end = hint.get('sequence'), hint.get('start'), hint.get('end')
+            if (hint.get('request_id') != request_id or hint.get('task_id') != record['task_id']
+                    or not all(type(v) is int for v in (sequence, start, end)) or sequence <= 0):
+                return result
+            after = sequence - 1
         events = []
         for _ in range(4):
             try:
@@ -335,7 +356,7 @@ class Conversation:
             after = page[-1]['seq']
         else:
             return result  # partial history could hide a duplicate
-        return match_input(result, events, record['digest'], start, end)
+        return match_input(result, events, record, start, end, sequence)
 
     def message(self, request_id, text, image_base64=None):
         path = self._path(request_id)
@@ -373,14 +394,21 @@ class Conversation:
         self._sync_directory()
         after = self.progress.position(self.target)
         started = time.time_ns() // 1_000_000
+        hint = None
         try:
-            with bb_images.attachment(self.journal, picture) as flags:
+            with bb_images.attachment(self.uploads, picture) as flags:
                 value = self._run(['thread', 'tell', self.target.thread_id, '--mode', 'auto',
                                    '--message-file', '-', '--json', *flags], text)
             if value.get('ok') is True and value.get('delivery') in {'sent', 'queued'}:
                 record['delivery'] = value['delivery']
                 if value['delivery'] == 'sent':
-                    record['send_window'] = [after, started, time.time_ns() // 1_000_000]
+                    ended = time.time_ns() // 1_000_000
+                    sequence = value.get('messageSequence')
+                    if type(sequence) is int and sequence > after:
+                        hint = dict(request_id=request_id, task_id=record['task_id'], sequence=sequence,
+                                    start=started, end=ended)
+                    elif not image_sha and sequence is None:
+                        record['send_window'] = [after, started, ended]
                 queued = value.get('queuedMessage')
                 if isinstance(queued, dict) and isinstance(queued.get('id'), str):
                     record['queued_message_id'] = queued['id']
@@ -394,6 +422,15 @@ class Conversation:
             os.fsync(stream.fileno())
         os.replace(temporary, path)
         self._sync_directory()
+        # Old readers expose new receipt fields and try text matching whenever send_window exists.
+        # Keep the exact event separate. Losing it can only leave progress unconfirmed.
+        if hint is not None:
+            try:
+                fd = os.open(path.with_suffix('.progress'), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, 'w') as stream:
+                    json.dump(hint, stream)
+            except OSError:
+                pass
         return self.receipt(request_id)
 
     def _sync_directory(self):
@@ -478,6 +515,7 @@ async def handle(configuration, authorization, store, values):
         authorize()
         return result
     namespace = hashlib.sha256((principal.id + '\0' + target.device_id).encode()).hexdigest()
-    conversation = Conversation(target, store.directory / 'bb-conversation' / namespace, authorize, progress=store.bb_progress)
+    conversation = Conversation(target, store.directory / 'bb-conversation' / namespace, authorize,
+                                progress=store.bb_progress, uploads=store.bb_uploads)
     arguments = {key: value for key, value in values.items() if key != 'device_id' and value is not None}
     return await asyncio.to_thread(conversation.call, arguments)
