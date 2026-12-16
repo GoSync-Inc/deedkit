@@ -16,7 +16,7 @@ TOOLS = ["messages_send_message", "messages_get_context", "messages_get_send_sta
 REQUEST_ID = "d" * 32
 
 
-def setup(tmp_path, grants, backend_permissions=("read", "send"), tools=TOOLS, answer=None, operations=()):
+def setup(tmp_path, grants, backend_permissions=("read", "send"), tools=TOOLS, answer=None, operations=(), manifest=None):
     """A gateway whose principal holds `grants` over a backend credential that holds `backend_permissions`."""
     value = config()
     value["deployment"] = {"modules": ["messaging"], "backends": {"messaging": {"url": "http://backend.test"}}}
@@ -36,7 +36,8 @@ def setup(tmp_path, grants, backend_permissions=("read", "send"), tools=TOOLS, a
 
     def backend(request):
         if request.url.path == "/v1/capabilities":
-            return httpx.Response(200, json={"permissions": list(backend_permissions), "messenger_operations": {
+            return httpx.Response(200, json={**({"tool_manifest": manifest} if manifest else {}),
+                "permissions": list(backend_permissions), "messenger_operations": {
                 "supported_by_account": {"synthetic": {"provider": "whatsmeow", "operations": list(operations)}}}})
         arguments = json.loads(request.content)
         seen.append((request.url.path, arguments))

@@ -235,3 +235,21 @@ def test_unknown_receipt_is_final_even_if_a_collector_is_starting(sender, monkey
         receipt = send(client, key)
     assert receipt['status'] == 'unknown' and receipt['send_id'] == first['send_id']
     assert receipt['automatic_retry'] is False and queued_count(store) == 1
+
+
+# spec: ANYM-160, ANYM-546
+def test_direct_and_composite_tools_explain_different_recovery_after_a_lost_reply(sender):
+    store, _, key, _, _ = sender
+    headers = {'Authorization': 'Bearer ' + key, 'Accept': 'application/json, text/event-stream'}
+    with TestClient(create_app(store, ['testserver'])) as client:
+        listing = client.post('/mcp', headers=headers, json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+        tools = {t['name']: t['description'] for t in listing.json()['result']['tools']}
+    direct = tools['send_message']
+    assert 'get_send_status' in direct and 'original request_id' in direct and 'not_found' in direct
+    assert 'HTTP trace' in direct and 'do not resend' in direct and 'reuse it after network' not in direct
+    composite = tools['messages_send']
+    assert 'continue pending steps' in composite and 'do not resend' in composite
+    assert 'get_send_status' in composite and 'repeat it after a network failure' not in composite
+    assert 'confirm_token if supplied, otherwise parent_request_id' in composite and 'not_found' in composite
+    receipt = tools['get_send_status']
+    assert 'direct' in receipt and 'Never use a composite' in receipt and 'unrelated' in receipt

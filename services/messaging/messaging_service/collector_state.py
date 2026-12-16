@@ -17,6 +17,11 @@ from .spool import DurableSpool
 
 
 GAP_REASONS=('app_state_sync_error','provider_disconnected','provider_reconnected','read_state_write_failed')
+CAPTURE_ORIGINS={
+    'message_receipt':'receipt','owner_read_state':'owner_read_state','read_state_gap':'read_state_gap',
+    'poll_vote':'poll_vote','telegram_poll_results':'poll_vote','telegram_poll_votes':'poll_vote',
+    'telegram_delete':'deletion','whatsapp_delete':'deletion',
+}
 
 
 def validate_capture(value):
@@ -151,7 +156,11 @@ COOLDOWN_RING=20
 
 
 class CollectorState:
-    def __init__(self,archive,account,lease): self.archive,self.account,self.lease=archive,account,lease
+    # The Telegram reader replaces this snapshot on attach and socket loss.
+    # Publish it in the same fenced transaction as the connection phase.
+    def __init__(self,archive,account,lease):
+        self.archive,self.account,self.lease=archive,account,lease
+        self.telegram_holder=None
 
     @classmethod
     def acquire_lease(cls,c,archive,account,owner,ttl):
@@ -163,14 +172,20 @@ class CollectorState:
         # After a crash the old reader may still say connected. Retire that evidence
         # in the lease transaction, without disturbing a block or a retry deadline.
         previous=c.execute('SELECT '+identity_safe('operations')+''' AS operations,clock_timestamp() AS observed
-            FROM collector_health WHERE account=%s AND operations#>>'{connection,state}'='connected'
+            FROM collector_health WHERE account=%s AND (operations#>>'{connection,state}'='connected'
+                OR operations#>>'{holder,state}'='attached')
             FOR UPDATE''',(account,)).fetchone()
         if previous:
             state=cls(archive,account,(owner,row['epoch']))
             value=previous['operations']
-            state._phase(value,'connection','connecting','collector_starting',previous['observed'])
-            state._phase(value,'live_capture','starting','collector_starting',previous['observed'])
-            state._end_period(c)
+            # The attachment can be recorded before the reader is ready. A successor
+            # cannot inherit it, even while a retry deadline or a terminal block holds.
+            if isinstance(value.get('holder'),dict) and value['holder'].get('state')=='attached':
+                value.pop('holder')
+            if isinstance(value.get('connection'),dict) and value['connection'].get('state')=='connected':
+                state._phase(value,'connection','connecting','collector_starting',previous['observed'])
+                state._phase(value,'live_capture','starting','collector_starting',previous['observed'])
+                state._end_period(c)
             state._save_operations(c,value)
         return row['epoch']
 
@@ -238,6 +253,11 @@ class CollectorState:
             connected=name=='connection' and state=='connected'
             extra={'retry_at':None,'retry_attempts':0} if connected else {}
             self._phase(value,name,state,code,row['observed'],**extra)
+            if name=='connection' and self.telegram_holder is not None:
+                if connected:
+                    value['holder']={**self.telegram_holder,'observed_at':row['observed'].isoformat()}
+                else:
+                    value.pop('holder',None)
             if connected:self._start_period(c)
             elif name in ('connection','live_capture') and state!='receiving':self._end_period(c)
             if connected and self_provider_id is not None:
@@ -279,6 +299,8 @@ class CollectorState:
                 or code=='capture_overload' and detail in OVERLOAD_STOP_DETAILS)):detail=None
         with self.archive.store.pool.connection() as c:
             row=self._operations(c);value=row['operations'];now=row['observed']
+            if self.telegram_holder is not None:
+                value['holder']={**self.telegram_holder,'state':'disconnected','observed_at':now.isoformat()}
             attempts=min(1024,value.get('connection',{}).get('retry_attempts',0)+1)
             delay=min(300,5*2**min(attempts-1,6))
             from datetime import timedelta
@@ -333,11 +355,10 @@ class CollectorState:
                 extra['last_commit']={'captured_at':observed.isoformat() if observed else None,'committed_by':now.isoformat(),
                     'capture_to_commit_seconds':round(max(0,(now-observed).total_seconds()),3) if observed else None,
                     'provider_age_at_capture_seconds':round((observed-sent).total_seconds(),3) if sent and observed else None,
-                    'origin':envelope['origin'] if envelope else
-                        'receipt' if capture['kind']=='message_receipt' else 'owner_read_state' if capture['kind']=='owner_read_state'
-                        else 'poll_vote' if capture['kind'] in ('poll_vote','telegram_poll_results','telegram_poll_votes')
-                        else 'deletion',
+                    'origin':envelope['origin'] if envelope else CAPTURE_ORIGINS[capture['kind']],
                     'mcp_available_after_commit':True,'measurement':'upper_bound_after_archive_commit' if observed else 'capture_time_not_recorded'}
+                if capture['kind']=='read_state_gap':
+                    extra['last_commit']['reason_code']=capture['reason']
             # ANYM-813: the first live message committed under the native WhatsApp provider (the drain keeps the
             # batch's first one, not only its last item); written once. Diagnostics only: a bad candidate is ignored.
             if (first_live is not None and not previous.get('native_live_since')

@@ -20,7 +20,7 @@ runner=None  # the backup_runner module, set by its `profiles()`
 # Shared by the worker and the standalone runner. Never forward exception text,
 # paths or arbitrary fields from a worker's writable directory to the host log.
 CAPTURE_DETAILS = frozenset({
-    'online_journal_present', 'online_read_deadline', 'online_sqlite_changed',
+    'online_journal_present', 'online_journal_timeout', 'online_read_deadline', 'online_sqlite_changed',
     'online_source_changed', 'online_capture_deadline', 'online_sqlite_busy',
     'invalid_online_database', 'unsupported_online_database', 'unsupported_online_session',
     'online_database_missing', 'online_database_replaced', 'recovery_account_coverage',
@@ -31,12 +31,13 @@ CAPTURE_DETAILS = frozenset({
 
 
 class CaptureFailure(RuntimeError):
-    def __init__(self, detail):
+    def __init__(self, detail, image=None):
         super().__init__('backup_capture_failed')
         self.detail = detail
+        self.image = image if isinstance(image, str) and runner.IMAGE_ID.fullmatch(image) else None
 
 
-def capture_failure(work, online):
+def capture_failure(work, online, image=None):
     if online:
         try:
             path = work / 'capture-error.json'
@@ -44,7 +45,7 @@ def capture_failure(work, online):
                 row = runner.read_json(path, limit=512)
                 if (isinstance(row, dict) and set(row) == {'id', 'detail'} and row['id'] == work.name
                         and isinstance(row['detail'], str) and row['detail'] in CAPTURE_DETAILS):
-                    return CaptureFailure(row['detail'])
+                    return CaptureFailure(row['detail'], image)
         except (OSError, ValueError):
             pass
     return RuntimeError('backup_capture_failed')

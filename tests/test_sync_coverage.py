@@ -566,12 +566,7 @@ def grow(s):
     """BULK stored originals, half in the group chat, each with its media job; triggers queue their rows."""
     with s.pool.connection() as c:
         c.execute("SET LOCAL statement_timeout='600s'")
-        # register_resident_original() looks attachments up by digest and bytes, which no index covers: each of
-        # the BULK inserts would scan the table (quadratic, over 600 s on a loaded runner). A transaction-local
-        # index turns the setup linear; it is dropped before commit, so the measured plans never see it. The
-        # triggers' cached plans are made from whatever statistics earlier tests left (a one-row attachments
-        # table picks a scan), so the setup also pins index access; the measured transaction keeps the defaults.
-        c.execute('CREATE INDEX grow_attachment_digest ON attachments(digest,bytes)')
+        # Migration 068 indexes (digest, bytes). Prefer index access only during setup.
         c.execute("SET LOCAL enable_seqscan=off")
         for provider_chat in ('100', '200'):
             c.execute('''INSERT INTO chats(id,account,title,provider_chat) VALUES(%s,%s,'Fixture room',%s)
@@ -584,11 +579,17 @@ def grow(s):
         c.execute('''INSERT INTO media_jobs(id,account,message,descriptor,state)
             SELECT 'bulk-att-'||n,%s,'bulk-msg-'||n,jsonb_build_object('provider_id','bulk-'||n),'ready'
             FROM generate_series(1,%s) n''', (ACCOUNT, BULK))
-        c.execute('''INSERT INTO attachments(id,message,digest,filename,mime,bytes)
-            SELECT 'bulk-att-'||n,'bulk-msg-'||n,md5(n::text)||md5('x'||n),'bulk-'||n||'.bin',
-                (ARRAY['image/jpeg','audio/ogg','application/pdf'])[1+n%%3],4
-            FROM generate_series(1,%s) n''', (BULK,))
-        c.execute('DROP INDEX grow_attachment_digest')
+        # With a one-row estimate, invalidate_understanding_detail can scan attachment_message
+        # and filter all 70k rows by id on every call. Give the trigger a populated sample
+        # before planning the remaining inserts. Both batches run all the usual triggers.
+        sample = 512
+        for first, last in ((1, sample), (sample + 1, BULK)):
+            if first > 1:
+                c.execute('ANALYZE attachments')
+            c.execute('''INSERT INTO attachments(id,message,digest,filename,mime,bytes)
+                SELECT 'bulk-att-'||n,'bulk-msg-'||n,md5(n::text)||md5('x'||n),'bulk-'||n||'.bin',
+                    (ARRAY['image/jpeg','audio/ogg','application/pdf'])[1+n%%3],4
+                FROM generate_series(%s::integer,%s::integer) n''', (first, last))
         for table in ('messages', 'media_jobs', 'attachments', 'attachment_text', 'attachment_enrichment',
                       'attachment_residency', 'processing_profiles', 'chats', 'collector_chats'):
             c.execute('ANALYZE ' + table)

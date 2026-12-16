@@ -1,10 +1,23 @@
 """Collector-side adapter. Only the current collector lease can open the owner's socket."""
 import asyncio
 from contextlib import suppress
+import time
 
 from services.telegram_holder.attachment import attach
 from services.telegram_holder.remote import RemoteTelegramClient
 from services.telegram_holder.wire import RequestRefused
+
+from .holder_status import planned_stop
+
+
+def socket_lost(error):
+    # An attachment's TaskGroup can report both the read and the keepalive.
+    # A capture failure must not become a planned stop just because a marker exists.
+    if isinstance(error, ExceptionGroup):
+        return all(socket_lost(item) for item in error.exceptions)
+    return (
+        isinstance(error, RequestRefused) and error.args in (
+            ('telegram_holder_unavailable',), ('telegram_holder_frame_invalid',)))
 
 
 class Reader:
@@ -32,6 +45,8 @@ class Reader:
 
     async def receive(self, provider, ready):
         state = provider.read_gap_state
+        state.telegram_holder = None
+        attached_at = None
         try:
             async with attach(self.directory, state.account, *state.lease, read_policy=state.policy) as link:
                 if not link.updates:
@@ -45,13 +60,26 @@ class Reader:
                     me = client.attached_self
                     if me is None or me.id != provider.expected_user_id:
                         raise RequestRefused('telegram_identity_mismatch')
+                    if type(link.generation) is not int or link.generation < 1:
+                        raise RequestRefused('telegram_holder_frame_invalid')
+                    attached_at = time.time()
+                    state.telegram_holder = {'state': 'attached', 'generation': link.generation}
                     provider.verified_self = me
                     self.link = link
                     ready.set_result(None)
                 while True:
                     await client.dispatch_next(self.captured, observer=provider)
         except Exception as error:
-            raise RuntimeError('provider_disconnected') from error
+            stop = RuntimeError('provider_disconnected')
+            if attached_at is not None:
+                status = {'state': 'disconnected', 'generation': link.generation, 'code': 'provider_disconnected'}
+                if socket_lost(error):
+                    reason, end = planned_stop(self.directory, attached_at)
+                    status['reason'] = stop.detail = reason
+                    if end is not None:
+                        status['planned_end'] = end
+                state.telegram_holder = status
+            raise stop from error
         finally:
             provider.client = self.client
             provider.verified_self = None
