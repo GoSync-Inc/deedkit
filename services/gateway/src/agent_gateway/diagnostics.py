@@ -466,6 +466,8 @@ QUERY_HINTS = {
     "get_messages": ("reduce_limit_or_add_date_range", "Use a smaller limit or a from_time/to_time range, then retry once."),
 }
 FAILURE_FIELDS = ("backend_error", "backend_status", "request_id", "reason")
+TASK_HOST_HINT = ("The Android host did not answer, so the conversation task was not read. This is not a task failure: "
+                  "the task may still be running. Retry later; never resend a message that was already sent.")
 
 
 def unavailable(operation, detail, *, phase, read_only):
@@ -488,6 +490,8 @@ def unavailable(operation, detail, *, phase, read_only):
     result.update(retryable=True, retry_after_seconds=2, next_action=action)
     if hint:
         result["hint"] = hint
+    if operation == "task":  # android_task: the conversation runs in BB, apart from the host that relays it
+        result.update(component="android_host", task_state="unknown", hint=TASK_HOST_HINT)
     logging.getLogger("agent_gateway").warning(
         "backend_unavailable operation=%s phase=%s read_only=%s gateway_request_id=%s request_id=%s reason=%s",
         operation, phase, read_only, gateway_request_id, result.get("request_id"),
