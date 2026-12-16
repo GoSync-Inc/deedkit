@@ -1,6 +1,7 @@
 """ANYM-987: the text an agent reads and searches inside a chat image is the vision model's visible text when it is
 ready, and the OCR text only when it is not (synthetic rows on the disposable database; no Tesseract, no mini)."""
 from pathlib import Path
+import sys
 
 import pytest
 from psycopg.types.json import Jsonb
@@ -53,6 +54,30 @@ def test_visible_text_requires_ready_current_nonblank_image_row(seeded, state, w
     image(s, 'photo-1', ocr=OCR, vision=words, vision_state=state)
     page = text(s, b, 'photo-1')
     assert page['text'] == OCR and page['content'] == 'extracted' and 'text_kind' not in page
+
+
+# spec: ANYM-987
+def test_unicode_whitespace_in_visible_text_preserves_ocr_read_and_search(seeded):
+    s, _, b = seeded
+    scan = f'Receipt {NEEDLE}'
+    spaces = ''.join(chr(i) for i in range(sys.maxunicode + 1) if chr(i).isspace())
+    image(s, 'photo-1', ocr=scan, vision=spaces)
+    page = s.get_file_text(b, 'photo-1')
+    assert (page['content'], page['text']) == ('extracted', scan)
+    excerpt = files(s, b)['photo-1']['text_excerpt']
+    assert (excerpt['source'], excerpt['text']) == ('extracted', scan)
+    assert find(s, b, NEEDLE)['items'][0]['matched_in'] == ['extracted']
+    assert search(s, b, NEEDLE)['items'][0]['excerpt_source'] == 'extracted'
+
+
+# spec: ANYM-987
+def test_visible_text_preserves_nonblank_content_and_offsets_between_unicode_spaces(seeded):
+    s, _, b = seeded
+    words = '\u00a0Цена 15\u202f000\u2007'
+    image(s, 'photo-1', ocr=NEEDLE, vision=words)
+    page = s.get_file_text(b, 'photo-1')
+    assert (page['content'], page['text'], page['content_chars']) == ('enriched', words, len(words))
+    assert not find(s, b, NEEDLE)['items']
 
 
 # spec: ANYM-987
