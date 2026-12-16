@@ -654,3 +654,19 @@ def test_child_exit_during_an_outstanding_request_keeps_its_exit_detail(tmp_path
         asyncio.run(scenario())
     assert str(stop.value) == 'provider_disconnected'
     assert stop.value.detail == detail
+
+
+# spec: ANYM-938, ANYM-292
+@pytest.mark.parametrize('detail,expected', [
+    ('session_window', 'session_window'), ('holder_restart', 'holder_restart'),
+    (SECRET, None), (LooksSafe(SECRET, 'session_window'), None),
+])
+def test_telegram_holder_stop_detail_stays_on_the_supervisor_line(detail, expected, monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(telemetry, 'capture', lambda error, code: seen.append(code))
+    stopped('telegram', monkeypatch, 'provider_disconnected', detail)
+    assert seen == ['provider_disconnected']
+    line = {'status': 'stopped', 'code': 'provider_disconnected'}
+    if expected:
+        line['detail'] = expected
+    assert json.loads(capsys.readouterr().out) == line

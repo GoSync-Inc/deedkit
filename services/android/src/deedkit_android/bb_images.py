@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tempfile
 import time
+import uuid
 
 from .config import Configuration, Refused
 
@@ -48,16 +49,69 @@ def attachment(directory, picture):
     if picture is None:
         yield []
         return
+    from .bb_conversation import Conversation
+    directory.mkdir(mode=0o700, exist_ok=True)
+    Conversation.check_directory(directory)
     raw, mime = picture
-    with tempfile.NamedTemporaryFile(dir=directory, suffix='.png' if mime == 'image/png' else '.jpg') as stream:
-        stream.write(raw)
-        stream.flush()
-        yield ['--image', stream.name]
+    path = directory / (secrets.token_hex(16) + ('.png' if mime == 'image/png' else '.jpg'))
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'w+b') as stream:
+            fcntl.flock(stream, fcntl.LOCK_SH)
+            stream.write(raw)
+            stream.flush()
+            yield ['--image', str(path)]
+    finally:
+        path.unlink(missing_ok=True)
+
+
+@contextmanager
+def cli_upload(args):
+    """Keep the upload pinned if the CLI outlives the service that started it."""
+    if args[:2] != ['thread', 'tell'] or '--image' not in args:
+        yield ()
+        return
+    with open(args[args.index('--image') + 1], 'rb') as stream:
+        fcntl.flock(stream, fcntl.LOCK_SH)
+        yield (stream.fileno(),)
+
+
+def recover_uploads(directory):
+    """Called under the exclusive service lock. Never look inside a receipt or shared image."""
+    from .bb_conversation import Conversation
+    try:
+        Conversation.check_directory(directory)
+        if directory.resolve() != directory.absolute():
+            return
+        paths = list(directory.iterdir())
+    except (OSError, Refused):
+        return
+    for path in paths:
+        if not re.fullmatch(r'[0-9a-f]{32}\.(png|jpg)', path.name):
+            continue
+        try:
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                    or info.st_mode & 0o077):
+                continue
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                if os.path.samestat(os.fstat(fd), path.lstat()):
+                    path.unlink()
+            finally:
+                os.close(fd)
+        except OSError:
+            continue  # A surviving CLI can still be reading it. Check again at the next start.
+
+
+def _bound_name(target, token):
+    from .bb_relay import binding_key
+    return hashlib.sha256((binding_key(target) + token).encode()).hexdigest()
 
 
 def share_path(directory, target, token):
-    from .bb_relay import binding_key
-    return directory / hashlib.sha256((binding_key(target) + token).encode()).hexdigest()
+    return directory / _bound_name(target, token)
 
 
 def bound_host(config):
@@ -103,28 +157,86 @@ def gallery(config, raw):
     return result
 
 
-def publish(config, raw):
+def _receipt_prefix(target, request_id):
+    try:
+        if str(uuid.UUID(request_id)) != request_id:
+            raise ValueError
+    except (ValueError, AttributeError, TypeError):
+        raise Refused('invalid_request_id') from None
+    return '.receipt-' + _bound_name(target, request_id) + '-'
+
+
+def share_receipt(config, request_id):
+    """Recover a local ID only when the bound, unexpired image is actually readable."""
+    from .bb_conversation import Conversation
+    settings, target = bound_host(config)
+    root = Path(settings.state_dir)
+    directory = root / 'bb-images'
+    prefix = _receipt_prefix(target, request_id)
+    try:
+        Conversation.check_directory(directory)
+        receipt, = directory.glob(prefix + '*')
+        with os.fdopen(os.open(receipt, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise Refused('not_found', 404)
+            token = stream.read(65).decode('ascii')
+        if not re.fullmatch('[0-9a-f]{64}', token) or receipt.name != prefix + _bound_name(target, token):
+            raise Refused('not_found', 404)
+    except (OSError, ValueError):
+        raise Refused('not_found', 404) from None
+    fetch(root, target, token)
+    return token
+
+
+def publish(config, raw, *, request_id=None):
     from .bb_conversation import Conversation
     settings, target = bound_host(config)
     validate(raw)
+    prefix = _receipt_prefix(target, request_id) if request_id is not None else None
     directory = Path(settings.state_dir) / 'bb-images'
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     Conversation.check_directory(directory)
     token = secrets.token_hex(32)
     with (directory / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        live = 0
-        for path in directory.iterdir():
+        # Only the lock owner uses this name. A killed writer may have left it
+        # behind, even after linking a complete image into its public slot.
+        staging = directory / '.share-incomplete'
+        staging.unlink(missing_ok=True)
+        live = set()
+        entries = list(directory.iterdir())
+        for path in entries:
             if re.fullmatch('[0-9a-f]{64}', path.name):
                 if time.time() - path.lstat().st_mtime >= TTL:
                     path.unlink(missing_ok=True)
                 else:
-                    live += 1
-        if live >= SLOTS:
+                    live.add(path.name)
+        # The suffix names the final slot, so cleanup also works across binding changes.
+        for path in entries:
+            receipt = re.fullmatch(r'\.receipt-[0-9a-f]{64}-([0-9a-f]{64})', path.name)
+            if receipt and receipt[1] not in live:
+                path.unlink(missing_ok=True)
+            elif receipt and prefix and path.name.startswith(prefix):
+                raise Refused('image_already_shared')
+        if len(live) >= SLOTS:
             raise Refused('image_slots_full')
-        with os.fdopen(os.open(share_path(directory, target, token),
-                               os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600), 'wb') as stream:
-            stream.write(raw)
+        final = share_path(directory, target, token)
+        if prefix and final.name in live:
+            raise FileExistsError
+        fd = os.open(staging, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600)
+        try:
+            with os.fdopen(fd, 'wb') as stream:
+                stream.write(raw)
+            # Write the private lookup first. Its presence alone does not commit a share.
+            if prefix:
+                receipt = directory / (prefix + final.name)
+                with os.fdopen(os.open(receipt, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600), 'wb') as out:
+                    out.write(token.encode('ascii'))
+            # Publish only after close, never replacing an existing share.
+            os.link(staging, final)
+        finally:
+            staging.unlink(missing_ok=True)
     return token
 
 

@@ -200,7 +200,8 @@ def counted(s, monkeypatch, call):
 
 # ANYM-917: 33 and 54 statements before; the one job pass replaced three (downloads, likely expired, eligibility),
 # and the latency block's download wait reads those rows instead of a second pass over the queued jobs.
-STATUS_STATEMENTS = {False: 31, True: 52}
+# ANYM-671: connection and outbound now share one statement, down from 31 and 52.
+STATUS_STATEMENTS = {False: 30, True: 51}
 
 
 # spec: ANYM-917
