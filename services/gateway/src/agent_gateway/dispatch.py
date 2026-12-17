@@ -18,7 +18,7 @@ from .field_errors import root_refusal
 from .http_clients import WAIT_POOL, WAIT_RETRY_AFTER_S
 from .policy import Denied, key_from_file
 from . import recipes
-from .sections import capabilities_view, messaging_capabilities, needs_only_identity_and_manifest, subscription_blocks  # noqa: F401
+from .sections import capabilities_view, owner_contacts, messaging_capabilities, needs_only_identity_and_manifest, subscription_blocks  # noqa: F401
 from .tiers import ADVANCED, default_list, REPLACED_BY
 from .catalog_search import search_catalog
 from .dispatch_shaping import (  # noqa: F401  (the moved names stay importable from here)
@@ -348,11 +348,10 @@ class Dispatch:
         current, principal = self.authenticate(key)
         if current["revision"] != snapshot["revision"]:
             raise Denied("policy_changed", 409)
-        visible = [n for n in visible if n in self.policy.visible(current, principal)]
-        allowed = list(visible)
+        allowed = [n for n in visible if n in self.policy.visible(current, principal)]
         actions = self.actions(current, principal, capabilities.get("messaging", {}))
         visible = [
-            n for n in visible if CATALOG[n]["module"] == "gateway"
+            n for n in allowed if CATALOG[n]["module"] == "gateway"
             or (
                 states.get(CATALOG[n]["module"]) == "ready"
                 and scopes_met(CATALOG[n], scopes[CATALOG[n]["module"]])
@@ -383,6 +382,7 @@ class Dispatch:
             "discovery": discovery(visible, actions, current["revision"], phone, receipts=receipts),
             "backend_tool_manifests": manifests, "selected": selected,
             "phone_features": phone, "receipts": receipts,
+            "contacts": owner_contacts(capabilities.get("messaging", {}), visible, selected) if not narrow else [],
         }
 
     async def select_modules(self, key, route, modules):
@@ -657,7 +657,6 @@ class Dispatch:
             denied.detail = refused
             raise denied
         snapshot, agent, visible, states, selection = await self.platform(key, route)
-        credential = admitted.get()
         answer = {
             "service": "deedkit",
             "version": "0.1.0",
@@ -680,11 +679,13 @@ class Dispatch:
                 and not CATALOG[n].get("annotations", {}).get("readOnlyHint", False) for n in visible
             ),
             "owner_authorization_verified": False,
-            "credential": credential,
+            "credential": admitted.get(),
             "capability": Capability("gateway", "capabilities", snapshot["revision"]).to_dict(),
             **recipes.extend(selection, self.policy.visible(snapshot, agent), args, states["phone_features"]),
         }
         module = args.get("module")
+        if states["contacts"] and module in (None, "messaging"):
+            answer["owner_contacts"] = states["contacts"]
         if route is not None and route.path == COMPACT_PATH and module is not None:
             answer["modules_available"] = [row for row in answer["modules_available"] if row["id"] == module]
             answer["selected_modules"] = [name for name in answer["selected_modules"] if name == module]

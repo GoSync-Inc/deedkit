@@ -31,6 +31,7 @@ CATALOG["platform_capabilities"] = {
     "operation": "capabilities",
     "scopes": [],
     "description": "Check modules_available for backend availability and direct paths. Use tool_paths for alternatives. "
+    "For the owner's own Telegram ID and WhatsApp phone numbers, check owner_contacts here when available. "
     "On /mcp/compact use platform_search_tools(detail=full) then platform_call_tool. "
     "If discovery.catalog differs from Catalog below, "
     "refresh tools/list first. If still stale, ask once to reconnect the DeedKit MCP client. Coverage may be unknown. "

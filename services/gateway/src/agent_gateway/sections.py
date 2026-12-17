@@ -1,5 +1,7 @@
 """`messages_capabilities` views (ANYM-270): the gateway's own payload as a summary, named sections or in full."""
 
+import re
+
 from .catalog import CATALOG
 from .http_clients import WAIT_POOL
 from .policy import Denied
@@ -173,8 +175,48 @@ def refused(entry, hint=None):
     return denied
 
 
+# ANYM-1013: only the phone-number form of the owner's verified WhatsApp ID.
+# Keep the provider ID as issued, even when it is outside the E.164 length range.
+OWNER_IDS = {"telegram": re.compile(r"[1-9][0-9]{0,19}"), "whatsapp": re.compile(r"[0-9]{5,20}@c\.us")}
+
+
+def owner_phone(account):
+    identity = account.get("self_provider_id")
+    if account.get("platform") == "whatsapp" and isinstance(identity, str):
+        if match := re.fullmatch(r"([1-9][0-9]{4,14})@c\.us", identity):
+            return {"phone": "+" + match[1]}
+    return {}
+
+
+def owner_contacts(caps, visible, selected):
+    """Only for the current caller's effective Messaging route, never a catalog or cached value."""
+    if "messages_capabilities" not in visible or (selected is not None and "messaging" not in selected):
+        return []
+    accounts = caps.get("accounts")
+    if not isinstance(accounts, list):
+        return []
+    rows = []
+    for a in accounts:
+        if not isinstance(a, dict) or not isinstance(a.get("id"), str) or not a["id"]:
+            continue
+        platform, identity = a.get("platform"), a.get("self_provider_id")
+        if not isinstance(platform, str) or platform not in OWNER_IDS:
+            continue
+        if not isinstance(identity, str) or not OWNER_IDS[platform].fullmatch(identity):
+            identity = None
+        rows.append({"account": a["id"], "platform": platform, "self_provider_id": identity,
+                     "label": a.get("label") if isinstance(a.get("label"), str) else None, **owner_phone(a)})
+    return rows
+
+
 def capabilities_view(result, args):
     """`detail=full` is the payload unchanged; `sections` only those blocks; otherwise the summary."""
+    if isinstance(result.get("accounts"), list):
+        accounts = [dict(a) for a in result["accounts"] if isinstance(a, dict)]
+        for account in accounts:
+            account.pop("phone", None)
+            account.update(owner_phone(account))
+        result = {**result, "accounts": accounts}
     sections = args.get("sections")
     if sections is not None:
         if not sections:
@@ -194,7 +236,7 @@ def capabilities_view(result, args):
     # ANYM-470: the backend key's expiry and each owner's ID stay in the default view.
     summary.update(
         accounts=[{k: a.get(k) for k in ("id", "platform", "label")}
-                  | ({"self_provider_id": a["self_provider_id"]} if "self_provider_id" in a else {})
+                  | {k: a[k] for k in ("self_provider_id", "phone") if k in a}
                   for a in accounts if isinstance(a, dict)],
         chat_scope={"all_in_permitted_accounts": scope.get("all_in_permitted_accounts"),
                     "chat_count": len(chats) if isinstance(chats, list) else None},

@@ -12,6 +12,12 @@ OPERATION_TERMS = {
 
 # A complete intent is an alias, never a collection of extra words in a tool's description.
 INTENTS = {
+    "messages_capabilities": (
+        "my contacts", "owner contacts", "my phone", "my phone number", "my phone numbers", "my telegram id",
+        "my whatsapp number", "my whatsapp numbers", "my whatsapp id", "my account id", "who am i",
+        "мои контакты", "мой телефон", "мой номер", "мои номера", "мой номер телефона", "мои телефоны",
+        "мой telegram id", "мой id в telegram", "мой id в телеграме", "мой номер whatsapp", "кто я",
+    ),
     "messages_search_files": ("поиск по файлам", "найти файл", "поиск по фото", "cari file", "cari berkas"),
     "messages_search": ("найти сообщение", "поиск по сообщениям", "cari pesan"),
     "messages_search_people": ("поиск людей", "найти человека", "cari kontak"),
