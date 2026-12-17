@@ -472,6 +472,9 @@ func (h *holder) closeLocked(p providerConn, reason string) {
 	if code != "" {
 		fields["code"] = safeError(errors.New(code))
 	}
+	if native, ok := p.(*Provider); ok && reason == "provider" && native.trace != nil {
+		native.trace.addFields(fields)
+	}
 	holderLog("holder.provider_disconnected", fields)
 }
 

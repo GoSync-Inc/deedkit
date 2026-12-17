@@ -11,6 +11,7 @@ import (
 	"go.mau.fi/whatsmeow/store/sqlstore"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	waLog "go.mau.fi/whatsmeow/util/log"
 	"google.golang.org/protobuf/proto"
 	"io"
 	"os"
@@ -44,6 +45,7 @@ type Provider struct {
 	// connection is one an attached collector's `start` made. Both unset in child mode.
 	captureFence func(chat string) (func(), error)
 	serveMode    bool
+	trace        *transportTrace
 }
 
 // Connection failures the Python collector retries or blocks on
@@ -84,6 +86,15 @@ func nativeClient(device *store.Device) *whatsmeow.Client {
 	client.EnableDecryptedEventBuffer = true
 	client.ManualHistorySyncDownload = true
 	client.DisableManualHistorySyncReceipt = true
+	return client
+}
+
+func (p *Provider) runtimeClient(device *store.Device) *whatsmeow.Client {
+	client := nativeClient(device)
+	if p.serveMode {
+		p.trace = &transportTrace{Logger: waLog.Noop}
+		client.Log = p.trace
+	}
 	return client
 }
 
@@ -237,7 +248,7 @@ func (p *Provider) start(ctx context.Context) (result any, err error) {
 	store.DeviceProps.HistorySyncConfig.RecentSyncDaysLimit = proto.Uint32(7)
 	store.DeviceProps.HistorySyncConfig.InitialSyncMaxMessagesPerChat = proto.Uint32(50)
 	dev.EventBuffer = &nativeEventBuffer{EventBuffer: dev.EventBuffer, Capture: p.Capture}
-	p.Client = nativeClient(dev)
+	p.Client = p.runtimeClient(dev)
 	p.Client.UseRetryMessageStore = true
 	p.Client.PreRetryCallback = func(receipt *events.Receipt, id types.MessageID, count int, msg *waE2E.Message) bool {
 		return p.retryAllowed(receipt)
@@ -271,6 +282,14 @@ func (p *Provider) start(ctx context.Context) (result any, err error) {
 		case *events.TemporaryBan, *events.StreamReplaced, *events.ClientOutdated:
 			p.failDetail(connectionFailure(e))
 			return false
+		case *events.KeepAliveTimeout:
+			if p.trace != nil {
+				p.trace.keepAliveMisses.Store(int64(e.ErrorCount))
+			}
+		case *events.KeepAliveRestored:
+			if p.trace != nil {
+				p.trace.keepAliveMisses.Store(0)
+			}
 		case *events.Disconnected:
 			p.ready.Store(false)
 			// Updates sent while disconnected may never arrive (ANYM-275).
