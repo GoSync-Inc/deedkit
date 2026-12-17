@@ -15,7 +15,7 @@ import tempfile
 import time
 
 from .spool import fsync_dir
-from .recovery_state import MAX_BYTES, MAX_FILES, private_path, recovery_sources, snapshot_sources
+from .recovery_state import MAX_BYTES, MAX_FILES, private_path, recovery_sources, snapshot_sources, source_stamp
 
 ATTEMPTS = 8
 MAX_SECONDS = 120
@@ -37,7 +37,7 @@ def fingerprint(path):
     info = path.lstat()
     if not (stat.S_ISDIR(info.st_mode) or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
         raise ValueError('recovery_special_file')
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return source_stamp(info)
 
 
 def inventory(sources, readers):
@@ -49,12 +49,12 @@ def inventory(sources, readers):
         if len(result) >= MAX_FILES:
             raise ValueError('recovery_file_limit')
         result[path] = fingerprint(path)
-        if path.is_dir():
+        if stat.S_ISDIR(result[path].mode):
             with os.scandir(path) as entries:
                 for entry in entries:
                     visit(Path(entry.path))
         else:
-            total += result[path][2]
+            total += result[path].size
             if total > MAX_BYTES:
                 raise ValueError('recovery_size_limit')
             if path.name.endswith(('-journal', '-wal', '-shm')):
@@ -156,7 +156,7 @@ def online_capture(connection, config, temporary, export):
         readers, identities = {}, {}
         for path in paths:
             private_path(path)
-            identities[path] = fingerprint(path)[:2]
+            identities[path] = fingerprint(path).identity
             if not path.is_file() or not path.stat().st_size:
                 raise ValueError('invalid_online_database')
             db = stack.enter_context(closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=0.025)))
@@ -170,13 +170,11 @@ def online_capture(connection, config, temporary, export):
                 if any(db.execute('PRAGMA journal_mode').fetchone() != ('delete',) for db in readers.values()):
                     raise ValueError('unsupported_online_database')
                 before = inventory(sources, readers)
-                if any(before.get(path, ())[:2] != identity for path, identity in identities.items()):
+                if any(path not in before or before[path].identity != identity for path, identity in identities.items()):
                     raise ValueError('online_database_replaced')
                 if any(path.suffix in ('.sqlite', '.session', '.db') and path not in readers for path in before):
                     raise ValueError('unsupported_online_database')
-                deferred = dict.fromkeys(paths)
-                recovery = snapshot_sources(sources, destination, deferred=deferred)
-                if shutil.disk_usage(temporary).free - sum(before[p][2] for p in paths) < 1024**3:
+                if shutil.disk_usage(temporary).free - sum(before[p].size for p in paths) < 1024**3:
                     raise RuntimeError('backup_disk_reserve')
                 cut = export(connection)
                 if before != inventory(sources, readers):
@@ -186,6 +184,17 @@ def online_capture(connection, config, temporary, export):
                     raise ValueError('recovery_account_coverage')
                 with tempfile.TemporaryDirectory(dir=temporary) as cache:
                     copy_views(readers, versions, Path(cache), deadline)
+                    # Per-file fsync may outlast the entire gap between two writes.
+                    # Materialize only the agreed inventory after releasing all readers.
+                    deferred = dict.fromkeys(paths)
+                    try:
+                        recovery = snapshot_sources(sources, destination, deferred=deferred, inventory=before)
+                    except (FileNotFoundError, ValueError) as exc:
+                        if isinstance(exc, ValueError) and str(exc) != 'recovery_source_changed':
+                            raise
+                        raise Changed('online_materialization_changed') from exc
+                    if time.monotonic() >= deadline:
+                        raise Changed('online_capture_deadline')
                     seal(recovery, deferred, Path(cache), destination)
                 return recovery, cut
             except (Changed, FileNotFoundError, ValueError, sqlite3.OperationalError) as exc:

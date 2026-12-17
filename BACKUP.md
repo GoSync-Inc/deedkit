@@ -46,13 +46,18 @@ collectors running, including on retry after an interrupted capture.
 For Telegram, `session_path` names the .session file. For each native WhatsApp it
 names the directory containing auth.sqlite and capture.sqlite. Unsupported formats,
 extra databases, unsafe paths and incomplete account coverage fail the capture.
-The worker records SQLite versions and file metadata, copies queues and settings,
-exports the [PostgreSQL snapshot](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION)
+The worker records SQLite versions and file metadata, exports the [PostgreSQL snapshot](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-SNAPSHOT-SYNCHRONIZATION)
 and checks the source tree again. It pins matching SQLite read transactions for
 the local copy only. These can briefly delay commits. Copy progress checks a
-750 ms deadline. The worker releases readers before checking integrity, hashing
-the copies and dumping PostgreSQL. A change across the snapshot discards the
-cut before the dump. Up to eight attempts share a 120-second admission budget.
+750 ms deadline. The worker releases readers before copying and syncing the
+ordinary files, checking integrity, hashing the copies and dumping PostgreSQL.
+
+Only entries present in both matching inventories belong to the snapshot.
+A new batch can create files or a rollback journal after the cut. The worker
+does not enumerate them into the earlier snapshot. It checks directory and
+database identity on open and compares ordinary files with the agreed metadata
+before and after reading. A missing or changed ordinary file discards the
+entire cut before the dump. Up to eight attempts share a 120-second admission budget.
 If a journal invalidates a cut, the worker rolls back and discards that cut.
 While a known session database has a rollback journal, the worker checks
 for its presence every 100 ms within the same budget. It holds no SQLite
@@ -67,6 +72,12 @@ Exhaustion fails the job with no automatic stop of a collector. Format 2's
 may still have live leases in the dump. The receiver verifies the original
 manifest before expiring leases and quarantining the restore as usual.
 
+For this change, ship the host runner with the profiles module and backup image.
+The installer moves the module first and the runner last. If only the module
+changes, an interrupted install can appear complete before all image pins move.
+After an interruption, compare every installed profile's image with the attested
+release image before accepting the change. Keep the previous files for rollback.
+
 On a failed online capture the worker can leave a private `capture-error.json`
 for that job. The runner copies only a known reason into `status.json` as
 `error_detail` and the service log as `detail` before the next job replaces
@@ -74,6 +85,8 @@ the status. For an unstable snapshot this describes the last failed attempt.
 `online_journal_timeout` means a known session rollback journal was still
 present when the wait budget expired. `online_journal_present` records an
 inventory rejection, which can also be due to another SQLite side file.
+`online_materialization_changed` means a source disappeared or failed the
+metadata check while copying the agreed inventory after the SQLite reads.
 For a valid note, the runner also saves the exited container's image ID from
 Docker in private `status.json` as `error_image` when available. The service
 log omits it. The next status update clears it along with the failure detail.
