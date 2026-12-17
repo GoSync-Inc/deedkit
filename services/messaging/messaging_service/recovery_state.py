@@ -12,6 +12,7 @@ from pathlib import Path,PurePosixPath
 import re
 import shutil
 import stat
+from typing import NamedTuple
 
 from .spool import fsync_dir
 
@@ -119,23 +120,51 @@ def recovery_guard(store,config,destination):
         yield sources
 
 
-def snapshot_sources(sources,destination,max_bytes=MAX_BYTES,max_files=MAX_FILES,*,deferred=None):
+class SourceStamp(NamedTuple):
+    identity: tuple[int,int]
+    mode: int
+    size: int
+    modified_ns: int
+    changed_ns: int
+    links: int
+
+
+def source_stamp(info):
+    return SourceStamp((info.st_dev,info.st_ino),info.st_mode,info.st_size,info.st_mtime_ns,info.st_ctime_ns,info.st_nlink)
+
+
+def snapshot_sources(sources,destination,max_bytes=MAX_BYTES,max_files=MAX_FILES,*,deferred=None,inventory=None):
     """Copy through no-follow descriptors, verify stable stats, and hash all bytes."""
     destination=Path(destination); destination.mkdir(mode=0o700)
     entries=[]; total=0
-    def record(source,name,fd):
+    # Online: enumerate the agreed tree, never a later batch or its new SQLite journal.
+    children={}
+    if inventory is not None:
+        for path in inventory:
+            children.setdefault(path.parent,[]).append(path.name)
+    def record(source,name,fd,path):
         nonlocal total
         relative_name(name)
         if len(entries)>=max_files: raise ValueError('recovery_file_limit')
         before=os.fstat(fd)
+        database=deferred is not None and path in deferred
+        if inventory is not None:
+            expected=inventory[path]
+            # Directory membership is frozen and SQLite bytes already copied. Still
+            # require the same object and type. Ordinary files must match in full.
+            actual=source_stamp(before)
+            if actual.identity!=expected.identity or actual.mode!=expected.mode:
+                raise ValueError('recovery_source_changed')
+            if not stat.S_ISDIR(before.st_mode) and not database and actual!=expected:
+                raise ValueError('recovery_source_changed')
         if stat.S_ISDIR(before.st_mode):
             entries.append({'source':source,'path':name,'type':'directory'})
-            names=sorted(os.listdir(fd))
+            names=sorted(os.listdir(fd) if inventory is None else children.get(path,()))
             # Chromium uses these three symlinks for process-local ownership,
             # not authentication. A cold browser profile must not restore them.
             # Never follow a target; every other special entry still fails closed.
             browser_profile=False
-            if sources[source]['kind']=='session':
+            if inventory is None and sources[source]['kind']=='session':
                 try:
                     browser_profile=(stat.S_ISDIR(os.stat('Default',dir_fd=fd,follow_symlinks=False).st_mode)
                         and stat.S_ISREG(os.stat('Local State',dir_fd=fd,follow_symlinks=False).st_mode))
@@ -150,17 +179,17 @@ def snapshot_sources(sources,destination,max_bytes=MAX_BYTES,max_files=MAX_FILES
                 flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK
                 if stat.S_ISDIR(info.st_mode): flags|=os.O_DIRECTORY
                 child_fd=os.open(child,flags,dir_fd=fd)
-                try: record(source,name+'/'+child,child_fd)
+                try: record(source,name+'/'+child,child_fd,path/child)
                 finally: os.close(child_fd)
+            if inventory is not None:
+                return
         elif stat.S_ISREG(before.st_mode) and before.st_nlink==1:
-            if deferred is not None:
-                path=sources[source]['path'].joinpath(*PurePosixPath(name).parts[1:])
-                if path in deferred:
-                    # The online worker fills this entry from the committed SQLite view.
-                    entry={'source':source,'path':name,'type':'file'}
-                    deferred[path]=entry
-                    entries.append(entry)
-                    return
+            if database:
+                # The online worker fills this entry from the committed SQLite view.
+                entry={'source':source,'path':name,'type':'file'}
+                deferred[path]=entry
+                entries.append(entry)
+                return
             if before.st_size>max_bytes-total: raise ValueError('recovery_size_limit')
             if shutil.disk_usage(destination).free-before.st_size<1024**3:
                 raise RuntimeError('backup_disk_reserve')
@@ -182,14 +211,12 @@ def snapshot_sources(sources,destination,max_bytes=MAX_BYTES,max_files=MAX_FILES
             entries.append({'source':source,'path':name,'type':'file','bytes':size,'sha256':digest})
             total+=size
         else: raise ValueError('recovery_special_file')
-        after=os.fstat(fd)
-        if (before.st_ino,before.st_dev,before.st_size,before.st_mtime_ns,before.st_ctime_ns,before.st_nlink)!=(
-            after.st_ino,after.st_dev,after.st_size,after.st_mtime_ns,after.st_ctime_ns,after.st_nlink):
+        if source_stamp(before)!=source_stamp(os.fstat(fd)):
             raise ValueError('recovery_source_changed')
     for name,item in sorted(sources.items()):
         # Root is called "root"; absolute source paths never enter the manifest.
         fd=os.open(item['path'],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
-        try: record(name,'root',fd)
+        try: record(name,'root',fd,Path(item['path']))
         finally:os.close(fd)
     fsync_dir(destination)
     return {'sources':[{k:v for k,v in item.items() if k!='path'} for item in sources.values()],

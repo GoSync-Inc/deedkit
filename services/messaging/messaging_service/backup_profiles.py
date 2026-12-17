@@ -21,7 +21,7 @@ runner=None  # the backup_runner module, set by its `profiles()`
 # paths or arbitrary fields from a worker's writable directory to the host log.
 CAPTURE_DETAILS = frozenset({
     'online_journal_present', 'online_journal_timeout', 'online_read_deadline', 'online_sqlite_changed',
-    'online_source_changed', 'online_capture_deadline', 'online_sqlite_busy',
+    'online_source_changed', 'online_materialization_changed', 'online_capture_deadline', 'online_sqlite_busy',
     'invalid_online_database', 'unsupported_online_database', 'unsupported_online_session',
     'online_database_missing', 'online_database_replaced', 'recovery_account_coverage',
     'recovery_digest_conflict', 'recovery_special_file', 'recovery_file_limit',
