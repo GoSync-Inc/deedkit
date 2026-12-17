@@ -1,5 +1,5 @@
-"""Operator host job; stdlib only. Docker access stays on the host, never in MCP.
-
+"""Host-only backup job. Online SQLite capture pins committed views before syncing ordinary files.
+Keep this runner paired with that worker image. Deployment replaces the runner last, after all image pins.
 Durable journal resumes a known in-flight container instead of launching another.
 An upload failure retains the same encrypted object for an idempotent retry.
 """

@@ -72,6 +72,12 @@ Exhaustion fails the job with no automatic stop of a collector. Format 2's
 may still have live leases in the dump. The receiver verifies the original
 manifest before expiring leases and quarantining the restore as usual.
 
+For this change, ship the host runner with the profiles module and backup image.
+The installer moves the module first and the runner last. If only the module
+changes, an interrupted install can appear complete before all image pins move.
+After an interruption, compare every installed profile's image with the attested
+release image before accepting the change. Keep the previous files for rollback.
+
 On a failed online capture the worker can leave a private `capture-error.json`
 for that job. The runner copies only a known reason into `status.json` as
 `error_detail` and the service log as `detail` before the next job replaces
