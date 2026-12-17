@@ -116,6 +116,16 @@ phrases) or `matching <pattern>` equal to the schema's own pattern; `allowed` at
 the schema's own enum values or declared keys. Any other list, extra key, non-string reason, text that is not
 valid UTF-8, or an unlisted error code drops `field_errors` altogether; the other backend detail stays dropped.
 
+**My contact details.** Call `platform_capabilities` with `{}` or `{"module":"messaging"}` and read
+`owner_contacts`. Each row names the connector to use as `account`, its `label`, `platform` and the
+owner's last verified `self_provider_id`. For WhatsApp, `phone` gives the international number when
+it can be derived from the verified ID. A Telegram ID is a user ID. Never treat it as a phone number.
+Keep each number with its own account. A missing or null ID means unknown. If Messaging is unavailable,
+outside the selected modules or the key lacks `messages_capabilities`, the overview omits this list.
+The gateway's `messages_capabilities` also includes the phone on the corresponding `accounts[]` row,
+where the connector identifier is `id`. Refresh on each session. No chat search or live profile read
+is needed. These details neither prove a live connection nor authorize sending.
+
 `platform_capabilities.tools` and a fresh MCP `tools/list` use the same effective
 catalog. Both expose `discovery` metadata (under `_meta["deedkit.discovery"]` for
 `tools/list`): selected tool count, a SHA-256 of the effective public schemas,
