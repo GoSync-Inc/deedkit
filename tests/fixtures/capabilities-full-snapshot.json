@@ -173,12 +173,16 @@
   "format_source_utf16_units": 16000,
   "http_json_body_bytes": 16384,
   "page_size": 100,
+  "plain_text_auto_split": true,
   "query_chars": 200,
   "review_sources": 20,
+  "send_http_json_body_bytes": 524288,
   "send_per_account_per_minute": 60,
   "send_queue_ttl_seconds": 600,
-  "send_text_utf16_units": 4000,
-  "upload_chunk_http_json_body_bytes": 360448
+  "telegram_premium_text_code_points": 8192,
+  "telegram_text_code_points": 4096,
+  "upload_chunk_http_json_body_bytes": 360448,
+  "whatsapp_text_utf16_units": 65536
  },
  "messenger_operations": {
   "account_opt_in_required": true,

@@ -33,6 +33,7 @@ CANDIDATE_KEYS = frozenset(("id", "label", "kind", "network", "account", "last_a
 # Each module's tests read its own status source and fail on a value missing here.
 STATUS_STATES = {
     "messaging.send": {
+        "waiting_part": "pending",
         "queued": "pending", "dispatching": "running", "sent": "succeeded", "failed": "failed",
         "expired": "expired", "cancelled": "cancelled", "unknown": "unknown",
         # ANYM-464: Telegram holds it until its time (not final); deleted before it.

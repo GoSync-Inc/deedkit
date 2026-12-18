@@ -75,7 +75,7 @@ MAX_FILES = 10
 REUSE_LEFT_S = 1800
 CAPTION_LIMIT = 1024
 COMPARED = ('target', 'reply_to', 'text', 'files', 'scope')
-PENDING = frozenset(('queued', 'dispatching'))
+PENDING = frozenset(('queued', 'waiting_part', 'dispatching'))
 DEFINITE = frozenset(('failed', 'expired', 'cancelled', 'scheduled_cancelled'))
 
 

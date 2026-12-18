@@ -494,7 +494,7 @@ def result(row,c=None,p=None):
         **scheduled_send.result_fields(row,(row.get('render_policy') or {}).get('schedule_at')
             if isinstance(row.get('render_policy'),dict) else None),
         'next_action':scheduled_send.next_action(row['status']) or 'get_send_status' if row['status'] in (
-            'queued','dispatching','scheduled','scheduled_cancelled') else
+            'queued','waiting_part','dispatching','scheduled','scheduled_cancelled') else
             'verify_history_before_any_new_send' if row['status']=='unknown' else
             MENU_SENT_NEXT if row['status']=='sent' and menu else
             menu_failed_next(row['error_code']) if row['status']=='failed' and menu else 'none',

@@ -241,3 +241,20 @@ def test_digest_covers_tail_and_reply_is_only_on_first_piece(world):
     result = world.drive(reply_to=MESSAGE, text=args['text'], request_id='synthetic-long-reply')
     assert result['state'] == 'succeeded'
     assert [part['reply_provider_id'] for part in world.texts] == ['1', None]
+
+
+# spec: ANYM-1014
+def test_waiting_piece_direct_status_points_to_read_only_followup(world):
+    from platform_contracts.agent import state_of
+
+    send = world.s.send_message(world.key, account=ACCOUNT, chat_id=CHAT, text='x' * 5000,
+                                request_id='waiting-part-lookup')
+    second = send['parts'][1]['send_id']
+    receipt = world.s.get_send_status(world.key, second)
+    assert receipt['status'] == 'waiting_part'
+    assert receipt['next_action'] == 'get_send_status' and receipt['automatic_retry'] is False
+    assert state_of('messaging.send', receipt['status']) == 'pending'
+    assert not world.texts
+    assert asyncio.run(world.outbox.once())
+    assert world.s.get_send_status(world.key, second)['status'] == 'queued'
+    assert len(world.texts) == 1
