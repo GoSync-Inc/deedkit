@@ -36,7 +36,7 @@ def _text(text, maximum):
     units = utf16_units(text)
     if not text.strip() or any(ord(c) < 32 and c not in '\n\r\t' for c in text):
         raise APIError('invalid_message_text')
-    if units > maximum:
+    if maximum is not None and units > maximum:
         raise APIError('message_too_long')
     return units
 
@@ -130,12 +130,14 @@ def validate_entities(text, entities):
     return result
 
 
-def validate_provider_payload(platform, payload):
+def validate_provider_payload(platform, payload, *, telegram=4096):
     """Validate persisted wire data without re-rendering its original source."""
     if platform not in ('telegram', 'whatsapp') or not isinstance(payload, dict) or \
             set(payload) != {'text', 'entities', 'link_preview'} or type(payload['link_preview']) is not bool:
         raise APIError('invalid_message_format')
-    _text(payload['text'], MAX_WIRE_UNITS)
+    from .long_messages import fits
+    if not fits(platform, payload['text'], _text(payload['text'], None), telegram):
+        raise APIError('message_too_long')
     entities = validate_entities(payload['text'], payload['entities'])
     if platform == 'whatsapp' and entities:
         raise APIError('invalid_message_entities')
@@ -465,12 +467,12 @@ def _render(node, platform, allow_lossy, literal=False):
     return piece
 
 
-def render_message(platform, text, format='plain', link_preview=False, allow_lossy=False):
+def render_message(platform, text, format='plain', link_preview=False, allow_lossy=False, *, outgoing=False, telegram=4096):
     """Return a reviewable artifact. This function neither approves nor sends it."""
     if platform not in ('telegram', 'whatsapp') or format not in ('plain', 'markdown', 'html') or \
             type(link_preview) is not bool or type(allow_lossy) is not bool:
         raise APIError('invalid_message_format')
-    _text(text, MAX_SOURCE_UNITS)
+    _text(text, None if outgoing and format == 'plain' else MAX_SOURCE_UNITS)
     if format == 'plain':
         piece = _Piece(text, text, warnings=['whatsapp_native_markup_possible'] if platform == 'whatsapp' else [])
     else:
@@ -499,7 +501,7 @@ def render_message(platform, text, format='plain', link_preview=False, allow_los
                 raise APIError('unsupported_message_formatting')
         if re.search(r'(^|\n)(?:> |[-*] |[0-9]+\. )', piece.wire):
             piece.warnings.append('whatsapp_native_block_markup_possible')
-    units = _text(piece.wire, MAX_WIRE_UNITS)
+    units = _text(piece.wire, None if outgoing else MAX_WIRE_UNITS)
     if platform == 'telegram':
         entities = validate_entities(piece.text, piece.entities)
     else:
@@ -509,7 +511,7 @@ def render_message(platform, text, format='plain', link_preview=False, allow_los
     payload = validate_provider_payload(platform, {
         'text': piece.wire, 'entities': entities if platform == 'telegram' else [],
         'link_preview': link_preview,
-    })
+    }, telegram=telegram)
     return {'format': format, 'source_text': text, 'rendered_text': piece.text,
             'provider_text': piece.wire, 'entities': entities, 'provider_payload': payload,
             'warnings': list(dict.fromkeys(piece.warnings)), 'links': piece.links,

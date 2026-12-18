@@ -723,7 +723,7 @@ def test_upgrade_and_rollback_keep_feed_order_and_cursors(schema36_store, monkey
     store.migrate()
     store.migrate()
     with store.pool.connection() as c:
-        assert c.execute("SELECT value FROM probe_metadata WHERE name='schema_version'").fetchone()['value'] == '99'
+        assert c.execute("SELECT value FROM probe_metadata WHERE name='schema_version'").fetchone()['value'] == '101'
         assert c.execute('SELECT * FROM archive_migrations WHERE version<=36 ORDER BY version').fetchall() == migrations
     assert feed_state(store) == before
     try:
@@ -1135,7 +1135,8 @@ def test_activity_grants_add_only_the_new_table_to_each_role(seeded, template, b
         # Existing ACLs are unchanged; the only addition is this table, with exactly the named privileges.
         # A later schema's block (71, ANYM-837: the gateway's INSERT of outgoing_messages.menu_choice) is not this one's.
         # Schema 92 (ANYM-986) adds the gateway's INSERT and UPDATE of outgoing_messages' four await_* columns, and only those.
-        later = {('outgoing_messages', 'menu_choice', 'INSERT'), ('outgoing_messages', 'await_reply', 'INSERT'),
+        later = {('outgoing_messages', 'part_group', 'INSERT'), ('outgoing_messages', 'part_number', 'INSERT'),
+                 ('outgoing_messages', 'menu_choice', 'INSERT'), ('outgoing_messages', 'await_reply', 'INSERT'),
                  ('outgoing_messages', 'await_state', 'INSERT'), ('outgoing_messages', 'await_state', 'UPDATE'),
                  ('outgoing_messages', 'await_subscription_id', 'UPDATE'),
                  ('outgoing_messages', 'await_reason', 'UPDATE'),

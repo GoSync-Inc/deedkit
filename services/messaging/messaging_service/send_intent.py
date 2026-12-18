@@ -153,7 +153,7 @@ def payload(arguments):
     value = {'to': arguments.get('to', ''), 'account': arguments.get('account', ''),
              'reply_to': arguments.get('reply_to', ''), 'text': arguments.get('text', ''),
              'files': arguments.get('files', []), 'format': arguments.get('format', 'plain')}
-    for name, limit in (('to', 256), ('account', 64), ('reply_to', 256), ('text', 16000)):
+    for name, limit in (('to', 256), ('account', 64), ('reply_to', 256), ('text', SEND_BODY_BYTES)):
         if not isinstance(value[name], str): raise _invalid(name, 'type')
         if len(value[name]) > limit: raise _invalid(name, 'max_length')
     if value['reply_to'] and not value['reply_to'].startswith('msg_'): raise _invalid('reply_to', 'pattern')
@@ -231,7 +231,8 @@ def _file(store, c, p, account, chat_id, item, caption, schedule_at=None):
 
 def _text(draft):
     return {'format': draft['format'], 'visible': draft['rendered_text'], 'warnings': list(draft.get('warnings') or []),
-            'links': list(draft.get('links') or []), 'digest': draft['preview_digest']}
+            'links': list(draft.get('links') or []), 'digest': draft['preview_digest'],
+            **{k: draft[k] for k in ('part_count','parts') if k in draft}}
 
 
 def resolve(store, c, p, value, phone_text=None, open_chat=OPEN_ALL, files=True):
@@ -470,7 +471,7 @@ def _enqueue(store, c, p, row, step):
     target, key = resolution['target'], _key(p, row, step)
     schedule_at = value.get('schedule_at')  # ANYM-464: each step is held by Telegram until this time.
     if step['kind'] == 'text':
-        bound = value['format'] != 'plain' or schedule_at is not None
+        bound = value['format'] != 'plain' or schedule_at is not None or len(value['text']) > 4096
         return {'send_id': send(c, p, target['account'], target['chat_id'], value['text'], key, value['reply_to'],
                                 value['format'], resolution['text']['digest'] if bound else '', child=True,
                                 schedule_at=schedule_at)['send_id']}
@@ -497,6 +498,10 @@ def _observe(store, c, p, row, step):
     if 'send_id' in handle:
         receipt = send(c, p, handle['send_id'])
         status = receipt['status']
+        if 'parts' in receipt:
+            step['progress'] = {k:receipt[k] for k in ('parts','part_count','sent_count')}
+            if status in DEFINITE and receipt['sent_count']:
+                return 'failed', 'partial_send'
         done = {'send_id': receipt['send_id'], 'message_id': receipt['message_id'],
                 'provider_message_id': receipt['provider_message_id']}
     else:
@@ -524,7 +529,7 @@ def _observe(store, c, p, row, step):
 
 
 def _steps_public(steps):
-    return [{k: v for k, v in step.items() if k in ('name', 'kind', 'state', 'handle', 'receipt', 'error') and v is not None}
+    return [{k: v for k, v in step.items() if k in ('name', 'kind', 'state', 'handle', 'receipt', 'error', 'progress') and v is not None}
             for step in steps]
 
 
@@ -538,6 +543,9 @@ def _submission_result(result):
     if result['state'] == 'succeeded' and any(_scheduled_step(step) for step in steps):
         return {**result, 'detail_state': 'scheduled',
                 'hint': 'Telegram accepted a schedule. Check each step with get_send_status before reporting publication.'}
+    if result['state'] == 'failed' and any(step.get('error') == 'partial_send' for step in steps):
+        return {**result, 'detail_state':'partial_send', 'resumable':False, 'next':None,
+                'hint':'Some pieces were accepted. Check the individual results. Do not resend the text.'}
     if result['state'] == 'failed' and any(step.get('error') == 'scheduled_cancelled' for step in steps):
         return {**result, 'detail_state': 'scheduled_cancelled', 'resumable': False, 'next': None,
                 'hint': 'The scheduled message was cancelled. Ask the owner before scheduling again.'}
@@ -824,7 +832,10 @@ def _receipt(store, c, p, request_id, token):
         if handle and (step['state'] in ('running', 'unknown') or scheduled):
             if 'send_id' in handle:
                 item['observation_of'] = 'send'
-                item['observed_status'] = outgoing.status(c, p, handle['send_id'])['status']
+                observed = outgoing.status(c, p, handle['send_id'])
+                item['observed_status'] = observed['status']
+                if 'parts' in observed:
+                    item['progress'] = {k:observed[k] for k in ('parts','part_count','sent_count')}
             else:
                 item['observation_of'] = 'chat_open' if step['kind'] in OPENING else 'file'
                 item['observed_status'] = commands.status(store, c, p, handle['operation_id'])['status']

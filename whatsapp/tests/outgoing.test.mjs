@@ -23,7 +23,7 @@ test('disabled, excluded, expired or invalid targets never call provider',async(
     [{}, {...policy,exclude_chats:[params.chat]}],
     [{expires_at:Date.now()/1000-1},policy],
     [{chat:'status@broadcast'},policy],
-    [{text:'😀'.repeat(2001)},policy]]) {
+    [{text:'😀'.repeat(32769)},policy]]) {
     await assert.rejects(sendText(client,{...params,...changes},()=>scope));
   }
   assert.equal(calls,0);

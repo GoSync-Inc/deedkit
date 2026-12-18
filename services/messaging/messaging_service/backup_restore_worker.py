@@ -108,7 +108,7 @@ def assert_quarantined(store, version):
     }
     if version >= 22:
         predicates['account_policies'] += ' OR send_enabled'
-        predicates['outgoing_messages'] = "status IN ('queued','dispatching')"
+        predicates['outgoing_messages'] = "status IN ('queued','dispatching','waiting_part')"
     if version >= 25:
         predicates['account_policies'] += " OR operations_enabled IS DISTINCT FROM '{}'::text[]"
         predicates['messenger_commands'] = "status IN ('queued','dispatching')"

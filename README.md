@@ -12,6 +12,9 @@ This is the existing AnyMsg project, expanded into independent modules. Install
 the parts you need. Messaging retains its `anymsg` and `messaging_service` names
 and compatible account, database and API identities.
 
+Messaging schema 101 supports [automatic splitting of ordinary long text](SENDING.md#long-text-anym-1014-schema-101).
+Send one request to Telegram or WhatsApp and inspect progress under the original key.
+
 ## Why agents use DeedKit
 
 “Let me know when someone mentions my name in the project chat.” Your agent can

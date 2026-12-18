@@ -1123,6 +1123,16 @@ Objects must be age ciphertext; the optional `cold_max_bytes` (default 5 GiB)
 bounds each one and must exceed the archiver's `max_object_bytes` plus age
 overhead. Larger objects use the configured multipart part size.
 
+## Long text upgrade (schemas 100 and 101)
+
+Install compatible code, helper, verifier environment and worker image on the
+receiver before migration. Check that the installed pair accepts 2 through 101.
+Confirm the existing runner and the new worker can be restored as a pair before
+switching. Schema 100 adds two nullable outbox columns covered by the existing
+whole-row manifest. Schema 101 adds the ordered release triggers. No tables are
+added. After verifying the original manifest, quarantine must leave no queued,
+dispatching or waiting parts. Never resume the text from the restored copy.
+
 ## Schema capabilities key
 
 An automatic migration (ANYM-587) needs to know whether this receiver can verify

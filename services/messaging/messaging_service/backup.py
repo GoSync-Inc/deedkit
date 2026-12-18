@@ -104,7 +104,7 @@ V94_TABLES={'feedback_projections':'feedback_id'}
 # ANYM-992: the idempotency record of a maintainer's status write (key, request ID, hash and the answer's fields; no text).
 V96_TABLES={'feedback_triage_requests':'key_id,request_id'}
 V97_TABLES={'android_wake_bindings':'principal,key_id,device_id','android_wake_intents':'principal,key_id,wake_id'}
-SCHEMAS=range(2,100)
+SCHEMAS=range(2,102)
 V26_TABLES={'subscriptions':'id','subscription_sources':'subscription,account,chat',
             'subscription_matches':'subscription,event'}
 V17_TABLES={'message_conflicts':'receipt_digest'}
@@ -382,8 +382,8 @@ def quarantine_restore(store):
             c.execute('UPDATE attachment_backup_fences SET ended_at=coalesce(ended_at,clock_timestamp())')
         if version>=22:
             c.execute('UPDATE account_policies SET send_enabled=false')
-            c.execute("""UPDATE outgoing_messages SET status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'unknown' END,
-                error_code='restored_disabled',finished_at=clock_timestamp() WHERE status IN ('queued','dispatching')""")
+            c.execute("""UPDATE outgoing_messages SET status=CASE WHEN status IN ('queued','waiting_part') THEN 'cancelled' ELSE 'unknown' END,
+                error_code='restored_disabled',finished_at=clock_timestamp() WHERE status IN ('queued','dispatching','waiting_part')""")
         if version>=25:
             c.execute("UPDATE account_policies SET operations_enabled='{}'")
             c.execute("""UPDATE messenger_commands SET status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'unknown' END,

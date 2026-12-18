@@ -91,8 +91,6 @@ def valid_text(text):
     if not isinstance(text, str) or not text.strip() or any(
             ord(c)<32 and c not in '\n\r\t' or 0xD800<=ord(c)<=0xDFFF for c in text):
         raise APIError('invalid_message_text')
-    if len(text.encode('utf-16-le'))//2>4000:
-        raise APIError('invalid_message_text')
 
 
 def permitted(p, account, chat):
@@ -156,8 +154,18 @@ def reviewed(c,p,account,chat_id,text,reply_to,format,link_preview,allow_lossy,c
     if (link_preview and chat['platform']=='whatsapp' and
         account_provider(c,account,'whatsapp')=='whatsmeow'):
         raise APIError('link_preview_unsupported',409)
-    artifact=render_message(chat['platform'],text,format=format,
-        link_preview=link_preview,allow_lossy=allow_lossy)
+    from . import long_messages
+    limit=long_messages.TELEGRAM
+    if chat['platform']=='telegram' and isinstance(text,str) and len(text)>limit:
+        limit=long_messages.telegram_limit(c,account)
+    pieces=[text]
+    if format=='plain' and not (menu or mentions or schedule_at or await_reply):
+        valid_text(text)
+        pieces=long_messages.split(chat['platform'],text,limit)
+    artifact=render_message(chat['platform'],pieces[0],format=format,
+        link_preview=link_preview,allow_lossy=allow_lossy,outgoing=True,telegram=limit)
+    if len(pieces)>1:
+        artifact.update(parts=pieces,part_count=len(pieces))
     notice={}
     if mentions:
         artifact,notified,basis=group_mentions.apply(c,p,chat,text,format,link_preview,allow_lossy,artifact,mentions,fresh_s)
@@ -176,6 +184,8 @@ def reviewed(c,p,account,chat_id,text,reply_to,format,link_preview,allow_lossy,c
     draft={**artifact,'account':account,'chat_id':chat_id,'provider_chat_id':chat['provider_chat'],
         'reply_to':reply_to,'reply_provider_id':reply_id,'render_policy':policy,
         'preview_digest':digest,'owner_approval_verified_by_server':False}
+    if len(pieces)>1:
+        draft.update(source_text=text,rendered_text=text)
     if silent:draft['silent']=True
     if schedule_at is not None:draft.update(scheduled_send.preview_block(schedule_at))  # ANYM-464: what the owner confirms.
     if await_reply is not None:draft.update(awaiting.preview_block(await_reply))
@@ -291,7 +301,8 @@ def dispatch_payload(job,platform):
                 not isinstance(job.get('preview_digest'),str) or
                 not re.fullmatch(r'[a-f0-9]{64}',job['preview_digest'])):
                 raise ValueError('invalid_persisted_digest')
-        payload=validate_provider_payload(platform,payload)
+        from .long_messages import PREMIUM
+        payload=validate_provider_payload(platform,payload,telegram=PREMIUM)
         if artifact is not None:payload=group_mentions.dispatch_mentions(platform,artifact,job['render_policy'],payload)
         if isinstance(job.get('render_policy'),dict) and job['render_policy'].get('silent') is True:
             # ANYM-927: a silent row was previewed for a Telegram chat; no other platform sends it, loud or not.
@@ -424,6 +435,14 @@ def telegram_reference(c,row):
 
 def result(row,c=None,p=None):
     from .receipts import for_reference,hint_chat_facts,receipt_hint,unknown_evidence
+    if row.get('part_number')==1 and c is not None:
+        from .long_messages import progress
+        group=progress(c,row)
+        base=result({**row,'part_number':None,'status':group['status'],'error_code':group['error_code'],
+                     'provider_message_id':None,'archive_reference':None},c,p)
+        if group['sent_count'] and group['status'] in ('failed','cancelled','expired'):
+            base['next_action']='verify_history_before_any_new_send'
+        return serial({**base,**group})
     derived,platform=telegram_reference(c,row)
     actual,reference_state=project_reference(c,p,row['account'],row.get('archive_reference') or derived)
     context={}
@@ -618,12 +637,7 @@ def enqueue(c,p,account,chat_id,text,request_id,reply_to='',format='plain',
     try:format_options(format,link_preview,allow_lossy,preview_digest,silent)
     except APIError as error:raise refused(error) from None
     scheduled=scheduled_send.normalized(schedule_at)  # ANYM-464: the format only; the range is checked for a new send.
-    # Source length is bounded by the renderer; the actual provider wire payload
-    # must satisfy the conservative 4000 UTF-16-unit limit.
-    if not isinstance(text,str) or not text.strip() or any(
-            ord(v)<32 and v not in '\n\r\t' or 0xD800<=ord(v)<=0xDFFF for v in text):
-        raise APIError('invalid_message_text')
-    if format=='plain':valid_text(text)
+    valid_text(text)
     if not isinstance(request_id,str) or not re.fullmatch(r'[a-zA-Z0-9_.:-]{8,128}',request_id) or (
             request_id.startswith(CHILD_KEY_PREFIX)!=child):
         raise APIError('invalid_request_id')
@@ -665,7 +679,8 @@ def enqueue(c,p,account,chat_id,text,request_id,reply_to='',format='plain',
             matches=('menu_choice' not in existing['render_artifact'] and
                 existing['account']==account and existing['chat']==chat_id and
                 existing['provider_chat']==chat['provider_chat'] and existing['reply_provider_id']==reply_id and
-                existing.get('source_text')==text and existing.get('source_format')==format and
+                (existing['request_hash']==legacy_hash if existing.get('part_group') else existing.get('source_text')==text)
+                and existing.get('source_format')==format and
                 existing.get('render_policy')==render_policy(link_preview,allow_lossy,silent,mentions,scheduled) and
                 awaiting.stored_intent(existing)==await_reply and (existing.get('preview_digest') or '')==preview_digest)
         if not matches:raise APIError('idempotency_conflict',409)
@@ -683,22 +698,18 @@ def enqueue(c,p,account,chat_id,text,request_id,reply_to='',format='plain',
         mentions=mentions,schedule_at=schedule_at,await_reply=await_reply)
     if phone_hash is None and preview_digest and preview_digest!=draft['preview_digest']:
         raise refused(APIError('preview_mismatch',409),True)
-    artifact={name:draft[name] for name in ('format','source_text','rendered_text','provider_text','entities',
-        'provider_payload','warnings','links','utf16_units','renderer_version',*(('mentions',) if mentions else ()))}
-    request_hash=phone_hash or legacy_hash if default_policy else phone_hash or hashlib.sha256(canonical([
-        account,chat_id,chat['provider_chat'],reply_id,artifact,draft['render_policy'],preview_digest])).hexdigest()
-    admit(c,account,chat)
-    row=c.execute('''INSERT INTO outgoing_messages(principal,key_id,scope_version,key_permission_version,request_id,request_hash,
-        account,chat,provider_chat,body,reply_provider_id,source_text,source_format,render_artifact,render_policy,
-        preview_digest,await_reply,await_state,reply_endpoint_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
-        (p['id'],p['key_id'],p['scope_version'],p['key_permission_version'],request_id,request_hash,account,chat_id,chat['provider_chat'],
-         artifact['provider_text'],reply_id,text,format,Jsonb(artifact),Jsonb(draft['render_policy']),preview_digest or None,
-         *awaiting.storage_fields(await_reply))).fetchone()
+    from . import long_messages
+    request_hash=phone_hash or legacy_hash
+    if not (phone_hash or default_policy or 'parts' in draft):
+        request_hash=hashlib.sha256(canonical([account,chat_id,chat['provider_chat'],reply_id,
+            long_messages.stored_artifact(draft),draft['render_policy'],preview_digest])).hexdigest()
+    admit(c,account,chat,draft.get('part_count',1))
+    row=long_messages.insert(c,p,chat,draft,request_id,request_hash,preview_digest,await_reply)
     targets(p,[chat_id,row['id']])
     return result(row,c,p)
 
 
-def admit(c,account,chat):
+def admit(c,account,chat,count_needed=1):
     """The account policy, collector, connection and 60-a-minute gates every chat_id send passes before its insert."""
     policy=c.execute('SELECT * FROM account_policies WHERE account=%s',(account,)).fetchone()
     if policy_blocks(policy):raise APIError('sending_disabled',409)
@@ -710,7 +721,7 @@ def admit(c,account,chat):
     c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('outgoing-account:'+account,))
     count=c.execute("SELECT count(*) AS n FROM outgoing_messages WHERE account=%s AND created_at>clock_timestamp()-interval '1 minute'",
         (account,)).fetchone()['n']
-    if count>=60:raise APIError('rate_limited',429)
+    if count+count_needed>60:raise APIError('rate_limited',429)
 
 
 def menu_matches(existing,account,chat_id,text,preview_digest,menu_choice):
@@ -794,12 +805,15 @@ def enqueue_menu_choice(c,p,account,chat_id,text,request_id,preview_digest,expec
 # stable statement_timestamp(), so it bounds the outgoing_principal_time(principal,created_at) index scan.
 DUPLICATE_WINDOW_MINUTES=60
 DUPLICATE_TIMEOUT_MS=1000
-DUPLICATE_SQL=f"""SELECT request_id,status FROM outgoing_messages
-    WHERE principal=%s AND account=%s AND chat=%s AND source_text=%s AND source_format=%s AND render_policy=%s
-      AND reply_provider_id IS NOT DISTINCT FROM %s AND request_id<>%s AND left(request_id,{len(CHILD_KEY_PREFIX)})<>%s
-      AND (status IN ('dispatching','unknown') OR status='queued' AND expires_at>clock_timestamp())
-      AND created_at>statement_timestamp()-interval '{DUPLICATE_WINDOW_MINUTES} minutes'
-    ORDER BY created_at DESC LIMIT 1"""
+DUPLICATE_SQL=f"""SELECT o.request_id,active.status FROM outgoing_messages o
+    JOIN outgoing_messages active ON (active.id=o.id OR active.part_group=o.part_group)
+    WHERE o.principal=%s AND o.account=%s AND o.chat=%s
+      AND (o.part_group IS NULL AND o.source_text=%s OR o.part_number=1 AND o.request_hash=%s)
+      AND o.source_format=%s AND o.render_policy=%s
+      AND o.reply_provider_id IS NOT DISTINCT FROM %s AND o.request_id<>%s AND left(o.request_id,{len(CHILD_KEY_PREFIX)})<>%s
+      AND (active.status IN ('dispatching','unknown') OR active.status='queued' AND active.expires_at>clock_timestamp())
+      AND o.created_at>statement_timestamp()-interval '{DUPLICATE_WINDOW_MINUTES} minutes'
+    ORDER BY o.created_at DESC LIMIT 1"""
 
 
 # ANYM-837: a menu choice is the same intent for the same option of the same menu, whatever its label now says:
@@ -820,7 +834,8 @@ def unresolved_send(c,p,account,chat_id,request_id,text,format,link_preview,allo
     if option_id is not None:
         return c.execute(MENU_DUPLICATE_SQL,(p['id'],account,chat_id,reply_id,option_id,request_id,
             CHILD_KEY_PREFIX)).fetchone()
-    return c.execute(DUPLICATE_SQL,(p['id'],account,chat_id,text,format,
+    return c.execute(DUPLICATE_SQL,(p['id'],account,chat_id,text,
+        hashlib.sha256(canonical([account,chat_id,text,reply_id])).hexdigest(),format,
         policy,reply_id,request_id,CHILD_KEY_PREFIX)).fetchone()
 
 
@@ -955,10 +970,10 @@ class OutgoingWorker:
                 (st.lease[1],row['id']))
             audit(c,{'id':row['principal'],'key_id':row['key_id'],'_audit_targets':[row['id'],row['chat']]},'send_dispatch','ok')
             if row['preview_digest']:
-                # Only first DMs from cards need an exact typed session peer at the final provider call.
+                from .long_messages import contact_step
                 step=c.execute('''SELECT payload->>'expected_user_id' AS uid FROM messenger_commands
                     WHERE principal=%s AND key_id=%s AND request_id=%s AND account=%s AND payload ? 'contact_source' ''',
-                    (row['principal'],row['key_id'],phone_step_id(row['request_id']),row['account'])).fetchone()
+                    (row['principal'],row['key_id'],contact_step(c,row),row['account'])).fetchone()
                 if step:row['contact_user_id']=step['uid']
             row['expires_at']=row['expires_at'].timestamp()
             return row

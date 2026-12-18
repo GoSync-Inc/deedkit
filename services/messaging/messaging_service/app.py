@@ -49,14 +49,15 @@ from .app_tools.conversations import register_conversation_tools
 from .app_tools.feedback import register_feedback_maintainer_tools
 from .app_tools.subscriptions import register_delivery_tools, register_subscription_tools
 from .app_tools.updates import register_update_tools
-# The only calls whose body may pass 16 KiB (ANYM-547: inline files of messages_send); REST path or MCP tool name.
-# Both stage bytes as uploads, so only a key that may upload (upload_file_chunk) reads more than 16 KiB.
-LARGE_BODIES = {'upload_file_chunk': UPLOAD_BODY_BYTES, 'messages_send': SEND_BODY_BYTES}
+# Only authenticated uploads and text preview/send tools can cross 16 KiB.
+# Inline bytes still require upload permission. Text is checked against the requested tool.
+LARGE_BODIES = {'upload_file_chunk': UPLOAD_BODY_BYTES, 'messages_send': SEND_BODY_BYTES,
+                'send_message': SEND_BODY_BYTES, 'preview_message': SEND_BODY_BYTES}
 NORMAL_BODY_BYTES = 16384
 SPACE = re.compile(r'[ \t\n\r]*')
 
 
-def claimed_tool(prefix):
+def claimed_tool(prefix, *, text_argument=False, rest=False):
     """The tool a JSON-RPC body names in its first 16 KiB, read before any more of it: parsed structurally, the
     top-level object's own `method` is tools/call, then its `params` object's own `name` (never nested metadata, a
     batch, a repeated key or a member that ends past the prefix). Members after the name are read to the prefix's end:
@@ -76,19 +77,25 @@ def claimed_tool(prefix):
             i=space(decoder.raw_decode(text,start)[1])
             if text[i:i+1]!=',':return
             i=space(i+1)
+    def has_text(at):
+        for key, value in members(at):
+            if key=='text' and text[value:value+1]=='"':return True
+        return False
     method=name=None
     try:
+        if rest:return has_text(space(0))
         for key,start in members(space(0)):
             if key=='method':method=decoder.raw_decode(text,start)[0]
             elif key=='params':
                 if method!='tools/call':return None
                 for inner,at in members(start):
+                    if text_argument and inner=='arguments':return has_text(at)
                     if inner=='name':
                         name=decoder.raw_decode(text,at)[0]
                         if not isinstance(name,str):return None
     except Repeated:return None
     except (ValueError,RecursionError):pass
-    return name
+    return False if text_argument else name
 
 # Optional arguments dropped when None, so payloads and audit records of callers that omit them stay unchanged.
 OMITTED_WHEN_NONE = {'create_subscription':('chat_ids','sources','wake_rules','reply_to_send','delivery','feedback','module_sources','text_any','text_predicate'),
@@ -371,12 +378,16 @@ class Boundary:
             if request.method=='POST':
                 rest_tool=request.url.path.removeprefix('/v1/')
                 mcp_route=request.url.path.rstrip('/')=='/mcp'
-                async def may_upload():
-                    return principal is not None and await run_in_threadpool(self.store.permits,
-                        bearer(request.headers),'upload_file_chunk')
-                # Past 16 KiB only for a large tool of a key that may upload, asked once a body passes 16 KiB: its
-                # REST path's tool, or on MCP the one its first 16 KiB claim (claimed_tool); the parsed envelope
-                # must then be that tool.
+                async def may_read_large(claim, prefix):
+                    if principal is None:return False
+                    async def permits(tool):
+                        return await run_in_threadpool(self.store.permits,bearer(request.headers),tool)
+                    if claim=='messages_send':
+                        if await permits('upload_file_chunk'):return True
+                        # A text-only key can cross the boundary on its own text,
+                        # never on an inline file. File authorization still applies.
+                        if not claimed_tool(prefix,text_argument=True,rest=not mcp_route):return False
+                    return await permits(claim)
                 large,body_limit=None,NORMAL_BODY_BYTES
                 try: size=int(request.headers.get('content-length','0'))
                 except ValueError: raise APIError('invalid_body') from None
@@ -391,7 +402,8 @@ class Boundary:
                         data.extend(event.get('body',b''))
                         if len(data)>body_limit and large is None:
                             claim=claimed_tool(bytes(data[:NORMAL_BODY_BYTES])) if mcp_route else rest_tool
-                            if claim in LARGE_BODIES and await may_upload(): large,body_limit=claim,LARGE_BODIES[claim]
+                            if claim in LARGE_BODIES and await may_read_large(claim,bytes(data[:NORMAL_BODY_BYTES])):
+                                large,body_limit=claim,LARGE_BODIES[claim]
                         if len(data)>body_limit: raise APIError('body_too_large',413)
                         if not event.get('more_body'): return bytes(data)
                 try: body=await asyncio.wait_for(read_body(),10)
@@ -555,9 +567,9 @@ def register_send_tools(mcp, call, async_call, read):
         If the reply is lost, do not resend or create a new key. not_found leaves the outcome unknown.
         sent means provider accepted, not recipient read/delivered; a sent result adds
         messenger_reports (receipt levels this chat can report) and receipt_state. unknown must be
-        checked against history before any newly approved send. Text only, provider
-        payload at most 4000 UTF-16 units; source at most 16000 units subject to the
-        16384-byte HTTP JSON envelope. No splitting or server human-approval gate.
+        checked against history before any newly approved send. Submit ordinary plain text once.
+        Automatic splitting uses Telegram 4096 code points (8192 with verified Premium) or WhatsApp 65536 UTF-16 units.
+        Show preview parts. Check each part on partial or unknown results. Never resend the whole text.
         Pass one recipient: chat_id, phone, username or contact_message_id. A Telegram card needs its matching preview_digest. A new WhatsApp number: preview_message
         with phone, then send_message with the same phone and that preview_digest; it opens
         or reuses the chat with no second lookup and returns chat_id, chat_existed and
@@ -601,7 +613,8 @@ def register_send_tools(mcp, call, async_call, read):
                    schedule_at: Annotated[StrictStr | None,Field(description=scheduled_send.MESSAGES_SEND,
                                                                  json_schema_extra=no_schema_default)]=None
                    ) -> dict[str,Any]:
-        """Send text and files. Before any send use dry_run true. Show the owner the recipient,
+        """Send text and files. Submit ordinary plain text once. Long text splits automatically by network.
+        Before any send use dry_run true. Show the owner the recipient, all preview parts,
         text, warnings, links, reply target, files and caption handling. Get exact confirmation,
         then call with confirm_token. It binds the preview. The server does not verify approval.
         A live send needs confirm_token or request_id (8-128 characters, one key per approved action).
