@@ -147,7 +147,7 @@ func sendText(ctx context.Context, req textRequest, d sendDependencies) (any, er
 		if err != nil || !policy.Enabled || !policy.SendEnabled {
 			return errors.New("sending_disabled")
 		}
-		if _, err = ParseChatID(req.Chat); err != nil || !policy.Allows(req.Chat) || !safeText(req.Text, 4000, false) {
+		if _, err = ParseChatID(req.Chat); err != nil || !policy.Allows(req.Chat) || !safeText(req.Text, 65536, false) {
 			return errors.New("send_target_invalid")
 		}
 		if math.IsNaN(req.ExpiresAt) || math.IsInf(req.ExpiresAt, 0) || req.ExpiresAt <= float64(time.Now().UnixNano())/1e9 {

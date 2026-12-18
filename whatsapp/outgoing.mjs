@@ -6,7 +6,7 @@ export async function sendText(client,params,currentPolicy,{ownerIds=[],verifyAl
   if(!policy?.enabled || !policy.send_enabled)throw new Error('sending_disabled');
   if(typeof params.chat!=='string' || !/^[a-zA-Z0-9_.:-]{1,140}@(c\.us|g\.us|lid)$/.test(params.chat) ||
       !allows(policy,params.chat))throw new Error('send_target_invalid');
-  if(typeof params.text!=='string' || !params.text.trim() || params.text.length>4000 ||
+  if(typeof params.text!=='string' || !params.text.trim() || params.text.length>65536 ||
       /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(params.text) || !params.text.isWellFormed())throw new Error('send_target_invalid');
   if(params.link_preview!==undefined && typeof params.link_preview!=='boolean')
     throw new Error('send_target_invalid');

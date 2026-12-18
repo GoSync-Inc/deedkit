@@ -3,7 +3,11 @@
 The public repository is a fresh source export, not the Personal OS git history.
 Never publish correspondence, operational state, backups, session data or tokens.
 Python and npm distribution versions must match `messaging_service.__version__`.
-The current source version is 0.9.19 (experimental), with PostgreSQL schema 96.
+The current source version is 0.9.19 (experimental), with PostgreSQL schema 101.
+For 100 and 101 use the [manual migration procedure](docs/operations/production.md#migration-releases-and-the-backup-gate).
+Verify receiver and runner compatibility through 101, a fresh verified backup
+and undo before migration. Verify both WhatsApp holder versions after their
+normal session window before declaring the larger WhatsApp budget available.
 The published npm/PyPI release remains 0.9.9 until a separate registry release.
 Sending is implemented in the source with explicit account opt-in and per-key
 permissions; see [SENDING.md](SENDING.md).

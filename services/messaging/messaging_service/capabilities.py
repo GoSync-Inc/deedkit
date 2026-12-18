@@ -288,7 +288,9 @@ def capabilities(self, token, detail='full', sections=None):
                             'owner_approval', 'project_memory', 'oauth'],
             'limits': {'page_size': 100, 'query_chars': 200,
                        'download_grant_seconds': 120, 'delivery_seconds': 900,
-                       'review_sources':20, 'context_reviews':5,'send_text_utf16_units':4000,
+                       'review_sources':20, 'context_reviews':5,'plain_text_auto_split':True,
+                       'telegram_text_code_points':4096,'telegram_premium_text_code_points':8192,'whatsapp_text_utf16_units':65536,
+                       'send_http_json_body_bytes':524288,
                        'format_source_utf16_units':16000,'http_json_body_bytes':16384,
                        'upload_chunk_http_json_body_bytes':360448,
                        'send_queue_ttl_seconds':600,'send_per_account_per_minute':60}},detail,sections,permitted)
