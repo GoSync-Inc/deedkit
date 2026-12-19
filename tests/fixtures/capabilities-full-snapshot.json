@@ -854,7 +854,7 @@
     "registration": "operator_only",
     "self_service": {
      "enabled": false,
-     "max_endpoints": 4,
+     "max_endpoints": 25,
      "policy_set": false,
      "reissued_key_carries_endpoints": false,
      "signature_scheme": "standard_webhooks_v1",

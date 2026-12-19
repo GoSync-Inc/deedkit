@@ -380,7 +380,7 @@ def _allowed(c, p):
 
 def max_endpoints():
     from .subscriptions import _bound_setting
-    return _bound_setting('DELIVERY_MAX_ENDPOINTS_PER_KEY', 4, 1, 32)
+    return _bound_setting('DELIVERY_MAX_ENDPOINTS_PER_KEY', 25, 1, 32)
 
 
 def resume_version(request_id):

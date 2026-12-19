@@ -210,7 +210,7 @@ def test_webhook_gate_off_is_delivery_disabled_even_with_a_bound_endpoint(seeded
     hook=transports(s,token)['webhook']
     assert (hook['configured'],hook['operational'],hook['reason'])==(False,False,'delivery_disabled')
     assert hook['registration']=='operator_only' and hook['self_service']['enabled'] is False
-    assert hook['self_service']['policy_set'] is True and hook['self_service']['max_endpoints']==4
+    assert hook['self_service']['policy_set'] is True and hook['self_service']['max_endpoints']==25
 
 
 # spec: ANYM-519

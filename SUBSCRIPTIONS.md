@@ -975,8 +975,9 @@ disable ID | enable ID`). Disable, delete, a policy change, key revocation and
 loss of `delivery-write` cancel queued and in-flight hints and tests under the
 same fence as receivers: no POST starts after the change commits.
 
-**Limits.** At most `DELIVERY_MAX_ENDPOINTS_PER_KEY` endpoints per key (default 4,
-1–32) that are not deleted (`endpoint_limit`); registration and test each at most
+**Limits.** At most `DELIVERY_MAX_ENDPOINTS_PER_KEY` endpoints per key (default 25,
+1–32) that are not deleted (`endpoint_limit`). Existing keys inherit this default without reissue.
+An explicit operator setting takes precedence. Registration and test each at most
 once per minute per key (`rate_limited` with `retry_after_s`). Endpoint hints
 count toward `SUBSCRIPTION_MAX_HINTS_PER_HOUR`. Across all keys, at most
 `DELIVERY_MAX_HINTS_PER_HOST_PER_HOUR` endpoint hints (default 300, 1–10000) are
