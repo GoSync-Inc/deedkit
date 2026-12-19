@@ -28,6 +28,13 @@ First check that the hourly sync runs (ANYM-536, below): `python3 scripts/feedba
 prints its last run and exits 1 when no run ended with exit 0 in the last 3 hours or a call with an
 unknown outcome blocks writes. Fix that before triage, or the decisions wait unapplied.
 
+The snapshot reads sourced main in pages of 50, then open branches in sorted batches of up to four
+concurrent reads. Each spec listing allows 60 seconds per HTTP request and 120 seconds for the entire
+CLI process. On failure the diagnostic identifies main, the branch position or the main refresh and
+the elapsed time for that listing. No later batch starts and the previous snapshot stays in place.
+If Tiden reports that a listed branch has just merged or closed, the snapshot omits that branch and
+refreshes main once after the branch reads.
+
 In a fresh worktree link the Tiden product first, or `snapshot` stops with "--product-id is
 required": `tiden product bind --product-id <product> --workspace-id <workspace>` (the IDs are in
 tiden-product-workflow.md) writes the local, gitignored `.tiden/config.json`; it holds only those two IDs.

@@ -18,6 +18,7 @@ The only external calls are `ssh <host>` with a constant export command and the 
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
@@ -29,6 +30,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = Path.home() / '.deedkit' / 'feedback-triage'
@@ -261,15 +263,17 @@ def merge(state, items, head):
 
 # --- snapshot and match ------------------------------------------------------------------------------------------
 
-# Main with sources goes in documented requests of 50 (`--all --page-size`: the size of each request); measured 11-18 the
-# same bytes as the default 200 in 16 s, not 21 s, each request ~1 s, not ~4 s, under the CLI's 30 s per request. A
-# branch request costs about the same at any size, so branch reads keep the default and do not multiply requests.
+# Sourced main pages are cheaper at 50. Branch pages cost about the same at any size, so keep their default 200.
 SOURCED_REQUEST = ('--all', '--page-size', '50')
+BRANCH_BATCH = 4
 
 
 def tiden(*argv):
     paged = SOURCED_REQUEST if argv[:2] == ('spec', 'list') and '--include-sources' in argv else ()
-    return parse(run(['tiden', *argv, *paged, '--format', 'json'], TIDEN_TIMEOUT), 'tiden ' + ' '.join(argv[:2]))
+    branch = len(argv) >= 4 and argv[:3] == ('spec', 'list', '--branch') and argv[3] != 'main'
+    deadline = ('--timeout', '60s') if paged or branch else ()
+    cmd = ['tiden', *argv, *paged, *deadline, '--format', 'json']
+    return parse(run(cmd, TIDEN_TIMEOUT), 'tiden ' + ' '.join(argv[:2]))
 
 
 def flatten(reply, what, unique=False):
@@ -304,7 +308,20 @@ def snapshot(state, read=None):
 def collect(read=None):
     """Tiden main and every open branch, read whole; nothing is written (ANYM-569)."""
     read = read or tiden
-    main = flatten(read('spec', 'list', '--branch', 'main', '--include-sources'), 'main', unique=True)
+
+    def listing(name, stage):
+        start = time.monotonic()
+        try:
+            flags = ('--include-sources',) if name == 'main' else ()
+            return flatten(read('spec', 'list', '--branch', name, *flags), name, unique=name == 'main')
+        except Gone as error:
+            if name == 'main' or error.branch != name:
+                raise
+            return None
+        except Refused as error:
+            raise Refused(f'snapshot {stage} ({time.monotonic() - start:.1f}s): {error}') from error
+
+    main = listing('main', 'main')
     branches = read('branch', 'list')
     if not isinstance(branches, dict) or not isinstance(branches.get('branches'), list):
         raise Refused('branch list: unexpected reply')
@@ -315,15 +332,21 @@ def collect(read=None):
     # A branch merged or closed since `branch list` is left out, and main is read again so a merged branch's specs
     # are in it; any other failed read refuses the whole snapshot.
     branch_specs, gone = {}, False
-    for name in open_names:
-        try:
-            branch_specs[name] = flatten(read('spec', 'list', '--branch', name), name)
-        except Gone as error:
-            if error.branch != name:
-                raise
-            gone = True
+    # Bound both concurrent CLI processes and outstanding work. Consume results in sorted order so that
+    # known() keeps the same precedence even when later branches finish first.
+    with ThreadPoolExecutor(max_workers=BRANCH_BATCH) as pool:
+        for start in range(0, len(open_names), BRANCH_BATCH):
+            batch = open_names[start:start + BRANCH_BATCH]
+            reads = [pool.submit(listing, name, f'branch {i}/{len(open_names)}')
+                     for i, name in enumerate(batch, start + 1)]
+            for name, future in zip(batch, reads, strict=True):
+                specs = future.result()
+                if specs is None:
+                    gone = True
+                else:
+                    branch_specs[name] = specs
     if gone:
-        main = flatten(read('spec', 'list', '--branch', 'main', '--include-sources'), 'main', unique=True)
+        main = listing('main', 'main refresh')
     return {'main': main, 'branches': branch_specs}
 
 
