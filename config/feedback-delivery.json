@@ -41,5 +41,11 @@
     "pr": 1096,
     "evidence": "PR #1096 shipped Telegram messaging from an existing contact card. Serving caller capabilities confirmed contact_message_id on preview and send.",
     "added": "2026-12-08"
+  },
+  "ANYM-795": {
+    "commit": "8fe84111ce6e55383ca07d2d101b2dddd7619ee6",
+    "pr": 1099,
+    "evidence": "gh pr view 1099: merged as this squash, Spec: names ANYM-795, no Feedback line; it adds criterion 6 (a settled staged upload frees its slot at the cap) for feedback 241f7816 with a failing-first test on both send paths",
+    "added": "2026-12-16"
   }
 }
