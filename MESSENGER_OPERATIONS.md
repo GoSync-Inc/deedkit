@@ -905,7 +905,9 @@ steps. The bot decides what a press does; DeedKit cannot undo it or verify its e
 `button_not_captured` (no keyboard stored for that revision: a fresh bot message is
 needed), `button_not_found`, `label_mismatch` (returns `archived_label`) and
 `button_kind_unsupported` (`url`, `web_app`, `buy`, `game`, `login_url`,
-`switch_inline`, `copy`, `unknown`). The preview lists `earlier_presses` of the same
+`switch_inline`, `copy`, `unknown`). For `web_app`, both preview and execute return
+`next_action: not_supported`. DeedKit cannot open Telegram Mini Apps.
+The preview lists `earlier_presses` of the same
 button that may have happened and block a new request (operation ID, status, outcome,
 `pressed_at`; also those of other keys), so the owner confirms with them in view.
 The preview digest binds the revision's
