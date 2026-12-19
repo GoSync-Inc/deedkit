@@ -1827,6 +1827,23 @@ def test_the_press_preview_refuses_definitely_with_its_own_code_and_makes_no_pro
 
 
 # spec: ANYM-676
+def test_mini_app_refusal_does_not_direct_the_caller_to_a_nonexistent_operation(pressing):
+    s, _, key, _, bot_message = pressing
+    button = {'kind': 'web_app', 'text': 'App', 'url': 'https://example.invalid/app'}
+    args = press_args(bot_message(buttons={'rows': [[button]]}), label='App')
+    for call, extra in ((s.preview_messenger_operation, {}),
+                        (s.execute_messenger_operation, {'request_id': 'synthetic-web-app-0000'})):
+        with pytest.raises(APIError) as refused:
+            call(key, **args, **extra)
+        assert refused.value.code == 'button_kind_unsupported'
+        assert refused.value.kind == 'web_app'
+        assert refused.value.next_action == 'not_supported'
+        assert 'cannot open Telegram Mini Apps' in refused.value.hint
+    with s.pool.connection() as c:
+        assert c.execute('SELECT count(*) AS n FROM messenger_commands').fetchone()['n'] == 0
+
+
+# spec: ANYM-676
 def test_the_press_preview_names_the_bot_shows_the_risk_and_binds_edit_date_layout_text_and_fp(pressing):
     s, archive, key, _, bot_message = pressing
     mid = bot_message()
