@@ -106,7 +106,7 @@ def test_tools_need_read_and_delivery_write_and_the_exact_key(gate, policy):
             call()
     listed = store.list_delivery_endpoints(token)
     assert [item['endpoint_id'] for item in listed['items']] == [created['endpoint_id']]
-    assert listed['max_endpoints'] == 4 and listed['has_more'] is False
+    assert listed['max_endpoints'] == 25 and listed['has_more'] is False
     # Endpoints do not carry over to a reissued key (ANYM-495): a new key starts empty.
     assert store.list_delivery_endpoints(identity(store))['items'] == []
 
@@ -343,6 +343,29 @@ def test_states_operator_disable_and_configuring_a_paused_endpoint(gate, policy)
     with store.pool.connection() as c:
         assert c.execute("SELECT state,error_code FROM delivery_endpoint_tests WHERE request_id NOT LIKE 'resume/%%'").fetchone() == \
             {'state': 'cancelled', 'error_code': 'endpoint_paused'}
+
+
+# spec: ANYM-519
+def test_default_allows_25_endpoints_per_key_including_existing_registrations(gate, policy, monkeypatch):
+    store = gate
+    token = identity(store)
+    monkeypatch.setenv('DELIVERY_MAX_ENDPOINTS_PER_KEY', '4')
+    for i in range(4):
+        register(store, token, request_id=f'endpoint-request-{i}')
+        age(store)
+    monkeypatch.delenv('DELIVERY_MAX_ENDPOINTS_PER_KEY')
+    for i in range(4, 25):
+        register(store, token, request_id=f'endpoint-request-{i}')
+        age(store)
+    listed = store.list_delivery_endpoints(token)
+    assert len(listed['items']) == listed['max_endpoints'] == 25
+    assert listed['has_more'] is False
+    with pytest.raises(APIError, match='endpoint_limit'):
+        register(store, token, request_id='endpoint-request-25')
+    other = identity(store)
+    assert register(store, other)['state'] == 'enabled'
+    store.delete_delivery_endpoint(token, listed['items'][0]['endpoint_id'], 1)
+    assert register(store, token, request_id='endpoint-request-25')['state'] == 'enabled'
 
 
 # spec: ANYM-519
