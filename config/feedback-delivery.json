@@ -1,10 +1,22 @@
 {
-  "_header": "Reviewed entries for Done or Review cards without a Delivers: pull request (docs/operations/feedback-triage.md). The tool refuses a delivery undone by git revert; one undone by other means (a manual edit, a fix-forward that removes the function) is the operator's to remove from this file in a reviewed pull request.",
+  "_header": "Reviewed entries for Done or Review cards without a Feedback: line on the implementing pull request (docs/operations/feedback-triage.md). The tool refuses a delivery undone by git revert; one undone by other means (a manual edit, a fix-forward that removes the function) is the operator's to remove from this file in a reviewed pull request.",
   "ANYM-171": {
     "commit": "d7ab137d5a28f3c81c15fef3cc2d2872ae1eb421",
     "pr": 342,
     "evidence": "gh pr view 342: merged as this squash, Spec: names ANYM-171, no Delivers line; #639 names the card later as maintenance",
     "added": "2026-11-05"
+  },
+  "ANYM-577": {
+    "commit": "15196c1a2dccab7827027832b2fba8b15211a9df",
+    "pr": 941,
+    "evidence": "Merged #941 implements calendar subscription authorization and revocation. Its Spec line names ANYM-577 but it lacks a Feedback line.",
+    "added": "2026-12-19"
+  },
+  "ANYM-1006": {
+    "commit": "2d4bad0c3a1f0c855a976c29f4617e926da57207",
+    "pr": 1098,
+    "evidence": "Merged #1098 implements message text predicates before subscription delivery. Its Spec line names ANYM-1006 but it lacks a Feedback line.",
+    "added": "2026-12-19"
   },
   "ANYM-579": {
     "commit": "9a0e6b38d383c6eb831736bd9aa1682070e2c51f",

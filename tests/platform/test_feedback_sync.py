@@ -818,6 +818,8 @@ def test_the_mapping_file_holds_the_four_reviewed_entries_and_all_validate():
     assert refused == {}  # mapping_load applies the validation: a malformed entry lands here
     assert {card: (row['pr'], row['commit']) for card, row in entries.items()} == {
         'ANYM-171': (342, 'd7ab137d5a28f3c81c15fef3cc2d2872ae1eb421'),
+        'ANYM-577': (941, '15196c1a2dccab7827027832b2fba8b15211a9df'),
+        'ANYM-1006': (1098, '2d4bad0c3a1f0c855a976c29f4617e926da57207'),
         'ANYM-579': (322, '9a0e6b38d383c6eb831736bd9aa1682070e2c51f'),
         'ANYM-522': (452, 'cbb894101864fbe8e67845291319c2ca7f2e5cfc'),
         'ANYM-657': (560, '89763a956eac1d3cebff6b0f3afe054dd578d971'),
