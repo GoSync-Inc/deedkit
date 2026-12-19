@@ -95,7 +95,25 @@ skipping step 1 (the backup gate is a production rule). Condensed:
 5. Set `"enabled": true` and `"prior_clients_stopped": true` in the configs, then switch collectors on:
    in `.env` replace the `COMPOSE_FILE` line with `COMPOSE_FILE=compose.yaml:compose.personal.yaml:compose.collectors.yaml:compose.whatsapp.yaml:compose.whatsapp-native.yaml`, add `COMPOSE_PROFILES=collectors,whatsapp` (only the ones you paired), then `docker compose up -d`.
 
-## 4. Calendar
+## 4. Choose access once
+
+For a **new personal installation** use the owner preset for your own trusted agent.
+It can send, manage groups, moderate messages, post stories and manage its own subscriptions
+on the accounts you enable. It can change events on calendars you approve for writing.
+For an archive reader use `reader` instead. Keep the same choice through setup.
+
+```sh
+export DEEDKIT_ACCESS=owner   # or reader
+personal_access() { python3 ../scripts/personal_access.py --mode "${DEEDKIT_ACCESS:?choose owner or reader}" "$@"; }
+personal_access              # inspect the Messaging profile offline
+```
+
+The helper prints public tool names, scopes and actions. It reads no credentials and changes
+nothing. The operator commands below apply your choice. Do not run these bootstrap steps on
+an existing installation. Updates leave grants unchanged. For a narrower key or an existing
+policy see [ACCESS.md](../ACCESS.md).
+
+### Calendar (optional)
 
 Needs a database volume, state files and the shared network. Details: [services/calendar/docs/SERVICE.md](../services/calendar/docs/SERVICE.md).
 
@@ -127,49 +145,93 @@ cal init-family --owner owner --label Owner --group family
 
 `db-roles` writes `gateway.json`/`worker.json`. Edit `gateway.json`: add `"bind": "0.0.0.0", "allowed_hosts": ["calendar-api:13232"]` (the gateway reaches the service by that name). Run `$C up -d calendar-api`.
 
-**(you)** Connect an account (iCloud app password or Google OAuth) per SERVICE.md, then `$C up -d calendar-worker` (it refuses to start before a connection exists). Issue the gateway's calendar key with `cal agent-key --id gateway --member owner --calendar REF --scopes agenda:read,availability:read --output /data/service/keys/gateway.key` (`REF` from the discover output; run `grant` first; this key step was not run here). Google's OAuth callback listens on a random port inside the container, so iCloud is the simple path in Docker.
+**(you)** Connect an account per [SERVICE.md](../services/calendar/docs/SERVICE.md),
+then run `$C up -d calendar-worker`. Use the calendar reference from discovery in place
+of `REF`. Review the calendar before enabling writes.
+
+```sh
+set -e
+scopes=$(personal_access calendar)
+cal grant --member owner --calendar REF --scopes "$scopes"
+if [ "$DEEDKIT_ACCESS" = owner ]; then
+  cal allow-write --calendar REF --reviewed-calendar
+fi
+cal agent-key --id gateway --member owner --calendar REF --scopes "$scopes" --output /data/service/keys/gateway.key
+```
 
 ## 5. Gateway and your agent
 
-One MCP endpoint, a read-only tool profile, one key for your agent. Issue the messaging backend key, then generate the policy (rerun after adding the calendar key: it bumps `revision` and picks up whichever backend keys exist):
+Use the account IDs you registered in step 3. This Bash example selects one Telegram and one
+native WhatsApp account. Remove a pair of settings if you only connected one. Wait for the
+native collector to report its provider before selecting WhatsApp operations.
+Account switches affect **every** key that already has the corresponding rights on that account.
 
 ```sh
-docker compose -f compose.yaml -f compose.operator.yaml run --rm operator issue-key --principal gateway --accounts telegram-primary whatsapp-owner-1 --permissions read download --days 90 --key-file /operator-private/gateway-messaging.token
+set -e
+declare -A providers=([telegram-primary]=telegram [whatsapp-owner-1]=whatsapp)
+messaging_operator() { docker compose -f compose.yaml -f compose.operator.yaml run --rm operator "$@"; }
+test ! -e private/gateway-policy
+test ! -e private/agent-gateway.token
+test ! -e private/gateway-keys
+permissions=$(personal_access messaging)
+accounts="${!providers[*]}"
+messaging_operator issue-key --new-principal --principal gateway --accounts $accounts \
+  --permissions $permissions --days 90 --key-file /operator-private/gateway-messaging.token
+if [ "$DEEDKIT_ACCESS" = owner ]; then
+  for account in "${!providers[@]}"; do
+    operations=$(personal_access "${providers[$account]}")
+    messaging_operator set-messenger-operations --account "$account" --operations $operations
+    messaging_operator set-sending --account "$account" --enable
+  done
+fi
 python3 - <<'PY'
-import hashlib, json, os, secrets
+import hashlib, json, os, secrets, sys
 from pathlib import Path
-priv = Path('private'); h = lambda t: hashlib.sha256(t.strip().encode()).hexdigest()
-catalog = json.load(open('../services/gateway/src/agent_gateway/catalog.json'))
+sys.path.insert(0, '../scripts')
+from personal_access import access
+os.umask(0o077)
+priv = Path('private')
+def h(text):
+    return hashlib.sha256(text.strip().encode()).hexdigest()
 sources = {'messaging': priv/'issued-keys'/'gateway-messaging.token', 'calendar': priv/'calendar-state'/'service'/'keys'/'gateway.key'}
 backends = {'messaging': {'url': 'http://anymsg-api:8080', 'host_header': '127.0.0.1:18940'}, 'calendar': {'url': 'http://calendar-api:13232'}}
 mods = [m for m, f in sources.items() if f.exists()]
-tools = [t for t in catalog if t['module'] in mods and t['annotations'].get('readOnlyHint')]
-grants = {m: sorted({s for t in tools if t['module'] == m for s in t['scopes']}) for m in mods}
+preset = access(mods, os.environ['DEEDKIT_ACCESS'])
 keys, pdir = priv/'gateway-keys', priv/'gateway-policy'
-for d in (keys, pdir): d.mkdir(mode=0o700, exist_ok=True)
+for d in (keys, pdir): d.mkdir(mode=0o700)
 creds = {}
 for m in mods:
     text = sources[m].read_text(); (keys/f'{m}.key').write_text(text)
     creds[m] = {'key_file': f'/run/deedkit/keys/{m}.key', 'key_sha256': h(text)}
 agent = priv/'agent-gateway.token'
-if not agent.exists():
-    with os.fdopen(os.open(agent, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600), 'w') as f: f.write(secrets.token_urlsafe(48) + '\n')
+with agent.open('x') as f:
+    f.write(secrets.token_urlsafe(48) + '\n')
 live = pdir/'policy.json'
-rev = json.load(open(live))['revision'] + 1 if live.exists() else 1
-policy = {'version': 1, 'revision': rev, 'deployment': {'modules': mods, 'backends': {m: backends[m] for m in mods}},
-  'profiles': {'default': {'tools': ['platform_capabilities'] + [t['name'] for t in tools]}},
+policy = {'version': 1, 'revision': 1, 'deployment': {'modules': mods, 'backends': {m: backends[m] for m in mods}},
+  'profiles': {'default': preset['profile']},
   'principals': [{'id': 'my-agent', 'key_sha256': h(agent.read_text()), 'profile': 'default', 'enabled': True,
-    'expires_at': '2099-01-01T00:00:00Z', 'grants': grants, 'credentials': creds}]}
-tmp = pdir/'policy.json.new'; tmp.write_text(json.dumps(policy, indent=1)); tmp.rename(live)
+    'expires_at': '2099-01-01T00:00:00Z', 'grants': preset['grants'], 'actions': preset['profile']['actions'], 'credentials': creds}]}
+live.write_text(json.dumps(policy, indent=1))
 (priv/'gateway.env').touch(mode=0o600)
 for path in [keys, pdir, *keys.iterdir(), live]: os.chown(path, 10001, 10001); os.chmod(path, 0o700 if path.is_dir() else 0o600)
-print('policy revision', rev, 'modules', mods)
+print('policy revision', policy['revision'], 'modules', mods)
 PY
 echo 'DEEDKIT_PUBLIC_URL=https://agents.example.com' >> .env     # your domain
 docker compose -f compose.gateway.yaml up -d --build gateway
 ```
 
-The gateway starts only with a valid policy; `--check` shows why not. `private/agent-gateway.token` is your agent's Bearer key. The profile is read-only: sending, calls and writes stay off until you grant them ([ACCESS.md](../ACCESS.md), [gateway README](../services/gateway/README.md)).
+The gateway starts only with a valid policy; `--check` shows why not. `private/agent-gateway.token` is your agent's Bearer key. Check the effective permissions in `messages_capabilities`, including account actions. The gateway intersects both action lists with the key and account policy.
+
+**Webhook delivery** requires the subscription matcher, isolated dispatcher, host policy and
+delivery switch in [SUBSCRIPTIONS.md](../SUBSCRIPTIONS.md#self-service-webhook-endpoints-schema-49).
+The owner preset includes webhook and wake management. Check `messages_list_delivery_endpoints`
+for the effective per-key limit. Self-registration on public hosts requires the operator's
+`self_registration` policy. No receiver URL, key or allowed host is copied from another installation.
+
+**Other modules.** Run `personal_access --calendar --calls` to inspect the combined owner profile.
+Add calls only with a configured backend and a dedicated credential, following the
+[calls guide](../services/calls/README.md). The helper grants no access to device bindings,
+recordings, agent runners or other agents' feedback.
 
 ## 6. HTTPS and MCP
 
@@ -198,4 +260,4 @@ The timer runs at about 03:30 server time. Settings (`DEEDKIT_TRACK=tag` to foll
 ## 8. Optional later
 
 - **Backups are off by default.** When you hold data you cannot lose, read [BACKUP.md](../BACKUP.md) (encrypted dumps to storage you choose). Your VPS provider's snapshot or daily backup is a cheap extra layer.
-- Not installed here, add when needed: calls (`services/calls`), recordings (`services/recordings`), OCR/audio enrichment ([ENRICHMENT.md](../ENRICHMENT.md)), sending messages ([SENDING.md](../SENDING.md): needs explicit opt-in per account and key).
+- Not installed here, add when needed: calls (`services/calls`), recordings (`services/recordings`), OCR/audio enrichment ([ENRICHMENT.md](../ENRICHMENT.md)).
