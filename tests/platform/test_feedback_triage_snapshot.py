@@ -57,7 +57,8 @@ while True:
     page = listing[token:token + size]
     sourced = len(page) if sources else 0
     log.write(json.dumps({'read': branch, 'size': size, 'rows': len(page), 'sourced': sourced}) + '\n')
-    if sourced > world['deadline_sourced']:
+    seconds = int(flag('--timeout', '30s').removesuffix('s'))
+    if sourced > world['deadline_sourced'] or (world['mode'] == 'slow' and seconds < 45):
         sys.stderr.write('error: Get "https://api.example.invalid/v1/products/p/requirements": '
                          'context deadline exceeded (Client.Timeout exceeded while awaiting headers)\n')
         sys.exit(1)
@@ -139,8 +140,9 @@ def test_main_is_read_whole_in_small_requests_when_large_sourced_requests_miss_t
     assert [r['rows'] for r in main] == [50, 50, 20] and max(r['sourced'] for r in main) <= 50
     # Branch reads keep the CLI default request size: smaller pages do not shrink a branch request's cost.
     assert {r['size'] for r in requests(tmp_path) if r['read'] not in ('main', 'branch list')} == {200}
-    assert [r['read'] for r in requests(tmp_path) if r['read'] != 'main'] == [
-        'branch list', 'proposal/added', 'proposal/modified', 'review/inherited']
+    reads = [r['read'] for r in requests(tmp_path) if r['read'] != 'main']
+    assert reads[0] == 'branch list'
+    assert sorted(reads[1:]) == list(snap['branches']) == ['proposal/added', 'proposal/modified', 'review/inherited']
 
 
 # spec: ANYM-569
@@ -194,3 +196,52 @@ def test_a_failed_or_unknown_gone_branch_and_a_main_deadline_refuse_the_whole_sn
     del want['branches']['proposal/added']
     assert ordered(snap) == want
     assert [r['read'] for r in requests(tmp_path)].count('main') == 6  # 120 rows in 3 requests, twice
+
+
+# spec: ANYM-569
+def test_snapshot_allows_a_slow_page_but_keeps_the_cli_process_limit(tmp_path, monkeypatch):
+    world(tmp_path, monkeypatch, mode='slow')
+    assert triage.snapshot(tmp_path) == (120, 3)
+    assert triage.TIDEN_TIMEOUT == 120
+    # An unsourced main read for follow still uses the ordinary CLI defaults.
+    with pytest.raises(triage.Refused, match='deadline exceeded'):
+        triage.tiden('spec', 'list', '--branch', 'main')
+
+
+# spec: ANYM-569
+def test_branch_batches_are_bounded_ordered_and_do_not_advance_after_a_timeout(tmp_path):
+    from threading import Barrier, Event
+
+    names = [f'branch-{i}' for i in range(9)]
+    calls = []
+    together, second_finished = Barrier(4, timeout=3), Event()
+    listing = {'requirements': [], 'pagination': {'totalCount': 0}}
+
+    def read(*argv):
+        if argv == ('branch', 'list'):
+            return {'branches': [{'name': n, 'status': 'open'} for n in reversed(names)]}
+        name = argv[3]
+        if name == 'main':
+            return listing
+        calls.append(name)
+        if name in names[:4]:
+            together.wait()
+            if name == names[0]:
+                assert second_finished.wait(3)
+            if name == names[1]:
+                second_finished.set()
+        if fail and name == names[5]:
+            raise triage.Refused('tiden spec exited 1: context deadline exceeded')
+        return listing
+
+    fail = False
+    assert list(triage.collect(read)['branches']) == names
+    assert sorted(calls) == names
+    calls.clear()
+    fail = True
+    old = tmp_path / 'snapshot.json'
+    old.write_bytes(b'previous snapshot')
+    with pytest.raises(triage.Refused, match=r'branch 6/9 .*s.*deadline exceeded'):
+        triage.snapshot(tmp_path, read)
+    assert old.read_bytes() == b'previous snapshot'
+    assert calls.count(names[5]) == 1 and names[8] not in calls

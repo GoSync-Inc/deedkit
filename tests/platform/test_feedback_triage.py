@@ -218,9 +218,9 @@ def test_a_branch_merged_or_closed_after_the_branch_list_is_left_out_and_main_is
             return base(*argv)
         return read
     assert triage.snapshot(tmp_path, gone('proposal/y')) == (3, 1)
-    assert calls == [('spec', 'list', '--branch', 'main', '--include-sources'), ('branch', 'list'),
-                     ('spec', 'list', '--branch', 'proposal/x'), ('spec', 'list', '--branch', 'proposal/y'),
-                     ('spec', 'list', '--branch', 'main', '--include-sources')]
+    assert calls[0] == calls[-1] == ('spec', 'list', '--branch', 'main', '--include-sources')
+    assert calls[1] == ('branch', 'list')
+    assert sorted(calls[2:-1]) == [('spec', 'list', '--branch', 'proposal/x'), ('spec', 'list', '--branch', 'proposal/y')]
     assert set(read(tmp_path, 'snapshot.json')['branches']) == {'proposal/x'}
     before = (tmp_path / 'snapshot.json').read_bytes()
     with pytest.raises(triage.Gone):  # Tiden named another branch: not the one asked for
@@ -394,9 +394,9 @@ def stubs(tmp_path):
     ssh = ['ssh', '-o', 'BatchMode=yes', 'deedkit-prod']
     export = triage.EXPORT + [IMAGE, 'python', '-m', 'messaging_service', 'export-feedback']
     replies = {
-        ('tiden', 'spec', 'list', '--branch', 'main', '--include-sources', '--all', '--page-size', '50', '--format',
-         'json'): json.dumps(MAIN),
-        ('tiden', 'spec', 'list', '--branch', 'proposal/x', '--format', 'json'): json.dumps(PROPOSAL),
+        ('tiden', 'spec', 'list', '--branch', 'main', '--include-sources', '--all', '--page-size', '50', '--timeout',
+         '60s', '--format', 'json'): json.dumps(MAIN),
+        ('tiden', 'spec', 'list', '--branch', 'proposal/x', '--timeout', '60s', '--format', 'json'): json.dumps(PROPOSAL),
         ('tiden', 'branch', 'list', '--format', 'json'): json.dumps(BRANCHES),
         (*ssh, shlex.join(['docker', 'inspect', '--format', '{{.Image}}', triage.API_CONTAINER])): IMAGE + '\n',
         (*ssh, shlex.join(export)): json.dumps(created([item(P1, 1, PROMPT)]))}
