@@ -19,7 +19,7 @@ WARNINGS = (
     'The bot answers by a toast, an edit or a new message, or not at all; a timeout is a delivered press.',
 )
 # Kinds that are not a press: next_action names what to do instead.
-UNSUPPORTED = {'url': 'read_the_link', 'web_app': 'open_mini_app', 'buy': 'payments_are_outside_the_interface',
+UNSUPPORTED = {'url': 'read_the_link', 'web_app': 'not_supported', 'buy': 'payments_are_outside_the_interface',
                'game': 'not_supported', 'login_url': 'not_supported', 'switch_inline': 'not_supported',
                'copy': 'read_copy_text', 'unknown': 'not_supported'}
 ANSWERED_CHANGE = ('edited', 'deleted', 'new_messages')
@@ -80,7 +80,8 @@ def payload(c, chat, message, parameters):
                       next_action='read the message buttons again')
     button = rows[row][column]
     if button['kind'] != 'callback':
-        raise refusal('button_kind_unsupported', hint=button['kind'], kind=button['kind'],
+        hint = 'DeedKit cannot open Telegram Mini Apps.' if button['kind'] == 'web_app' else button['kind']
+        raise refusal('button_kind_unsupported', hint=hint, kind=button['kind'],
                       next_action=UNSUPPORTED.get(button['kind'], 'not_supported'))
     if button['text'] != parameters['label']:
         raise refusal('label_mismatch', hint='the label does not match the archived button',
