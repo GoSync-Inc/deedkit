@@ -10,7 +10,7 @@ from .status_details import describe,freshness
 from .conflict_classes import grouped, report
 from .enrichment_health import read as enrichment_health
 from .operational import identity_safe, liveness, operations
-from .media_policy import ELIGIBILITY_JOIN, published_window
+from .media_policy import COLLECTION_EXCLUDED, eligibility_join, published_window
 from .media_inventory import LIKELY_EXPIRED
 
 
@@ -275,7 +275,7 @@ def _jobs(key, where, claims, by_chat):
     row exists (media_policy.ELIGIBILITY_JOIN: what _eligibility and the latency block's download wait read).
     Parameters: _jobs_args."""
     claim = "CASE WHEN j.state IN ('queued','leased') AND ch.id IS NOT NULL THEN el.claim END" if claims else 'NULL'
-    joins = ('LEFT JOIN chats ch ON ch.id=m.chat AND ch.account=m.account ' + ELIGIBILITY_JOIN) if claims else ''
+    joins = ''
     if by_chat:
         # A chat-restricted scope is driven from its chats' messages, as before ANYM-917.
         prefix, source = '', '''media_jobs j JOIN messages m ON m.id=j.message AND m.account=j.account
@@ -290,6 +290,17 @@ def _jobs(key, where, claims, by_chat):
                 AND NOT EXISTS(SELECT FROM attachments a WHERE a.id=j.id AND a.message=j.message AND a.active))
         '''
         source = 'unstored j JOIN messages m ON m.id=j.message AND m.account=j.account'
+    if claims and by_chat:
+        joins = 'LEFT JOIN chats ch ON ch.id=m.chat AND ch.account=m.account ' + eligibility_join()
+    elif claims:
+        # Without a materialization boundary PostgreSQL inlines both array tests into
+        # the group key, scanning large collection lists again for every queued job.
+        prefix += ''', chat_policy AS MATERIALIZED (
+            SELECT ch.id,ch.account,ch.provider_chat,(''' + COLLECTION_EXCLUDED + ''') AS excluded
+            FROM chats ch LEFT JOIN account_policies ecp ON ecp.account=ch.account
+            WHERE ch.account=ANY(%s))
+        '''
+        joins = 'LEFT JOIN chat_policy ch ON ch.id=m.chat AND ch.account=m.account ' + eligibility_join(prechecked=True)
     return (prefix + 'SELECT ' + key + ''' AS account,CASE WHEN j.state='ready' THEN 'unavailable' ELSE j.state END AS state,
             CASE WHEN j.state IN ('queued','leased','failed') THEN j.error_code END AS error_code,
             ''' + claim + ''' AS eligibility,count(*) AS count,
@@ -300,12 +311,14 @@ def _jobs(key, where, claims, by_chat):
         WHERE NOT m.deleted AND ''' + where + ' GROUP BY 1,2,3,4')
 
 
-def _jobs_args(p, args):
+def _jobs_args(p, args, claims):
     """_jobs' parameters in statement order: the unscoped pass names its accounts first (in its CTE)."""
     from .coverage import WHATSAPP_MEDIA_RETENTION_DAYS
     accounts = list(p['accounts'])
-    return ([WHATSAPP_MEDIA_RETENTION_DAYS, accounts] if p['chat_ids'] is not None
-            else [accounts, WHATSAPP_MEDIA_RETENTION_DAYS]) + args
+    if p['chat_ids'] is not None:
+        return [WHATSAPP_MEDIA_RETENTION_DAYS, accounts] + args
+    # unstored, then chat_policy (only for claims), then the aggregate and scope.
+    return [accounts] + ([accounts] if claims else []) + [WHATSAPP_MEDIA_RETENTION_DAYS] + args
 
 
 def _files(c, p, *, group_by_chat=False, tallies=None, claims=None):
@@ -374,7 +387,7 @@ def _files(c, p, *, group_by_chat=False, tallies=None, claims=None):
             counts = downloads.setdefault(row['account'], {})
             counts['ready'] = counts.get('ready', 0) + row['ready_occurrences']
     jobs = _jobs(key, where, claims is not None, p['chat_ids'] is not None)
-    for row in c.execute(jobs, _jobs_args(p, args)):
+    for row in c.execute(jobs, _jobs_args(p, args, claims is not None)):
         account = row['account']
         counts = downloads.setdefault(account, {})
         counts[row['state']] = counts.get(row['state'], 0) + row['count']
