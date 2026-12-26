@@ -381,7 +381,10 @@ explicit `accounts` list, `max_jobs_per_day`, and `profiles` keyed by `audio`,
 `image`, or `document`. Each profile chooses `provider`, `model`, optional
 `base_url`, and its limits. Cloud profiles also require `allow_cloud: true` and
 an absolute `api_key_file` path. Local Whisper's `model` is an absolute path to
-an already installed model directory.
+an already installed model directory. An optional `russian_model`, also an absolute path,
+holds GigaAM v3 (`gigaam-v3-e2e-rnnt`, int8) and Silero VAD for onnx-asr: Whisper names the
+language from the first 30 seconds, Russian then goes to GigaAM and every other language stays
+with Whisper. `deploy/speech-models.json` pins the files a personal install uses.
 
 Run `python -m messaging_service.enrichment --config /run/secrets/enrichment.json`
 with `DATABASE_URL_FILE` pointing at the dedicated worker DSN and `PROBE_FILES`

@@ -7,3 +7,5 @@ faster-whisper==1.2.1
 # faster_whisper.audio.decode_audio on WAV/Opus without model weights.
 # https://pyav.basswood.io/docs/stable/development/changelog.html#v19-0-0
 av==18.1.0
+# GigaAM v3 for Russian speech (local_speech.py); pure Python over the onnxruntime faster-whisper already brings.
+onnx-asr==0.12.0

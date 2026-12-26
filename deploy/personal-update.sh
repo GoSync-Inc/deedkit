@@ -16,12 +16,15 @@
 #     A target SHA whose update failed is skipped (no retry, no new dump) until a newer one appears, or for
 #     DEEDKIT_RETRY_DAYS (default 7); delete <dumpdir>/failed-sha to retry at once.
 #   4 check out the target   5 build images   6 migrate + re-apply role SQL   7 docker compose up -d
-#   8 wait for health.  Exactly one summary line per run goes to the log.
+#   8 wait for health   9 remove this install's own replaced images   10 background work (personal_background.py:
+#     file processing, disk cleanup, key renewal; also when there is nothing to update). A failed step 10 is named in the
+#     summary and never fails the update.  Exactly one summary line per run goes to the log.
 #
 # Settings (environment, or private/personal-update.env next to this script):
 #   DEEDKIT_TRACK=main|tag  DEEDKIT_REMOTE=origin  DEEDKIT_DUMP_DIR=/var/backups/deedkit-local
-#   DEEDKIT_DUMP_KEEP=3  DEEDKIT_UPDATE_LOG=/var/log/deedkit-update.log  DEEDKIT_HEALTH_WAIT=180
-#   DEEDKIT_MIN_FREE_MB=2048  DEEDKIT_RETRY_DAYS=7
+#   DEEDKIT_DUMP_KEEP=3 (1 on a disk below 160 GB)  DEEDKIT_UPDATE_LOG=/var/log/deedkit-update.log
+#   DEEDKIT_HEALTH_WAIT=180  DEEDKIT_MIN_FREE_MB=2048 (on top of the size of the newest dumps)  DEEDKIT_RETRY_DAYS=7
+#   DEEDKIT_BACKGROUND=on|off
 # Rollback after a bad update: git checkout <from-sha>; rebuild; docker compose up -d. If a migration ran,
 # restore the matching dump first (pg_restore into a fresh database; see the log line for the dump path).
 set -uo pipefail
@@ -35,11 +38,13 @@ main() {
   # shellcheck disable=SC1090
   [ -r "$conf" ] && . "$conf"
   TRACK=${DEEDKIT_TRACK:-main}; REMOTE=${DEEDKIT_REMOTE:-origin}
-  DUMPS=${DEEDKIT_DUMP_DIR:-/var/backups/deedkit-local}; KEEP=${DEEDKIT_DUMP_KEEP:-3}
+  DUMPS=${DEEDKIT_DUMP_DIR:-/var/backups/deedkit-local}; KEEP=${DEEDKIT_DUMP_KEEP:-}
   LOG=${DEEDKIT_UPDATE_LOG:-/var/log/deedkit-update.log}; WAIT=${DEEDKIT_HEALTH_WAIT:-180}
   MIN_MB=${DEEDKIT_MIN_FREE_MB:-2048}; RETRY=${DEEDKIT_RETRY_DAYS:-7}
   FROM=unknown; TO=unknown; SCHEMA=-; DUMPED=-; ATTEMPT=0; DUMPFILES=()
   mkdir -p -m 700 "$DUMPS" "$(dirname "$LOG")" 2>/dev/null
+  [ -n "$KEEP" ] || KEEP=$(df -Pm "$DUMPS" 2>/dev/null | awk 'NR==2{print ($2 < 160000) ? 1 : 3}')
+  KEEP=${KEEP:-1}
   ERR=$DUMPS/last-error.log   # output of the failing command of the latest update attempt
   for tool in git docker flock curl python3; do command -v "$tool" >/dev/null || { say failed "missing $tool"; return 1; }; done
   exec 9>"$DUMPS/.lock" || { say failed "cannot write $DUMPS"; return 1; }
@@ -76,8 +81,14 @@ main() {
     uptodate_check "target ${TO:0:12} failed on an earlier run (details in $ERR); skipped until a newer one appears, or ${RETRY} days, or delete $DUMPS/failed-sha" skipped; return $?
   fi
   : > "$ERR" 2>/dev/null
-  local free; free=$(df -Pm "$DUMPS" | awk 'NR==2{print $4}')
-  [ "${free:-0}" -ge "$MIN_MB" ] || { say failed "less than ${MIN_MB} MB free in $DUMPS"; return 1; }
+  local free need=$MIN_MB name last
+  for name in messaging calendar; do   # the next dump is about as large as the last one
+    rotate "$DUMPS/$name"
+    last=$(ls -1t "$DUMPS/$name"/*.dump 2>/dev/null | head -n 1)
+    [ -z "$last" ] || need=$((need + $(du -m "$last" | cut -f1)))
+  done
+  free=$(df -Pm "$DUMPS" | awk 'NR==2{print $4}')
+  [ "${free:-0}" -ge "$need" ] || { say failed "less than ${need} MB free in $DUMPS"; return 1; }
 
   cd "$repo/deploy" || return 1
   local msg gw cal
@@ -109,7 +120,9 @@ main() {
   [ -z "$cal" ] || wait_healthy calendar -f compose.calendar.yaml || return 1
   [ -z "$gw" ] || wait_healthy gateway -f compose.gateway.yaml || return 1
   pin_success; rm -f "$DUMPS/failed-sha"
-  say ok "updated"
+  prune_own "$msg" "$cal" "$gw"
+  background
+  say ok "updated$BACKGROUND"
 }
 
 revert() { git checkout --quiet --detach "$FROM"; }
@@ -117,10 +130,30 @@ revert() { git checkout --quiet --detach "$FROM"; }
 uptodate_check() {  # uptodate_check <reason> [result]: nothing to update; still report a stack that is not running healthy
   local reason=$1 result=${2:-uptodate} WAIT=30
   cd "$REPO/deploy" || return 1
+  background
   if [ -n "$(docker compose ps -aq db 2>/dev/null)" ]; then wait_healthy messaging || return 1; fi
   if [ -n "$(docker compose -f compose.calendar.yaml ps -aq calendar-api 2>/dev/null)" ]; then wait_healthy calendar -f compose.calendar.yaml || return 1; fi
   if [ -n "$(docker compose -f compose.gateway.yaml ps -aq gateway 2>/dev/null)" ]; then wait_healthy gateway -f compose.gateway.yaml || return 1; fi
-  say "$result" "$reason"
+  say "$result" "$reason$BACKGROUND"
+}
+
+background() {  # sets BACKGROUND, the summary's last words; roles are re-applied even with background work off
+  local out rc args=()
+  BACKGROUND=
+  [ -n "$(docker compose ps -aq db 2>/dev/null)" ] || return 0
+  [ "${DEEDKIT_BACKGROUND:-on}" != off ] || args=(--roles)
+  out=$(python3 personal_background.py "${args[@]}" 2>&1 </dev/null); rc=$?
+  out=$(printf '%s' "$out" | tail -n 1 | cut -c1-400)
+  if [ "$rc" -ne 0 ]; then BACKGROUND="; background FAILED: $out"; elif [ -n "$out" ]; then BACKGROUND="; background: $out"; fi
+}
+
+prune_own() {  # prune_own <container ids>: untagged images that builds of these Compose projects left behind
+  local id project
+  for id in "$@"; do
+    [ -n "$id" ] || continue
+    project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id" 2>/dev/null)
+    [ -z "$project" ] || docker image prune --force --filter "label=com.docker.compose.project=$project" >/dev/null 2>&1
+  done
 }
 
 say() {  # say <result> <detail>: the one summary line
@@ -161,8 +194,11 @@ dump() {  # dump <name> "<compose -f args>" <service> <user> <db>
   # the first dump ever is the pinned one until an update succeeds
   mkdir -p -m 700 "$dir/pinned"
   [ -n "$(find "$dir/pinned" -name '*.dump' | head -n 1)" ] || pin_file "$out" "$dir/pinned"
-  # rotate the others: newest $KEEP stay (a pinned dump is a hard link, so it survives rotation)
-  ls -1t "$dir"/*.dump | tail -n +"$((KEEP + 1))" | while read -r old; do rm -f "$old"; done
+  rotate "$dir"
+}
+
+rotate() {  # newest $KEEP stay (a pinned dump is a hard link, so it survives rotation)
+  ls -1t "$1"/*.dump 2>/dev/null | tail -n +"$((KEEP + 1))" | while read -r old; do rm -f "$old"; done
 }
 
 pin_success() {  # after a successful update the dumps taken before it become the pinned ones
@@ -182,29 +218,26 @@ pin_file() {  # pin_file <dump> <pinned dir>: the new pin is complete before the
 }
 
 build_all() {
-  local msg=$1 gw=$2 cal=$3 native
+  local msg=$1 gw=$2 cal=$3 native project
   [ -z "$msg" ] || docker compose build --quiet >>"$ERR" 2>&1 || return 1
   # The WhatsApp native image has no build section in compose: rebuild it when this install uses it.
   native=$(docker compose config --images 2>/dev/null | grep '^anymsg-whatsapp-native:' | sort -u | head -n 1)
   if [ -n "$native" ] && docker image inspect "$native" >/dev/null 2>&1; then
-    docker build --quiet --target whatsapp-native -t "$native" .. >>"$ERR" 2>&1 || return 1
+    project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$msg")
+    docker build --quiet --target whatsapp-native --label "com.docker.compose.project=$project" -t "$native" .. >>"$ERR" 2>&1 || return 1
   fi
   [ -z "$gw" ] || docker compose -f compose.gateway.yaml build --quiet >>"$ERR" 2>&1 || return 1
   [ -z "$cal" ] || docker compose -f compose.calendar.yaml build --quiet calendar-api >>"$ERR" 2>&1 || return 1
 }
 
 migrate_messaging() {
-  local out roles=../services/messaging/messaging_service
+  local out
   out=$(docker compose -f compose.yaml -f compose.operator.yaml run --rm -T --no-deps operator migrate 2>>"$ERR") \
     || { say failed "messaging migrate failed; old containers still running, details in $ERR"; return 1; }
   SCHEMA=$(printf '%s' "$out" | sed -n 's/.*"schema_version": *\([0-9]*\).*/\1/p' | tail -n 1); SCHEMA=${SCHEMA:--}
-  # Release notes sometimes require re-applying these (they are idempotent grants).
-  docker compose exec -T db psql -v ON_ERROR_STOP=1 -q -U probe_owner -d messaging_probe < "$roles/gateway_role.sql" >>"$ERR" 2>&1 \
-    || { say failed "gateway_role.sql failed; old containers still running"; return 1; }
-  if [ "$(docker compose exec -T db psql -tAq -U probe_owner -d messaging_probe -c "SELECT 1 FROM pg_roles WHERE rolname='messaging_collector'" 2>/dev/null | tr -d '[:space:]')" = 1 ]; then
-    docker compose exec -T db psql -v ON_ERROR_STOP=1 -q -U probe_owner -d messaging_probe < "$roles/collector_role.sql" >>"$ERR" 2>&1 \
-      || { say failed "collector_role.sql failed; old containers still running"; return 1; }
-  fi
+  # A migration's new grants reach an existing role only through its role SQL.
+  python3 personal_background.py --roles >>"$ERR" 2>&1 </dev/null \
+    || { say failed "re-applying the role SQL failed; old containers still running, details in $ERR"; return 1; }
 }
 
 migrate_calendar() {
@@ -218,6 +251,8 @@ migrate_calendar() {
     && docker run --rm -v "$state:/data/service" --network "$net" "$image" db-roles >>"$ERR" 2>&1 \
     && docker run --rm -v "$state:/data/service" --network "$net" "$image" db-roles --check >>"$ERR" 2>&1 \
     || { say failed "calendar migrate or db-roles failed; old containers still running (the messaging migration, if any, is already applied)"; return 1; }
+  # The gateway's calendar key lives 90 days; an install without one (no account connected yet) stays as it is.
+  docker run --rm -v "$state:/data/service" --network "$net" "$image" extend-agent --id gateway --days 90 >/dev/null 2>&1 || true
 }
 
 up_existing() {  # up_existing <label> [compose args]

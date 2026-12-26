@@ -155,13 +155,8 @@ class LifecycleWorker:
         if row['pinned']:return 'pinned'
         # Rechecked under the lifecycle lock before unlink; subscription create and resume take the same lock.
         chat=self._chat_policy(c,row['digest'])
-        if self.chat_policy_only and not chat:return 'chat_policy_changed'
-        old=c.execute("SELECT %s::timestamptz<=clock_timestamp()-%s*interval '1 hour' AS old",
-            (row['last_accessed_at'],CHAT_POLICY_HOURS if chat else RETENTION_DAYS*24)).fetchone()['old']
-        if not old:return 'recently_requested'
-        # Rechecked under the lock by _complete, so a copy invalidated after
-        # prepare cancels the journal before unlink. The chat policy always needs one.
-        if (self.require_cold_copy or chat) and not cold_copy_verified(c,row['digest'],row['bytes']):return 'cold_copy_missing'
+        reason=self._not_due(c,row,chat)
+        if reason:return reason
         if not self._lock_sources(c,row['digest']):return 'occurrence_limit'
         # The default policy requires usable detail for every occurrence.
         # The explicit unprocessed policy instead requires every source to be old.
@@ -188,6 +183,21 @@ class LifecycleWorker:
               OR EXISTS(SELECT FROM attachment_enrichment e WHERE e.attachment=a.id AND e.state='leased' AND e.lease_until>clock_timestamp())
               OR EXISTS(SELECT FROM attachment_understanding u WHERE u.attachment=a.id AND u.state='leased' AND u.lease_until>clock_timestamp())) LIMIT 1''',(row['digest'],)).fetchone()
         if active:return 'inflight'
+        return self._retained(c,row,rows,chat)
+
+    def _not_due(self,c,row,chat):
+        """Why the original may not leave yet, before its sources are locked; None when it is due."""
+        if self.chat_policy_only and not chat:return 'chat_policy_changed'
+        old=c.execute("SELECT %s::timestamptz<=clock_timestamp()-%s*interval '1 hour' AS old",
+            (row['last_accessed_at'],CHAT_POLICY_HOURS if chat else RETENTION_DAYS*24)).fetchone()['old']
+        if not old:return 'recently_requested'
+        # Rechecked under the lock by _complete, so a copy invalidated after
+        # prepare cancels the journal before unlink. The chat policy always needs one.
+        if (self.require_cold_copy or chat) and not cold_copy_verified(c,row['digest'],row['bytes']):return 'cold_copy_missing'
+        return None
+
+    def _retained(self,c,row,rows,chat):
+        """Why the locked sources still need the original; None when they do not."""
         # The chat policy needs no detail: the message, its text and any description stay; the R2 copy restores it.
         if chat:return 'recognition_pending' if self._recognition_pending(c,row['digest']) else None
         # An explicit operator policy may accept losing unprocessed originals.
@@ -320,6 +330,23 @@ class LifecycleWorker:
             if verified:
                 os.close(verified[1]);os.close(verified[0])
 
+    def _candidates(self,c,limit):
+        # The chat policy's candidates (ANYM-806) are read with the on-request chats as a constant list;
+        # _eligible rechecks each one under the lock.
+        from .media_policy import ON_REQUEST_CHATS
+        waiting=[r['chat'] for r in c.execute('SELECT orc.chat FROM ('+ON_REQUEST_CHATS+') orc').fetchall()]
+        chat_policy='''(r.last_accessed_at<=clock_timestamp()-%(hours)s*interval '1 hour'
+            AND EXISTS(SELECT FROM attachments ca JOIN messages cm ON cm.id=ca.message
+                WHERE ca.digest=r.digest AND ca.active AND NOT cm.deleted)
+            AND NOT EXISTS(SELECT FROM attachments ca JOIN messages cm ON cm.id=ca.message
+                WHERE ca.digest=r.digest AND ca.active AND NOT cm.deleted AND (NOT cm.chat=ANY(%(waiting)s::text[])
+                    OR NOT EXISTS(SELECT FROM media_jobs cj WHERE cj.id=ca.id))))'''
+        retention=chat_policy if self.chat_policy_only else (
+            "(r.last_accessed_at<=clock_timestamp()-interval '30 days' OR "+chat_policy+')')
+        return c.execute("SELECT r.* FROM attachment_residency r WHERE r.state='resident' AND NOT r.pinned AND "+retention
+            +" ORDER BY r.updated_at,r.last_accessed_at,r.digest LIMIT %(limit)s",
+            {'limit':limit,'hours':CHAT_POLICY_HOURS,'waiting':waiting}).fetchall()
+
     def run_once(self,*,apply=False,limit=100,max_bytes=1024**3):
         if (type(apply) is not bool or type(limit) is not int or not 1<=limit<=1000
                 or type(max_bytes) is not int or not 1<=max_bytes<=1024**4):
@@ -335,21 +362,7 @@ class LifecycleWorker:
             # This durable order survives one-shot workers and prevents an old
             # unprocessed/corrupt/oversized original from starving later rows.
             # last_accessed_at remains exclusively the retention clock.
-            # The chat policy's candidates (ANYM-806) are read with the on-request chats as a constant list;
-            # _eligible rechecks each one under the lock.
-            from .media_policy import ON_REQUEST_CHATS
-            waiting=[r['chat'] for r in c.execute('SELECT orc.chat FROM ('+ON_REQUEST_CHATS+') orc').fetchall()]
-            chat_policy='''(r.last_accessed_at<=clock_timestamp()-%(hours)s*interval '1 hour'
-                AND EXISTS(SELECT FROM attachments ca JOIN messages cm ON cm.id=ca.message
-                    WHERE ca.digest=r.digest AND ca.active AND NOT cm.deleted)
-                AND NOT EXISTS(SELECT FROM attachments ca JOIN messages cm ON cm.id=ca.message
-                    WHERE ca.digest=r.digest AND ca.active AND NOT cm.deleted AND (NOT cm.chat=ANY(%(waiting)s::text[])
-                        OR NOT EXISTS(SELECT FROM media_jobs cj WHERE cj.id=ca.id))))'''
-            retention=chat_policy if self.chat_policy_only else (
-                "(r.last_accessed_at<=clock_timestamp()-interval '30 days' OR "+chat_policy+')')
-            rows=c.execute("SELECT r.* FROM attachment_residency r WHERE r.state='resident' AND NOT r.pinned AND "+retention
-                +" ORDER BY r.updated_at,r.last_accessed_at,r.digest LIMIT %(limit)s",
-                {'limit':limit,'hours':CHAT_POLICY_HOURS,'waiting':waiting}).fetchall()
+            rows=self._candidates(c,limit)
         spent=0;handled=0
         for row in pending:
             if handled>=limit:break
@@ -440,6 +453,9 @@ def main(argv=None):
         help='allow old unprocessed originals to expire; retain existing text; a verified cold copy is still required')
     parser.add_argument('--chat-policy-only',action='store_true',
         help='one pass over originals of on-request group/channel chats only (ANYM-806); a verified cold copy is required')
+    parser.add_argument('--local-only',action='store_true',
+        help='the rule of a server without a cold archive (local_retention.py): processed originals and those Telegram can send again')
+    parser.add_argument('--status',action='store_true',help='with --local-only: print disk, originals and background work, change nothing')
     parser.add_argument('--limit',type=int,default=100)
     parser.add_argument('--max-bytes',type=int,default=1024**3)
     parser.add_argument('--interval-seconds',type=int,help='repeat until SIGTERM/SIGINT; omit for one pass')
@@ -453,6 +469,9 @@ def main(argv=None):
     if bool(args.digest)!=(args.pin or args.unpin):parser.error('--digest and --pin/--unpin are required together')
     if (args.pin or args.unpin) and (args.apply or args.interval_seconds or args.expire_unprocessed or args.chat_policy_only):
         parser.error('pin is a separate one-shot operation')
+    if args.local_only and (args.expire_unprocessed or args.chat_policy_only or args.pin or args.unpin):
+        parser.error('--local-only is a rule of its own')
+    if args.status and (not args.local_only or args.apply or args.interval_seconds):parser.error('--status is a read of --local-only')
     store=Store(Path(args.dsn_file).read_text().strip(),Path(args.files),'http://localhost')
     stopped=threading.Event()
     old_handlers={}
@@ -464,17 +483,25 @@ def main(argv=None):
             with store.pool.connection() as c:result=pin_original(c,args.digest,args.pin)
             print(json.dumps({'operation':'pin' if args.pin else 'unpin',**result}),flush=True)
             return 0
-        worker=LifecycleWorker(store,expire_unprocessed=args.expire_unprocessed,require_cold_copy=True,
+        if args.local_only:
+            from .local_retention import LocalRetention
+            worker=LocalRetention(store)
+            if args.status:
+                print(json.dumps(worker.status()),flush=True)
+                return 0
+        else:worker=LifecycleWorker(store,expire_unprocessed=args.expire_unprocessed,require_cold_copy=True,
             **({'chat_policy_only':True} if args.chat_policy_only else {}))
         while not stopped.is_set():
             try:result=worker.run_once(apply=args.apply,limit=args.limit,max_bytes=args.max_bytes)
             except Exception:
+                result={}
                 # Never print SQL, DSNs, file names or arbitrary exception text.
                 print(json.dumps({'status':'error','error_code':'file_lifecycle_failed'}),flush=True)
                 if args.interval_seconds is None:return 1
             else:print(json.dumps(result),flush=True)
             if args.interval_seconds is None:break
-            stopped.wait(args.interval_seconds)
+            # A local pass that freed something goes on at once: a full disk is what it is there for.
+            stopped.wait(60 if args.local_only and result.get('evicted') else args.interval_seconds)
         return 0
     finally:
         store.close()
