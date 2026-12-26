@@ -119,6 +119,42 @@ def test_role_sql_is_reapplied_for_every_role_the_database_has(server):
 
 
 # spec: ANYM-1016
+def test_status_names_a_silent_account_an_ending_key_and_the_last_update(server, database, tmp_path, monkeypatch):
+    # One transaction, rolled back: the test database is shared.
+    with database.pool.connection() as c, c.transaction(force_rollback=True):
+        for account in ('status-held', 'status-new', 'status-silent', 'status-working'):
+            c.execute("INSERT INTO accounts(id,platform,label,synthetic) VALUES(%s,'telegram','x',false)", (account,))
+            c.execute('INSERT INTO account_policies(account,enabled) VALUES(%s,true) ON CONFLICT(account) DO UPDATE SET enabled=true', (account,))
+        for account in ('status-held', 'status-silent', 'status-working'):
+            c.execute("""INSERT INTO collector_health(account,status,detail_code) VALUES(%s,'receiving','provider_ready')
+                ON CONFLICT(account) DO UPDATE SET status=excluded.status,detail_code=excluded.detail_code""", (account,))
+            # A label that still says "receiving" proves nothing once the collector's lease has run out.
+            c.execute("INSERT INTO collector_leases(account,owner,epoch,expires_at) VALUES(%s,'o',1,now()+%s*interval '1 minute')",
+                (account, 1 if account == 'status-working' else -1))
+            c.execute("""INSERT INTO source_status(account,last_ingest_at) VALUES(%s,now()-interval '49 hours')
+                ON CONFLICT(account) DO UPDATE SET last_ingest_at=excluded.last_ingest_at""", (account,))
+        c.execute("""INSERT INTO session_claims(account,host_id,boot_id,lock_ref,holder_id,holder_kind,generation,claimed_at,seen_at,waiting_host_id,waiting_since)
+            VALUES('status-held',%s,'boot','1:2',%s,'collector',1,now(),now(),%s,now())""", ('a'*32, 'b'*32, 'a'*32))
+        c.execute("INSERT INTO principals(id,accounts) VALUES('status-reader','{}')")
+        for digest, days, revoked in (('soon', 5.5, False), ('ended', -2.5, False), ('later', 60, False), ('gone', 3, True)):
+            c.execute("INSERT INTO api_keys(digest,principal,expires_at,revoked) VALUES(%s,'status-reader',now()+%s*interval '1 day',%s)",
+                ('status-'+digest, days, revoked))
+        monkeypatch.setattr(server.module, 'sql',
+            lambda text: json.dumps(next(iter(c.execute(text.rstrip(';')).fetchone().values()))).split())
+        held, new, silent, working, ended, soon = [line for line in server.module.connections() if 'status-' in line]
+    assert held.startswith('status-held: NOT RECEIVING: the session is still claimed by')
+    assert new == 'status-new: NOT RECEIVING (never started); last new data never'
+    assert silent == 'status-silent: NOT RECEIVING: its collector is not running; last new data 2 day(s) ago'
+    assert working == 'status-working: receiving; last new data 2 day(s) ago'
+    assert 'HAS ENDED' in ended and 'ends in 5 day(s)' in soon and 'extend-key --key-id ' in soon
+    log = tmp_path/'update.log'
+    monkeypatch.setenv('DEEDKIT_UPDATE_LOG', str(log))
+    assert 'no record' in server.module.last_update()[0]
+    log.write_text('old\nresult=ok updated\n')
+    assert server.module.last_update() == ['Last update: result=ok updated']
+
+
+# spec: ANYM-1016
 def test_a_model_file_that_is_not_the_pinned_one_is_not_installed(server, tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location('fresh', DEPLOY/'personal_background.py')
     fresh = importlib.util.module_from_spec(spec)
