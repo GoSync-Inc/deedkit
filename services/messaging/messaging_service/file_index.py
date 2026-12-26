@@ -334,11 +334,11 @@ def _annotate(c, p, plan, items, query, visible=()):
 
 def caption_search(condition):
     """The CTEs and candidate queries for the files whose message matches `condition`; it is used, with its parameters, twice."""
-    # A common word matches tens of thousands of messages without a file. Collect matches only until there are more of
-    # them than stored files; past that, reading the messages of the files is the smaller side. The planner cannot
+    # A common word matches tens of thousands of messages without a file. Collect matches only until there is one for
+    # every eighth stored file; past that, reading the messages of the files is the smaller side. The planner cannot
     # choose: it does not know the word. The first CTE is read lazily, so the limit also bounds its heap reads.
     ctes = ['caption_matches AS MATERIALIZED (SELECT m.id FROM messages m CROSS JOIN search_query q WHERE NOT m.deleted AND ' + condition + ')',
-        "caption_limit AS MATERIALIZED (SELECT greatest(reltuples,200)::bigint AS n FROM pg_class WHERE oid='attachments'::regclass)",
+        "caption_limit AS MATERIALIZED (SELECT greatest(reltuples/8,200)::bigint AS n FROM pg_class WHERE oid='attachments'::regclass)",
         'caption_candidates AS MATERIALIZED (SELECT id FROM caption_matches LIMIT (SELECT n+1 FROM caption_limit))']
     # A join, not message=ANY(ARRAY(...)): an array from a subquery is compared linearly per row (ANYM-579).
     return ctes, ['SELECT ca.id AS attachment FROM attachments ca JOIN caption_candidates cc ON cc.id=ca.message WHERE ca.active',
