@@ -270,7 +270,7 @@ WhatsApp photos, videos and documents stay, because WhatsApp may no longer have 
 
 **Your agent decides about single files.** `request_file_download` fetches an original again when it is needed; WhatsApp keeps files for about 30 days, so an older voice note that has left may not come back. With `retention` the agent marks one file: `keep` for a passport or a contract (it never leaves), `normal` to take that off, `discard` for a file nobody needs any more (it leaves at the next cleanup, unless it is an only copy). Kept files may take a tenth of the disk together. When that is full, the agent gets the list and has to free something first.
 
-**An existing archive** is processed newest first and may take days. See how far it is:
+**An existing archive** is processed newest first and may take days. One command shows how far it is, and is the first thing to run when something looks wrong: which accounts receive messages, access keys that end soon, free disk, files, services and the result of the last update.
 
 ```sh
 cd /opt/deedkit/deploy && python3 personal_background.py --status
