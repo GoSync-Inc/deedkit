@@ -630,7 +630,7 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
         self.media_prefetch_days=validate_prefetch_days(media_prefetch_days)
         self.writer=writer or BlobWriter(archive.store.files,reserve_bytes=MEDIA_RESERVE_BYTES)
         self.live_writer,self.live_window_seconds=live_writer,live_window_seconds
-        self.media_backfill=media_backfill is True; self._backfill_due=0
+        self.media_backfill=media_backfill is True; self._backfill_due=0; self._backfill_ids=[]
         self.owner=owner or 'telegram-'+secrets.token_hex(12)
         self.lease_ttl,self.heartbeat_interval=lease_ttl,heartbeat_interval
         self.state=None; self.stopping=asyncio.Event(); self.failed=asyncio.Event()
