@@ -412,7 +412,11 @@ pool holds 2 active and 4 waiting requests and, when full, returns
 `wait_status=busy` with `retry_after_s`. `get_subscription` returns `acked_through`.
 Capabilities list `subscriptions.transports`: `pull` (fetch and ACK), `long_poll`
 (wait, at most 25 s) and `webhook`, each with `authorized`, `configured`,
-`operational` and the first failing `reason`. A webhook works while the dispatcher
+`operational` and the first failing `reason`. No transport is operational unless the
+subscription matcher's heartbeat is under 120 s old (`matcher_heartbeat_absent`,
+`matcher_heartbeat_stale`): without a matcher new messages reach no subscription, and an
+empty page does not mean a quiet chat; ask the operator to start it. A heartbeat the API
+cannot read is not reported. A webhook works while the dispatcher
 heartbeat is under 120 s old and an enabled receiver or endpoint is bound. It says
 `registration: "self_service"` when the operator's delivery switch is on and the host
 policy is set, otherwise `"operator_only"`; its `self_service` block names the five
