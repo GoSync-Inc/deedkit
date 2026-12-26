@@ -337,6 +337,7 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
                  query_mode='all', order='asc', before='', direction='', filename='',
                  search_language='auto',include_coverage=True, media_kind=None, ready=None):
     """Search file indexes and the current parent caption under message ACL."""
+    from .file_pages import MATCHING_FILE, caption_search, page_first
     from .store import APIError, bounded, date_bound, serial
     bounded(limit)
     if type(include_coverage) is not bool:raise APIError('invalid_filter')
@@ -407,19 +408,14 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
         # Selective GIN matching is separate from the attachment/date LIMIT,
         # just like message search. A healthy file index is not required for
         # a downloaded queued/unsupported file to match its own caption.
-        search_ctes.append('caption_candidates AS MATERIALIZED (SELECT m.id FROM messages m '
-            'CROSS JOIN search_query q WHERE NOT m.deleted AND '+scope+' AND '+base_context+')')
-        _, caption_scope_args = scope_filter(p, 'm')
-        candidate_args.extend(caption_scope_args)
-        # A join, not message=ANY(ARRAY(...)): attachments has no message index,
-        # and an array from a subquery is compared linearly per row (ANYM-579).
-        candidates.append('SELECT ca.id AS attachment FROM attachments ca '
-            'JOIN caption_candidates cc ON cc.id=ca.message WHERE ca.active')
+        caption_ctes, caption_files = caption_search(scope+' AND '+base_context)
+        search_ctes.extend(caption_ctes); candidates.extend(caption_files)
+        for _ in range(2):candidate_args.extend(scope_filter(p, 'm')[1])
         search_ctes.append('file_candidates AS MATERIALIZED ('+' UNION '.join(candidates)+')')
         # An InitPlan evaluates the candidate IDs before a passage lookup. A
         # plain inner join can still choose every attachment as its outer side,
         # even when the indexed candidate relation is empty.
-        clauses.append('a.id=ANY(ARRAY(SELECT attachment FROM file_candidates))')
+        clauses.append(MATCHING_FILE)
         # Both branches are authorized before selecting a best passage. Current
         # source keys fence stale/deleted/revised derivatives within this query.
         _, passage_scope_args = scope_filter(p, 'm')
@@ -470,7 +466,7 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
     for bound, op in [(lower, '>='), (upper, '<')]:
         if bound:
             clauses.append('m.sent_at' + op + '%s'); args.append(bound)
-    binding = cursor_binding(p, 'file-search', filters)
+    binding = cursor_binding(p, 'file-search', filters);anchor = None
     if after or before:
         position = decode_cursor(after, binding) if after.startswith('q1.') else None
         if position is not None:
@@ -505,10 +501,13 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
             else '(' + ' OR '.join(READY_SQL[v] for v in readiness) + ')')
     sort = 'DESC' if order in ('desc', 'relevance') else 'ASC'
     ordering = ('rank DESC,' if order == 'relevance' else '') + 'm.sent_at ' + sort + ',m.id ' + sort + ',a.id ' + sort
+    plain = not any((query, filename, classes, readiness, account, chat, sender, direction, p['chat_ids'])) and accounts is chats is senders is None
+    page_ctes, clauses, page_args = page_first(clauses, args, search_join, passage_args, limit, sort, anchor, plain=plain, ranked=order == 'relevance')
+    search_ctes.extend(page_ctes)
     rows = c.execute('WITH ' + ','.join(search_ctes) + ' SELECT ' + COLUMNS + ',' + MEDIA_CLASS + ' AS media_class,' + ENRICH_COLUMNS + ',' + rank + ' AS rank,' + match +
         ' AS match_type,left(' + plan.snippet(snippet_text) + ',800) AS excerpt,' + extra_columns + ' ' + search_join +
         ' WHERE ' + ' AND '.join(clauses) + ' ORDER BY ' + ordering + ' LIMIT %s',
-        [*plan.params, *candidate_args, *passage_args, *args, limit + 1]).fetchall()
+        [*plan.params, *candidate_args, *page_args, *passage_args, *args, limit + 1]).fetchall()
     kept = [r for r in rows[:limit] if _retained_readable(store,r)]
     visible = [bool(r.get('visible_text_ready')) for r in kept]
     items = [_response(r) for r in kept]
