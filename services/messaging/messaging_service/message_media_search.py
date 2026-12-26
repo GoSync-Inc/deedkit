@@ -22,6 +22,9 @@ MODES = ('all', 'phrase', 'web', 'any')
 TEXT_CHARS = 32000       # the indexed bound of attachment_text (016_file_content.sql)
 SNIPPET_CHARS = 200
 EVIDENCE_CAP = 20
+# Planner cost above which the empty-result evidence is not tried. On 2.7M messages with 640,000 media rows the scopes that
+# finish inside its 2 s (one chat, one week) cost up to 204,000 and take 0.2 s; two months cost 693,000 and take 12 s.
+EVIDENCE_COST = 600_000
 # order=relevance: a media hit takes the rank TIER of the query mode over its bounded text only (all/phrase: literal 2,
 # adjacent words 1, other 0; any: the share of distinct terms; web: one tier), without the density a body hit adds, and
 # sits one unit under it. So a body hit of the same tier always comes first, media hits of one tier keep the time order,
@@ -124,6 +127,23 @@ def _tier(plan, text):
     return '0::bigint'
 
 
+# What 016_file_content.sql puts before the text in each prefix vector; a passage row keeps its own in ch.header.
+HEADERS = {'f': "left(f.source_filename,1024)||' '||left(f.display_name,1024)",
+           'e': "e.title||' '||e.summary||' '||left(coalesce(e.metadata->>'document_type',''),80)"}
+
+
+def _text_matches(plan, text, header):
+    """The recheck that a vector hit came from the text and not from its header. Parsing up to 32,000 characters per
+    candidate is the cost of a common word, so a plain or phrase query reads the text only when the header holds one of
+    its words: otherwise every matched word is the text's. The other modes always read it."""
+    match = plan.text_predicate(text)
+    if plan.mode not in ('all', 'phrase'):
+        return match
+    named = ' OR '.join(f"tsvector_to_array(to_tsvector('{lang}',{header})) && tsvector_to_array(to_tsvector('{lang}',q.literal))"
+                        for lang in plan.languages)
+    return f'(CASE WHEN {named} THEN {match} ELSE true END)'
+
+
 def ctes(plan, tiered=False):
     """Keep the existing prefix indexes. Search later passages separately so each arm
     uses its own GIN prefilter. The outer message search keeps only the best score per ID.
@@ -145,7 +165,7 @@ def ctes(plan, tiered=False):
             parts.append(f'SELECT a.message,{alias}.source_revision,{low} AS low,{score} AS relevance'
                          f' FROM {table} {alias}{join} JOIN attachments a ON a.id={alias}.attachment'
                          f' AND a.active AND {alias}.source_digest=a.digest CROSS JOIN search_query q'
-                         f" WHERE {alias}.state='ready' AND {scope} AND {prefilter} AND " + plan.text_predicate(text))
+                         f" WHERE {alias}.state='ready' AND {scope} AND {prefilter} AND " + _text_matches(plan, text, 'ch.header' if tail else HEADERS[alias]))
             params.extend(args)
     return ['media_text AS MATERIALIZED (' + ' UNION ALL '.join(parts) + ')'], params
 
@@ -165,11 +185,11 @@ def _first_passage(plan, table, alias):
             + ' ORDER BY ch.chunk_index LIMIT 1) hit ')
 
 
-def arm(order_sql, clauses, extra_join, tiered):
+def arm(order_sql, clauses, extra_join, tiered, forward_sql='NULL::boolean'):
     """Candidate messages with a current attachment whose ready text or transcript matched. `tiered` (order=relevance)
     ranks them after the body hits, OCR noise last; other orders do not read the score."""
     score = 'CASE WHEN t.low THEN 0 ELSE greatest(t.relevance-1,1) END' if tiered else '0'
-    return ('SELECT m.id,m.sent_at,m.revision,' + order_sql + ' AS source_order,(' + score + ')::bigint AS score'
+    return ('SELECT m.id,m.sent_at,m.revision,' + order_sql + ' AS source_order,(' + score + ')::bigint AS score,' + forward_sql + ' AS forwarded'
             ' FROM messages m ' + extra_join + ' JOIN media_text t ON t.message=m.id AND t.source_revision=m.revision'
             ' WHERE ' + ' AND '.join(clauses))
 
@@ -294,7 +314,7 @@ _JOINS = (" LEFT JOIN attachment_text f ON f.attachment=a.id AND f.source_digest
 def pending_evidence(c, clauses, args, extra_join, evidence):
     """On an empty result: media of the search's own scope (every filter, not only the chats) whose text may still
     arrive (media_text_pending) or will not arrive on its own (media_text_unavailable). At most EVIDENCE_CAP per
-    group; the optional fields never cost the answer (a savepoint, its own 2 s budget)."""
+    group; the optional fields never cost the answer (a savepoint, its own 2 s budget, and no try at a scope too large for it)."""
     where = ' AND '.join(clauses)
     jobs = ('SELECT m.account,m.sent_at,j.state AS jstate,j.error_code,el.occurrence,' + _STATES +
             ' FROM media_jobs j JOIN messages m ON m.id=j.message ' + extra_join + ' JOIN chats ch ON ch.id=m.chat AND ch.account=m.account'
@@ -307,17 +327,21 @@ def pending_evidence(c, clauses, args, extra_join, evidence):
     # Each group (a verdict: stage or reason) is read and capped on its own: a crowd of one kind never hides another.
     sql = ('SELECT account,sent_at,verdict FROM (SELECT *,row_number() OVER (PARTITION BY verdict ORDER BY sent_at DESC) AS n'
            ' FROM (SELECT *,' + _VERDICT + ' AS verdict FROM (' + jobs + ' UNION ALL ' + legacy +
-           ') u) v WHERE verdict LIKE %s) w WHERE n<=' + str(EVIDENCE_CAP + 1) + ' ORDER BY sent_at DESC')
+           ') u) v WHERE verdict IS NOT NULL) w WHERE n<=' + str(EVIDENCE_CAP + 1) + ' ORDER BY sent_at DESC')
     try:
         with c.transaction():
+            plan = c.execute('EXPLAIN (FORMAT JSON) ' + sql, [*args, *args]).fetchone()['QUERY PLAN'][0]['Plan']
+            if plan['Total Cost'] > EVIDENCE_COST:
+                return
             previous = c.execute("SELECT current_setting('statement_timeout') AS v").fetchone()['v']
             c.execute("SELECT set_config('statement_timeout','2s',true)")
-            pending = c.execute(sql, [*args, *args, 'pending:%']).fetchall()
-            unavailable = c.execute(sql, [*args, *args, 'unavailable:%']).fetchall()
+            rows = c.execute(sql, [*args, *args]).fetchall()
             c.execute("SELECT set_config('statement_timeout',%s,true)", (previous,))
     except Exception as error:
         log.warning('media_text_evidence_failed exception_type=%s', type(error).__name__)
         return
+    pending = [r for r in rows if r['verdict'].startswith('pending:')]
+    unavailable = [r for r in rows if r['verdict'].startswith('unavailable:')]
     if pending:
         evidence['media_text_pending'] = {'count': min(len(pending), EVIDENCE_CAP), 'newest_sent_at': pending[0]['sent_at'],
             **({'capped': True} if len(pending) > EVIDENCE_CAP else {}),
