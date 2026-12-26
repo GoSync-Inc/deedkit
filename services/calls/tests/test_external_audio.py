@@ -15,6 +15,7 @@ from telegram_audio import pcm_transport
 
 
 async def test_telegram_sdk_incoming_pcm_reaches_pipecat(monkeypatch):
+    from ntgcalls import MediaSource
     import pytgcalls
     import telegram_audio
     from pytgcalls.types import StreamFrames,Direction,Device,Frame
@@ -31,8 +32,11 @@ async def test_telegram_sdk_incoming_pcm_reaches_pipecat(monkeypatch):
             def register(fn):callbacks.append(fn);return fn
             return register
         async def start(self):pass
-        async def play(self,*args,**kwargs):pass
-        async def record(self,*args,**kwargs):pass
+        async def play(self,user,stream,**kwargs):
+            await stream.check_stream()
+            assert stream.microphone.media_source==MediaSource.EXTERNAL
+        async def record(self,user,stream):
+            assert stream.microphone.media_source==MediaSource.EXTERNAL
         async def get_input_call(self,*args):return SimpleNamespace(id=101)
         async def leave_call(self,*args):pass
         async def stop(self,*args):pass

@@ -1,4 +1,4 @@
-"""Native imports only: no audio device, model credentials or provider session."""
+"""Native runtime checks without an audio device, model credentials or provider session."""
 import importlib
 import sys
 import subprocess
@@ -12,6 +12,26 @@ def test_supported_python_and_native_runtime_imports():
     adapter = importlib.import_module('anymsg')
     assert Path(adapter.__file__).resolve() == Path(__file__).resolve().parents[1] / 'anymsg.py'
     assert hasattr(adapter, 'UnconfiguredArchive')
+
+
+# spec: ANYM-385
+def test_webrtc_opus_round_trip_without_media_executables(monkeypatch):
+    from fractions import Fraction
+
+    monkeypatch.setenv("PATH", "")
+    import av
+    import numpy as np
+    from aiortc.codecs.opus import OpusDecoder, OpusEncoder
+    from aiortc.jitterbuffer import JitterFrame
+
+    tone = (np.sin(np.arange(960) * 2 * np.pi * 440 / 48000) * 4000).astype(np.int16)
+    frame = av.AudioFrame.from_ndarray(tone[None, :], format="s16", layout="mono")
+    frame.sample_rate, frame.time_base, frame.pts = 48000, Fraction(1, 48000), 0
+    packets, timestamp = OpusEncoder().encode(frame)
+    packet, = packets
+    decoded, = OpusDecoder().decode(JitterFrame(packet, timestamp))
+    assert decoded.sample_rate == 48000 and decoded.samples == 960
+    assert np.max(np.abs(decoded.to_ndarray())) > 100
 
 
 # spec: ANYM-617
