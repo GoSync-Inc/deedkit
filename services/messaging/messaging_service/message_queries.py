@@ -109,17 +109,19 @@ def collapse_ctes(position):
     """
     # Use the matched revision, including restored records. Only forwards of a
     # known origin can form groups. Keep unrelated hits out of the windows.
+    # A match that already read its metadata says whether it is a forward (NULL: not read), so the
+    # metadata of tens of thousands of ordinary matches is not looked up a second time.
     return ['''forwarded AS MATERIALIZED (
           SELECT x.*,coalesce(mm.metadata,(SELECT snapshot->'metadata' FROM message_revisions
             WHERE message=x.id AND revision=x.revision)) AS v
           FROM matches x LEFT JOIN message_metadata mm ON mm.message=x.id AND mm.revision=x.revision
-          WHERE coalesce(mm.metadata,(SELECT snapshot->'metadata' FROM message_revisions
+          WHERE x.forwarded IS NOT FALSE AND coalesce(mm.metadata,(SELECT snapshot->'metadata' FROM message_revisions
             WHERE message=x.id AND revision=x.revision))->'forwarded'='true'::jsonb)''',
         '''copies AS MATERIALIZED (SELECT md.id,md.sent_at,md.revision,md.source_order,md.score,
             m.chat AS member_chat,m.sender AS member_sender,'''+FORWARD_KEY+''' AS gkey FROM forwarded md
           JOIN messages m ON m.id=md.id JOIN accounts a ON a.id=m.account)''',
         '''forward_keys AS MATERIALIZED (SELECT DISTINCT gkey FROM copies WHERE gkey IS NOT NULL)''',
-        '''originals AS MATERIALIZED (SELECT x.*,m.chat AS member_chat,m.sender AS member_sender,
+        '''originals AS MATERIALIZED (SELECT x.id,x.sent_at,x.revision,x.source_order,x.score,m.chat AS member_chat,m.sender AS member_sender,
           CASE WHEN a.platform||'|p|'||ch.provider_chat||'|'||m.provider_id IN (SELECT gkey FROM forward_keys)
               THEN a.platform||'|p|'||ch.provider_chat||'|'||m.provider_id
             WHEN m.sender<>'' AND EXISTS (SELECT FROM forward_keys WHERE split_part(gkey,'|',2)='u')
@@ -400,7 +402,7 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
     import re
     import psycopg.errors
     from . import message_media_search as media_text
-    from .conversation import cap_display_text,options,numeric_order_sql,visible_sql,decorate_messages,presentation
+    from .conversation import cap_display_text,metadata_sql,options,numeric_order_sql,visible_sql,decorate_messages,presentation
     options(view,include_system)
     conversation=view=='conversation'
     bounded(limit)
@@ -447,10 +449,15 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
         **({'message_kinds':kinds,'call_outcome':call_outcome or ''} if kinds is not None else {}),
         **({'view':view,'include_system':include_system,'conversation_version':1} if conversation else {})})
     extra_join=' LEFT JOIN message_metadata cmd ON cmd.message=m.id AND cmd.revision=m.revision' if conversation else ''
+    if conversation and plan.query:
+        # One lookup per match (OFFSET 0 keeps it one): for a common word the planner otherwise reads the metadata of the
+        # whole archive and spills that join to disk. A list without words does need all of it and keeps the plain join.
+        extra_join=' LEFT JOIN LATERAL (SELECT metadata FROM message_metadata WHERE message=m.id AND revision=m.revision OFFSET 0) cmd ON true'
     if conversation and not include_system:clauses.append(visible_sql('m','cmd'))
     fuzzy_used=False;contact_from=None;contact_args=[]
     digits=None;media_params=[]
     order_sql=numeric_order_sql('m') if conversation else '0::bigint'
+    forward_sql="coalesce("+metadata_sql('m','cmd')+"->'forwarded'='true'::jsonb,false)" if conversation else 'NULL::boolean'
     if plan.query:
         # ANYM-529: a shared contact matches by its name or phone digits, under the same scope clauses.
         digits=contact_digits(query)
@@ -467,7 +474,7 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
         if not has_primary and media:
             media_sql,media_params=media_text.ctes(plan)
             has_primary=run('WITH '+','.join([plan.cte,*media_sql])+' SELECT 1 FROM ('+
-                media_text.arm(order_sql,clauses,extra_join,False)+') u LIMIT 1',[*plan.params,*media_params,*args]).fetchone()
+                media_text.arm(order_sql,clauses,extra_join,False,forward_sql)+') u LIMIT 1',[*plan.params,*media_params,*args]).fetchone()
             media_params=[]
         fuzzy_used=not bool(has_primary)
     score=plan.rank('m','m.body');match_type=plan.match_type('m')
@@ -488,7 +495,7 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
         score='1::bigint'
         page_score=('CASE WHEN page.score=0 THEN 0 ELSE (SELECT '+plan.rank('ranked','ranked.body')+
             ' FROM messages ranked WHERE ranked.id=page.id) END AS score')
-    head='SELECT m.id,m.sent_at,m.revision,'+(numeric_order_sql('m') if conversation else '0::bigint')+' AS source_order,'+score+' AS score FROM '
+    head='SELECT m.id,m.sent_at,m.revision,'+(numeric_order_sql('m') if conversation else '0::bigint')+' AS source_order,'+score+' AS score,'+forward_sql+' AS forwarded FROM '
     base_sql=head+'messages m '+extra_join+' CROSS JOIN search_query q WHERE '+\
         ' AND '.join(clauses)+' AND '+condition
     ctes=[plan.cte];match_args=args;source='matches';page_args=[]
@@ -507,7 +514,7 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
             ctes.extend(media_sql)
             match_args=[*match_args,*args]
             ctes.append('matches AS MATERIALIZED (SELECT DISTINCT ON (id) * FROM ('+base_sql+' UNION ALL '+contact_sql+
-                ' UNION ALL '+media_text.arm(order_sql,clauses,extra_join,order=='relevance')+') u ORDER BY id,score DESC)')
+                ' UNION ALL '+media_text.arm(order_sql,clauses,extra_join,order=='relevance',forward_sql)+') u ORDER BY id,score DESC)')
         else:ctes.append('matches AS MATERIALIZED ('+base_sql+' UNION '+contact_sql+')')
     else:
         ctes.append('matches AS NOT MATERIALIZED ('+base_sql+')')
