@@ -165,13 +165,19 @@ DESCRIPTION_WAITS=("((left(a.mime,6)='image/' OR "+audio_mime('a.mime')+") AND (
     " WHERE dpp.account=m.account AND dpp.enabled AND dpp.kind=CASE WHEN left(a.mime,6)='image/' THEN 'image'"
     " ELSE 'audio' END)) AND "+DESCRIPTION_SKIPPED+")")
 ENRICHMENT_REASON="CASE WHEN "+DESCRIPTION_WAITS+" THEN "+DESCRIPTION_REASON+" END AS description_reason"
+# Match Python str.strip() independently of the database locale. U+3000 is the last whitespace.
+# SQL fragments here are also used without parameters. Emit only Unicode escapes in the literal.
+TEXT_WHITESPACE = ''.join(chr(i) for i in range(0x3001) if chr(i).isspace())
+_SQL_WHITESPACE = "U&'" + ''.join(f'\\{ord(ch):04x}' for ch in TEXT_WHITESPACE) + "'"
+
+
 # ANYM-987: the vision model's visible text of an image attachment `a` is its enrichment row `e`'s text when that row is
 # ready and the text is not blank. The caller's join fences the source (digest and message revision). For an image it
 # takes precedence over the OCR text, which applies only without it. Decided at read time, never stored. No '%' in the
 # text, so it is valid in parameterized and plain statements alike.
 def visible_text_ready(attachment='a',enrichment='e'):
     return ("(left("+attachment+".mime,6)='image/' AND "+enrichment+".state='ready' AND "
-        +enrichment+r".text_content ~ '\S')")
+        +"btrim("+enrichment+".text_content,"+_SQL_WHITESPACE+")<>'')")
 VISIBLE_TEXT_READY=visible_text_ready()
 # Columns the policy reads (the worker role files grant exactly these).
 POLICY_COLUMNS=(('chats','id'),('chats','account'),('chats','provider_chat'),('chats','chat_type'),
