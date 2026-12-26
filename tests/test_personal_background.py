@@ -202,7 +202,8 @@ def test_the_overlay_reuses_the_maintained_services_and_opens_nothing():
 def test_the_update_guide_for_agents_names_every_answer_of_the_updater():
     script, guide = (DEPLOY/'personal-update.sh').read_text(), (ROOT/'docs/personal-update.md').read_text()
     for words in ('another update is running', 'checkout has local changes', 'cannot read the GitHub CI status', 'git fetch failed',
-            'image build failed', 'migrate failed', 'not healthy after', 'background FAILED: ', 'failed on an earlier run'):
+            'image build failed', 'migrate failed', 'not healthy after', 'background FAILED: ', 'failed on an earlier run',
+            'a service of an unfinished update does not start', 'needs more than ', 'no newer origin/main commit with green CI', 'unfinished'):
         assert words in script and words in guide, words
 
 

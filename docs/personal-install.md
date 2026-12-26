@@ -292,15 +292,6 @@ systemctl daemon-reload && systemctl enable --now deedkit-personal-update.timer
 /opt/deedkit/deploy/personal-update.sh      # run once by hand to see the result line
 ```
 
-**An older install on a nearly full disk** refuses the update with `less than 2048 MB free`, so the cleanup never arrives. Run the current updater once instead; it removes surplus local dumps and its own replaced images before it looks for room:
-
-```sh
-cd /opt/deedkit && git fetch origin main && git show origin/main:deploy/personal-update.sh > deploy/update-now.sh
-bash deploy/update-now.sh; rm deploy/update-now.sh
-```
-
-The same command is a shortcut for any older install: it updates and starts the background work of section 7 in one run.
-
 The timer runs at about 03:30 server time. Settings (`DEEDKIT_TRACK=tag` to follow release tags later, dump directory, keep count) are at the top of the script. Rollback instructions are in the same header. Read the release notes in [SETUP.md](../SETUP.md) when an update fails: some releases need extra steps.
 
 ## 9. Optional later
