@@ -15,6 +15,7 @@ from . import attachment_failures
 from .media_retry import MEDIA_ATTEMPT_CAPS,MEDIA_MAX_ATTEMPTS,MEDIA_PERMANENT_CODES,MEDIA_RATE_LIMIT_FREE_DAYS,retry_delay
 from .envelope import canonical, fingerprint, stable_id, validate
 from .store import serial as serial
+from .metadata_merge import METADATA_MERGE
 from .incoming_formatting import credential_link, known as known_formatting, unknown as unknown_formatting, validate as validate_formatting, wire_digest
 
 # The retry-exhausted sweep has no selective index: one Archive (a collector)
@@ -431,7 +432,8 @@ class Archive:
                 self._ingest_revision(c,o)
                 self._ingest_attachments(c,o)
             elif o.outcome=='unchanged' and not o.jitter_version:
-                c.execute('UPDATE messages SET provider_updated_at=greatest(provider_updated_at,%s) WHERE id=%s',(o.updated,o.mid))
+                c.execute('''UPDATE messages SET provider_updated_at=%s WHERE id=%s
+                    AND (provider_updated_at IS NULL OR provider_updated_at<%s)''',(o.updated,o.mid,o.updated))
             self._ingest_sender_profile(c,o)
             self._ingest_metadata(c,o)
             self._ingest_group_title(c,o)
@@ -619,24 +621,9 @@ class Archive:
                     FROM messages WHERE id=%s AND (provider_updated_at IS NULL OR provider_updated_at<=%s)
                     ON CONFLICT(message) DO UPDATE SET
                     revision=excluded.revision,
-                    metadata=CASE WHEN message_metadata.revision=excluded.revision
-                        -- A kept keyboard is never overwritten by a same-version observation: a different one is a
-                        -- later edit (ANYM-658), and only that makes a revision. A missing one is completed.
-                        THEN message_metadata.metadata || (jsonb_strip_nulls(excluded.metadata) -
-                            CASE WHEN message_metadata.metadata ? 'buttons' THEN ARRAY['buttons'] ELSE ARRAY[]::text[] END) ||
-                            -- A sparser re-read of the same stated origin keeps the fields it already named;
-                            -- a conflicting ID or time is another origin and replaces it.
-                            CASE WHEN message_metadata.metadata->'forward_origin'->'kind'=excluded.metadata->'forward_origin'->'kind'
-                                AND NOT EXISTS(SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(excluded.metadata->'forward_origin')='object'
-                                        THEN excluded.metadata->'forward_origin' ELSE '{}'::jsonb END) o
-                                    WHERE o.key IN ('sender_id','chat_id','provider_message_id','sent_at')
-                                    AND message_metadata.metadata->'forward_origin'->o.key IS DISTINCT FROM o.value
-                                    AND message_metadata.metadata->'forward_origin' ? o.key)
-                                THEN jsonb_build_object('forward_origin',message_metadata.metadata->'forward_origin' ||
-                                    jsonb_strip_nulls(excluded.metadata->'forward_origin'))
-                                ELSE '{}'::jsonb END
-                        ELSE excluded.metadata END,
-                    observed_at=clock_timestamp()''',
+                    metadata='''+METADATA_MERGE+''',observed_at=clock_timestamp()
+                    WHERE (message_metadata.revision,message_metadata.metadata)
+                        IS DISTINCT FROM (excluded.revision,'''+METADATA_MERGE+')',
                 (Jsonb(e['metadata']),mid,o.updated))
 
     @staticmethod
