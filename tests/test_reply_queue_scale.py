@@ -154,3 +154,34 @@ def test_linked_whatsapp_catalogue_keeps_statement_count_and_head_visits_bounded
     assert len(grouping)==3 and visits<20*120,grouping
     selected,selected_plans=measure(selected_chat='wa-pn-0007')
     assert [r['id'] for r in selected['items']]==['wa-pn-0007'] and len(selected_plans)<=len(plans)
+
+
+def profile_comparisons(node):
+    """Stored profiles read, plus those a join compared with a chat and dropped."""
+    dropped=node.get('Rows Removed by Join Filter',0)*node.get('Actual Loops',1) if 'sp.sender' in node.get('Join Filter','') else 0
+    return visited({**node,'Plans':[]},{'sender_profiles'})+dropped+sum(profile_comparisons(child) for child in node.get('Plans',[]))
+
+
+# spec: ANYM-282
+@pytest.mark.parametrize('order',['activity','priority'])
+def test_reply_queue_reads_one_sender_profile_per_chat(seeded,order):
+    """Regression: the join materialized every stored profile and compared all of them with each waiting chat."""
+    s,a,b=seeded
+    quiet_catalogue(s,quiet=10,active=300)
+    with s.pool.connection() as c:
+        c.execute('''INSERT INTO sender_profiles(id,account,chat,sender,display_name,username,source_message,source_sent_at)
+            SELECT 'p-'||n||'-'||k,'telegram-demo','active-'||n,CASE WHEN k=0 THEN 'fixture-active-'||n ELSE 'other-'||k END,
+                'Name '||n||'-'||k,'user'||n||'_'||k,'active-'||n||'-3',now()
+            FROM generate_series(1,300) n CROSS JOIN generate_series(0,1) k''')
+        c.execute('ANALYZE sender_profiles')
+    with s.authorized(b,'list_chats') as (c,p),c.transaction(force_rollback=True):
+        # In a large archive the estimated message lookups dwarf the price of any profile join, and the planner then
+        # keeps the materialized one. These statistics do the same to a small archive; the rollback restores them.
+        c.execute('ALTER TABLE messages ALTER COLUMN chat SET (n_distinct=1),ALTER COLUMN direction SET (n_distinct=1)')
+        c.execute('ANALYZE messages')
+        measured=QueueMeasured(c)
+        page=list_chats(s,measured,p,limit=100,awaiting_reply=True,include_coverage=False,view='conversation',order=order)
+    assert len(page['items'])==100 and page['awaiting_reply_total']==300
+    assert all(row['awaiting_reply_sender_name']=='Name '+row['id'].removeprefix('active-')+'-0' for row in page['items'])
+    work=sum(profile_comparisons(plan['Plan']) for plan in measured.plans)
+    assert work<=600
