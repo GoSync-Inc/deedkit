@@ -1,6 +1,6 @@
 """The plain file list and a common caption word read what they return, not every stored file or message."""
 from messaging_service.file_index import search_files
-from test_search_performance import Measured, scans, visited
+from test_search_performance import Measured, ordered_visits, scans, visited
 
 
 def stored_files(s, files=400, gap=1):
@@ -30,10 +30,11 @@ def page(s, key, measured=None, **filters):
 
 # spec: ANYM-579
 def test_plain_file_list_reads_the_messages_of_its_page_only(seeded, monkeypatch):
-    from messaging_service import file_index
+    from messaging_service import file_index, file_pages
     monkeypatch.setattr(file_index, '_retained_readable', lambda *_: True)
     s, both, _ = seeded
     stored_files(s, files=2000)
+    monkeypatch.setattr(file_pages, 'WALK', 200)  # in an archive smaller than the walk, sorting all of it is cheaper
     for order in ('desc', 'asc'):
         after = narrowed_after = ''
         for _ in range(2):
@@ -76,3 +77,34 @@ def test_word_in_many_files_picks_passages_for_its_page_only(seeded, monkeypatch
         seen += [i['attachment_id'] for i in found['items']]
     assert seen == ['att-' + str(n) for n in range(400, 385, -1)]
     assert page(s, key, query='figures', order='relevance', limit=5)[0]['items']
+
+
+# spec: ANYM-579
+def test_plain_file_list_stops_walking_an_archive_whose_files_are_all_new(seeded, monkeypatch):
+    from messaging_service import file_index, file_pages
+    monkeypatch.setattr(file_index, '_retained_readable', lambda *_: True)
+    monkeypatch.setattr(file_pages, 'WALK', 100, raising=False)
+    s, both, _ = seeded
+    without_files = s.issue_key('agent-w', ['whatsapp-demo-1'])
+    with s.pool.connection() as c:
+        for account in ('telegram-demo', 'whatsapp-demo-1'):
+            c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+                SELECT 'old-'||%s||n,%s,%s||'-chat',(300000+n)::text,'peer','old talk','2025-01-01Z'::timestamptz+n*interval '1 minute'
+                FROM generate_series(1,5000) n""", (account, account, account))
+    stored_files(s, files=2000)
+    expected = ['att-' + str(n) for n in range(1, 2001)]
+    for order in ('asc', 'desc'):
+        for key, accounts in ((both, ['telegram-demo', 'whatsapp-demo-1']), (without_files, ['whatsapp-demo-1'])):
+            after, seen = '', []
+            for _ in range(3):
+                found, (*_, plan) = page(s, key, order=order, limit=40, after=after)
+                assert ordered_visits(plan) <= 200, scans(plan)
+                seen += [i['attachment_id'] for i in found['items']]
+                # Naming the accounts is the same list, read the general way.
+                if not after:
+                    assert found['items'] == page(s, key, order=order, limit=40, accounts=accounts)[0]['items']
+                after = found['next_cursor']
+                if not after:
+                    break
+            own = [i for i in seen if i in set(expected)]
+            assert own == (expected if order == 'asc' else expected[::-1])[:len(own)] and len(own) >= (100 if key == both else 0)

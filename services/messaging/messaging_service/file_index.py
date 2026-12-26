@@ -466,7 +466,7 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
     for bound, op in [(lower, '>='), (upper, '<')]:
         if bound:
             clauses.append('m.sent_at' + op + '%s'); args.append(bound)
-    binding = cursor_binding(p, 'file-search', filters)
+    binding = cursor_binding(p, 'file-search', filters);anchor = None
     if after or before:
         position = decode_cursor(after, binding) if after.startswith('q1.') else None
         if position is not None:
@@ -502,7 +502,7 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
     sort = 'DESC' if order in ('desc', 'relevance') else 'ASC'
     ordering = ('rank DESC,' if order == 'relevance' else '') + 'm.sent_at ' + sort + ',m.id ' + sort + ',a.id ' + sort
     plain = not any((query, filename, classes, readiness, account, chat, sender, direction, p['chat_ids'])) and accounts is chats is senders is None
-    page_ctes, clauses, page_args = page_first(clauses, args, search_join, passage_args, limit, sort, plain=plain, ranked=order == 'relevance')
+    page_ctes, clauses, page_args = page_first(clauses, args, search_join, passage_args, limit, sort, anchor, plain=plain, ranked=order == 'relevance')
     search_ctes.extend(page_ctes)
     rows = c.execute('WITH ' + ','.join(search_ctes) + ' SELECT ' + COLUMNS + ',' + MEDIA_CLASS + ' AS media_class,' + ENRICH_COLUMNS + ',' + rank + ' AS rank,' + match +
         ' AS match_type,left(' + plan.snippet(snippet_text) + ',800) AS excerpt,' + extra_columns + ' ' + search_join +
