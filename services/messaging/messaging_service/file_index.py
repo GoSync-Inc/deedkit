@@ -407,7 +407,9 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
         # Selective GIN matching is separate from the attachment/date LIMIT,
         # just like message search. A healthy file index is not required for
         # a downloaded queued/unsupported file to match its own caption.
-        search_ctes.append('caption_candidates AS MATERIALIZED (SELECT m.id FROM messages m '
+        # Inlined into the join below: a common word matches tens of thousands of messages without a file, and reading
+        # the messages of the attachments instead is then the smaller side. The planner picks per word.
+        search_ctes.append('caption_candidates AS NOT MATERIALIZED (SELECT m.id FROM messages m '
             'CROSS JOIN search_query q WHERE NOT m.deleted AND '+scope+' AND '+base_context+')')
         _, caption_scope_args = scope_filter(p, 'm')
         candidate_args.extend(caption_scope_args)
@@ -505,10 +507,21 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
             else '(' + ' OR '.join(READY_SQL[v] for v in readiness) + ')')
     sort = 'DESC' if order in ('desc', 'relevance') else 'ASC'
     ordering = ('rank DESC,' if order == 'relevance' else '') + 'm.sent_at ' + sort + ',m.id ' + sort + ',a.id ' + sort
+    page_args = []
+    narrowed = (query, filename, classes, readiness, account, chat, sender, direction, p['chat_ids'])
+    if not any(narrowed) and accounts is chats is senders is None:
+        # The plain list picks its page by date first, instead of reading the message of every stored file and sorting
+        # them. The text row is a lateral probe because its six equal columns make the planner expect one file in all.
+        # Not for a narrowed list: with few matching files the date walk could cross the whole archive.
+        search_ctes.append('page AS MATERIALIZED (SELECT a.id FROM messages m JOIN attachments a ON a.message=m.id '
+            'CROSS JOIN LATERAL (SELECT FROM attachment_text f WHERE f.attachment=a.id AND ' + CURRENT + ' OFFSET 0) f '
+            'WHERE a.active AND NOT m.deleted AND ' + ' AND '.join(clauses[1:]) + ' ORDER BY ' + ordering + ' LIMIT %s)')
+        page_args = [*args, limit + 1]
+        clauses.append('a.id=ANY(ARRAY(SELECT id FROM page))')
     rows = c.execute('WITH ' + ','.join(search_ctes) + ' SELECT ' + COLUMNS + ',' + MEDIA_CLASS + ' AS media_class,' + ENRICH_COLUMNS + ',' + rank + ' AS rank,' + match +
         ' AS match_type,left(' + plan.snippet(snippet_text) + ',800) AS excerpt,' + extra_columns + ' ' + search_join +
         ' WHERE ' + ' AND '.join(clauses) + ' ORDER BY ' + ordering + ' LIMIT %s',
-        [*plan.params, *candidate_args, *passage_args, *args, limit + 1]).fetchall()
+        [*plan.params, *candidate_args, *page_args, *passage_args, *args, limit + 1]).fetchall()
     kept = [r for r in rows[:limit] if _retained_readable(store,r)]
     visible = [bool(r.get('visible_text_ready')) for r in kept]
     items = [_response(r) for r in kept]

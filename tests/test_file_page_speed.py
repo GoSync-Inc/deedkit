@@ -1,0 +1,57 @@
+"""The plain file list and a common caption word read what they return, not every stored file or message."""
+from messaging_service.file_index import search_files
+from test_search_performance import Measured, scans, visited
+
+
+def stored_files(s, files=400, gap=1):
+    """`files` indexed attachments; each is followed by `gap` messages without a file; every body holds one common word."""
+    with s.pool.connection() as c:
+        c.execute("SET LOCAL statement_timeout='60s'")
+        c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+            SELECT 'file-'||n,'telegram-demo','telegram-demo-chat',(100000+n)::text,'peer','quarterly notes',
+                '2026-01-01Z'::timestamptz+n*interval '1 minute' FROM generate_series(1,%s) n""", (files,))
+        c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+            SELECT 'talk-'||n,'telegram-demo','telegram-demo-chat',(200000+n)::text,'peer','quarterly notes',
+                '2026-01-01Z'::timestamptz+n*interval '10 seconds' FROM generate_series(1,%s) n""", (files * gap,))
+        c.execute("""INSERT INTO attachments(id,message,digest,filename,mime,bytes,active)
+            SELECT 'att-'||n,'file-'||n,md5(n::text)||md5(n::text),'scan-'||n||'.pdf','application/pdf',10,true FROM generate_series(1,%s) n""", (files,))
+        for table in ('messages', 'attachments', 'attachment_text'):
+            c.execute('ANALYZE ' + table)
+
+
+def page(s, key, measured=None, **filters):
+    with s.authorized(key, 'search_files') as (c, p):
+        c.execute('SET LOCAL enable_seqscan=off')
+        plans = Measured(c)
+        # The originals are synthetic rows without bytes on disk: keep the rows, whatever their residency.
+        found = search_files(s, plans, p, include_coverage=False, **filters)
+        return found, plans.plans
+
+
+# spec: ANYM-661
+def test_plain_file_list_reads_the_messages_of_its_page_only(seeded, monkeypatch):
+    from messaging_service import file_index
+    monkeypatch.setattr(file_index, '_retained_readable', lambda *_: True)
+    s, both, _ = seeded
+    stored_files(s, files=2000)
+    for order in ('desc', 'asc'):
+        after = narrowed_after = ''
+        for _ in range(2):
+            found, (*_, plan) = page(s, both, order=order, limit=20, after=after)
+            # Naming both accounts is the same list, read the general way.
+            general, _ = page(s, both, order=order, limit=20, after=narrowed_after, accounts=['telegram-demo', 'whatsapp-demo-1'])
+            assert found['items'] == general['items'] and len(found['items']) == 20
+            assert visited(plan, {'messages'}) < 600, scans(plan)
+            after, narrowed_after = found['next_cursor'], general['next_cursor']
+            assert after == narrowed_after
+
+
+# spec: ANYM-579
+def test_common_caption_word_does_not_collect_the_messages_without_a_file(seeded, monkeypatch):
+    from messaging_service import file_index
+    monkeypatch.setattr(file_index, '_retained_readable', lambda *_: True)
+    s, _, key = seeded
+    stored_files(s, files=20, gap=300)
+    found, plans = page(s, key, query='quarterly', order='desc', limit=5)
+    assert [i['attachment_id'] for i in found['items']] == ['att-' + str(n) for n in range(20, 15, -1)]
+    assert sum(visited(plan, {'messages'}) for plan in plans) < 600, [scans(plan) for plan in plans]
