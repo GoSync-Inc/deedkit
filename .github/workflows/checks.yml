@@ -266,7 +266,7 @@ jobs:
           ANYMSG_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           ANYMSG_TEST_WHEEL: ${{ github.workspace }}/dist/anymsg-${{ steps.build.outputs.version }}-py3-none-any.whl
           ANYMSG_TEST_SDIST: ${{ github.workspace }}/dist/anymsg-${{ steps.build.outputs.version }}.tar.gz
-          DEEDKIT_TEST_SHARD: 1/11
+          DEEDKIT_TEST_SHARD: 1/16
         run: |
           DEEDKIT_TEST_ROUTER_IMAGE="$(docker image inspect --format '{{.Id}}' deedkit-release-router:ci)"
           export DEEDKIT_TEST_ROUTER_IMAGE
@@ -509,9 +509,9 @@ jobs:
           retention-days: 1
           overwrite: true
   services:
-    # The gateway, its shared contract package and the calls service (Python and frontend) run on a runner of their
-    # own, in parallel with verify, so verify's own steps no longer set the run's wall time (CI latency 10-29).
-    # Their reports and module checks reach the evidence job as this job's fragment, as the load gate's do.
+    # The gateway, its shared contract package and the Android service run on a runner of their own, in parallel with
+    # verify, so verify's own steps no longer set the run's wall time (CI latency 10-29). Their reports and module
+    # checks reach the evidence job as this job's fragment, as the load gate's do. `services-2` runs the other suites.
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -623,11 +623,66 @@ jobs:
         run: |
           uv run --project ../../services/gateway --locked --group dev pytest -q -p no:cacheprovider --rootdir . \
             -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/ci-evidence/platform-contracts.xml" tests
+      - name: Record the service outcomes
+        if: ${{ always() }}
+        env:
+          MODULE_OUTCOMES: >-
+            {"android":"${{ steps.android.outcome }}","gateway":"${{ steps.gateway.outcome }}","platform_contracts":"${{ steps.platform_contracts.outcome }}"}
+        run: |
+          python3 -c 'import json, os, pathlib; pathlib.Path(os.environ["RUNNER_TEMP"], "ci-evidence", "outcomes.json").write_text(json.dumps({"module_checks": json.loads(os.environ["MODULE_OUTCOMES"])}))'
+      - name: Retain service evidence even when a test fails
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-evidence-services
+          path: ${{ runner.temp }}/ci-evidence
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+  services-2:
+    # The calls service (Python and frontend), inference and the agent runner: the other half of the service suites,
+    # on a second runner, because all of them one after another set the run's wall time (648 s of 738, 2026-12-26).
+    needs: documentation
+    if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.source_ref }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: ci-tools
+      - name: Delete the files autoloop pull requests add to tests before anything collects or builds a test
+        # ANYM-578: an added file never runs inside this job's suites; the added-test job runs them on its own.
+        env:
+          ADDED_TESTS: ${{ inputs.added_tests }}
+        run: python3 ci-tools/scripts/added_tests.py strip --root . --root ci-tools --evidence "$RUNNER_TEMP/ci-evidence"
+      - name: Start evidence record
+        id: source
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-evidence"
+          git rev-parse HEAD > "$RUNNER_TEMP/ci-evidence/source-sha"
+          echo "$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/ci-evidence/attempt"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with: {python-version: '3.13'}
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with: {node-version: '24'}
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with: {version: '0.9.26'}
       - name: Calls Python 3.13 native transports and synthetic workflows
         id: calls
         if: ${{ !cancelled() && steps.source.outcome == 'success' }}
         working-directory: services/calls
         run: |
+          # Its gateway tests start services/gateway/.venv, which the other services job has on its own runner.
+          (cd ../gateway && uv sync --locked --group dev)
           uv sync --locked --group dev
           uv run pytest -q -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/ci-evidence/calls.xml"
       - name: Calls frontend tests and build
@@ -665,14 +720,14 @@ jobs:
         if: ${{ always() }}
         env:
           MODULE_OUTCOMES: >-
-            {"android":"${{ steps.android.outcome }}","gateway":"${{ steps.gateway.outcome }}","platform_contracts":"${{ steps.platform_contracts.outcome }}","calls":"${{ steps.calls.outcome }}","calls_frontend":"${{ steps.calls_frontend.outcome }}","inference":"${{ steps.inference.outcome }}","agent_runner":"${{ steps.agent_runner.outcome }}"}
+            {"calls":"${{ steps.calls.outcome }}","calls_frontend":"${{ steps.calls_frontend.outcome }}","inference":"${{ steps.inference.outcome }}","agent_runner":"${{ steps.agent_runner.outcome }}"}
         run: |
           python3 -c 'import json, os, pathlib; pathlib.Path(os.environ["RUNNER_TEMP"], "ci-evidence", "outcomes.json").write_text(json.dumps({"module_checks": json.loads(os.environ["MODULE_OUTCOMES"])}))'
       - name: Retain service evidence even when a test fails
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ci-evidence-services
+          name: ci-evidence-services-2
           path: ${{ runner.temp }}/ci-evidence
           if-no-files-found: error
           retention-days: 1
@@ -803,15 +858,15 @@ jobs:
           retention-days: 1
           overwrite: true
   python-2:
-    # Shards 2-11 of the root Python/PostgreSQL suite, in parallel with verify, which runs shard 1. Each shard has
+    # Shards 2-16 of the root Python/PostgreSQL suite, in parallel with verify, which runs shard 1. Each shard has
     # its own runner and PostgreSQL and the same tools, images and environments as verify's suite step; every
     # root module except tests/test_tiden_ci.py belongs to exactly one shard (scripts/python_shards.py).
     # The Go job owns that complete module; evidence merges all their reports into the Python check.
     # Each shard is a job of its own, not one matrix, so evidence receives each shard job's completed result and
-    # captured SHA; python-3 to python-11 repeat this job's steps through the anchor. A shard job does not check
+    # captured SHA; python-3 to python-16 repeat this job's steps through the anchor. A shard job does not check
     # the commit receiving the checks: evidence requires its captured SHA to be verify's, and verify checks it,
     # so a shard job's result is its tests' and never a baseline's deliberate mismatch.
-    name: python (${{ matrix.shard }}/11)
+    name: python (${{ matrix.shard }}/16)
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -946,7 +1001,7 @@ jobs:
           ANYMSG_TEST_POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
           ANYMSG_TEST_WHEEL: ${{ github.workspace }}/dist/anymsg-${{ steps.package.outputs.version }}-py3-none-any.whl
           ANYMSG_TEST_SDIST: ${{ github.workspace }}/dist/anymsg-${{ steps.package.outputs.version }}.tar.gz
-          DEEDKIT_TEST_SHARD: ${{ matrix.shard }}/11
+          DEEDKIT_TEST_SHARD: ${{ matrix.shard }}/16
         run: |
           DEEDKIT_TEST_ROUTER_IMAGE="$(docker image inspect --format '{{.Id}}' deedkit-release-router:ci)"
           export DEEDKIT_TEST_ROUTER_IMAGE
@@ -981,7 +1036,7 @@ jobs:
           retention-days: 1
           overwrite: true
   python-3:
-    name: python (${{ matrix.shard }}/11)
+    name: python (${{ matrix.shard }}/16)
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -996,7 +1051,7 @@ jobs:
     services: *python-shard-services
     steps: *python-shard-steps
   python-4:
-    name: python (${{ matrix.shard }}/11)
+    name: python (${{ matrix.shard }}/16)
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -1011,7 +1066,7 @@ jobs:
     services: *python-shard-services
     steps: *python-shard-steps
   python-5:
-    name: python (${{ matrix.shard }}/11)
+    name: python (${{ matrix.shard }}/16)
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -1026,7 +1081,7 @@ jobs:
     services: *python-shard-services
     steps: *python-shard-steps
   python-6:
-    name: python (${{ matrix.shard }}/11)
+    name: python (${{ matrix.shard }}/16)
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -1041,7 +1096,7 @@ jobs:
     services: *python-shard-services
     steps: *python-shard-steps
   python-7:
-    name: python (${{ matrix.shard }}/11)
+    name: python (${{ matrix.shard }}/16)
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -1056,7 +1111,7 @@ jobs:
     services: *python-shard-services
     steps: *python-shard-steps
   python-8:
-    name: python (${{ matrix.shard }}/11)
+    name: python (${{ matrix.shard }}/16)
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -1071,7 +1126,7 @@ jobs:
     services: *python-shard-services
     steps: *python-shard-steps
   python-9:
-    name: python (${{ matrix.shard }}/11)
+    name: python (${{ matrix.shard }}/16)
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -1086,7 +1141,7 @@ jobs:
     services: *python-shard-services
     steps: *python-shard-steps
   python-10:
-    name: python (${{ matrix.shard }}/11)
+    name: python (${{ matrix.shard }}/16)
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -1101,7 +1156,7 @@ jobs:
     services: *python-shard-services
     steps: *python-shard-steps
   python-11:
-    name: python (${{ matrix.shard }}/11)
+    name: python (${{ matrix.shard }}/16)
     needs: documentation
     if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -1109,6 +1164,81 @@ jobs:
     strategy:
       matrix:
         shard: [11]
+    env:
+      DEEDKIT_TEST_PYTHON_IMAGE: docker.io/library/python@sha256:a1165e272e578941b84abc79e4ab38a0305cd12803a5c4247979ac7655f4d641
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
+    services: *python-shard-services
+    steps: *python-shard-steps
+  python-12:
+    name: python (${{ matrix.shard }}/16)
+    needs: documentation
+    if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        shard: [12]
+    env:
+      DEEDKIT_TEST_PYTHON_IMAGE: docker.io/library/python@sha256:a1165e272e578941b84abc79e4ab38a0305cd12803a5c4247979ac7655f4d641
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
+    services: *python-shard-services
+    steps: *python-shard-steps
+  python-13:
+    name: python (${{ matrix.shard }}/16)
+    needs: documentation
+    if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        shard: [13]
+    env:
+      DEEDKIT_TEST_PYTHON_IMAGE: docker.io/library/python@sha256:a1165e272e578941b84abc79e4ab38a0305cd12803a5c4247979ac7655f4d641
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
+    services: *python-shard-services
+    steps: *python-shard-steps
+  python-14:
+    name: python (${{ matrix.shard }}/16)
+    needs: documentation
+    if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        shard: [14]
+    env:
+      DEEDKIT_TEST_PYTHON_IMAGE: docker.io/library/python@sha256:a1165e272e578941b84abc79e4ab38a0305cd12803a5c4247979ac7655f4d641
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
+    services: *python-shard-services
+    steps: *python-shard-steps
+  python-15:
+    name: python (${{ matrix.shard }}/16)
+    needs: documentation
+    if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        shard: [15]
+    env:
+      DEEDKIT_TEST_PYTHON_IMAGE: docker.io/library/python@sha256:a1165e272e578941b84abc79e4ab38a0305cd12803a5c4247979ac7655f4d641
+    outputs:
+      source_sha: ${{ steps.source.outputs.sha }}
+    services: *python-shard-services
+    steps: *python-shard-steps
+  python-16:
+    name: python (${{ matrix.shard }}/16)
+    needs: documentation
+    if: ${{ !cancelled() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        shard: [16]
     env:
       DEEDKIT_TEST_PYTHON_IMAGE: docker.io/library/python@sha256:a1165e272e578941b84abc79e4ab38a0305cd12803a5c4247979ac7655f4d641
     outputs:
@@ -1195,7 +1325,7 @@ jobs:
     # One `ci-evidence` artifact from every test job's fragment, attempted even after a failure so the
     # failure itself is recorded (TIDEN-CI.md). A missing, failed, cancelled or skipped test job fails
     # this job whether or not Tiden reporting is configured.
-    needs: [documentation, verify, load, services, python-2, python-3, python-4, python-5, python-6, python-7, python-8, python-9, python-10, python-11, go, added,
+    needs: [documentation, verify, load, services, services-2, python-2, python-3, python-4, python-5, python-6, python-7, python-8, python-9, python-10, python-11, python-12, python-13, python-14, python-15, python-16, go, added,
             vision-macos, deedkit-windows]
     if: ${{ always() && !inputs.reuse_queue_evidence && !inputs.reuse_pr_verification && needs.documentation.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -1221,6 +1351,7 @@ jobs:
           VERIFY: verify:${{ needs.verify.result }}:${{ needs.verify.outputs.source_sha }}
           LOAD: load:${{ needs.load.result }}:${{ needs.load.outputs.source_sha }}
           SERVICES: services:${{ needs.services.result }}:${{ needs.services.outputs.source_sha }}
+          SERVICES_2: services-2:${{ needs.services-2.result }}:${{ needs.services-2.outputs.source_sha }}
           PYTHON_2: python-2:${{ needs.python-2.result }}:${{ needs.python-2.outputs.source_sha }}
           PYTHON_3: python-3:${{ needs.python-3.result }}:${{ needs.python-3.outputs.source_sha }}
           PYTHON_4: python-4:${{ needs.python-4.result }}:${{ needs.python-4.outputs.source_sha }}
@@ -1231,6 +1362,11 @@ jobs:
           PYTHON_9: python-9:${{ needs.python-9.result }}:${{ needs.python-9.outputs.source_sha }}
           PYTHON_10: python-10:${{ needs.python-10.result }}:${{ needs.python-10.outputs.source_sha }}
           PYTHON_11: python-11:${{ needs.python-11.result }}:${{ needs.python-11.outputs.source_sha }}
+          PYTHON_12: python-12:${{ needs.python-12.result }}:${{ needs.python-12.outputs.source_sha }}
+          PYTHON_13: python-13:${{ needs.python-13.result }}:${{ needs.python-13.outputs.source_sha }}
+          PYTHON_14: python-14:${{ needs.python-14.result }}:${{ needs.python-14.outputs.source_sha }}
+          PYTHON_15: python-15:${{ needs.python-15.result }}:${{ needs.python-15.outputs.source_sha }}
+          PYTHON_16: python-16:${{ needs.python-16.result }}:${{ needs.python-16.outputs.source_sha }}
           GO: go:${{ needs.go.result }}:${{ needs.go.outputs.source_sha }}
           ADDED: added:${{ needs.added.result }}:${{ needs.added.outputs.source_sha }}
           VISION_MACOS: vision-macos:${{ needs.vision-macos.result }}:${{ needs.vision-macos.outputs.source_sha }}
@@ -1238,9 +1374,10 @@ jobs:
         run: |
           assembled=0
           python ci-tools/scripts/tiden_ci.py assemble --directory "$RUNNER_TEMP/ci-evidence" --fragments "$RUNNER_TEMP/fragments" \
-            --producer "$VERIFY" --producer "$LOAD" --producer "$SERVICES" --producer "$PYTHON_2" --producer "$PYTHON_3" --producer "$PYTHON_4" \
+            --producer "$VERIFY" --producer "$LOAD" --producer "$SERVICES" --producer "$SERVICES_2" --producer "$PYTHON_2" --producer "$PYTHON_3" --producer "$PYTHON_4" \
             --producer "$PYTHON_5" --producer "$PYTHON_6" --producer "$PYTHON_7" --producer "$PYTHON_8" \
-            --producer "$PYTHON_9" --producer "$PYTHON_10" --producer "$PYTHON_11" --producer "$GO" --producer "$ADDED" \
+            --producer "$PYTHON_9" --producer "$PYTHON_10" --producer "$PYTHON_11" --producer "$PYTHON_12" \
+            --producer "$PYTHON_13" --producer "$PYTHON_14" --producer "$PYTHON_15" --producer "$PYTHON_16" --producer "$GO" --producer "$ADDED" \
             --producer "$VISION_MACOS" --producer "$DEEDKIT_WINDOWS" || assembled=$?
           python ci-tools/scripts/tiden_ci.py prepare --directory "$RUNNER_TEMP/ci-evidence"
           exit "$assembled"
@@ -1265,6 +1402,7 @@ jobs:
           VERIFY_RESULT: ${{ needs.verify.result }}
           LOAD_RESULT: ${{ needs.load.result }}
           SERVICES_RESULT: ${{ needs.services.result }}
+          SERVICES_2_RESULT: ${{ needs.services-2.result }}
           PYTHON_2_RESULT: ${{ needs.python-2.result }}
           PYTHON_3_RESULT: ${{ needs.python-3.result }}
           PYTHON_4_RESULT: ${{ needs.python-4.result }}
@@ -1275,6 +1413,11 @@ jobs:
           PYTHON_9_RESULT: ${{ needs.python-9.result }}
           PYTHON_10_RESULT: ${{ needs.python-10.result }}
           PYTHON_11_RESULT: ${{ needs.python-11.result }}
+          PYTHON_12_RESULT: ${{ needs.python-12.result }}
+          PYTHON_13_RESULT: ${{ needs.python-13.result }}
+          PYTHON_14_RESULT: ${{ needs.python-14.result }}
+          PYTHON_15_RESULT: ${{ needs.python-15.result }}
+          PYTHON_16_RESULT: ${{ needs.python-16.result }}
           GO_RESULT: ${{ needs.go.result }}
           ADDED_RESULT: ${{ needs.added.result }}
           VISION_MACOS_RESULT: ${{ needs.vision-macos.result }}
@@ -1283,6 +1426,7 @@ jobs:
           test "$VERIFY_RESULT" = success
           test "$LOAD_RESULT" = success
           test "$SERVICES_RESULT" = success
+          test "$SERVICES_2_RESULT" = success
           test "$PYTHON_2_RESULT" = success
           test "$PYTHON_3_RESULT" = success
           test "$PYTHON_4_RESULT" = success
@@ -1293,6 +1437,11 @@ jobs:
           test "$PYTHON_9_RESULT" = success
           test "$PYTHON_10_RESULT" = success
           test "$PYTHON_11_RESULT" = success
+          test "$PYTHON_12_RESULT" = success
+          test "$PYTHON_13_RESULT" = success
+          test "$PYTHON_14_RESULT" = success
+          test "$PYTHON_15_RESULT" = success
+          test "$PYTHON_16_RESULT" = success
           test "$GO_RESULT" = success
           test "$ADDED_RESULT" = success
           test "$VISION_MACOS_RESULT" = success

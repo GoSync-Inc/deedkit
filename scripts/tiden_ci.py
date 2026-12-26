@@ -77,13 +77,13 @@ NATIVE_MODULES = tuple(NATIVE_EXECUTIONS)
 # A Windows fragment names its checkout root (GITHUB_WORKSPACE); its report's absolute files map only under it.
 WINDOWS_MODULES = ("deedkit_npm_windows",)
 GO_MODULES = tuple(name for name, (_, framework, _) in MODULE_REPORTS.items() if framework == "go")
-# The gateway, its contract package, the calls, inference and agent-runner services run on a runner of their own, in parallel with verify.
-SERVICE_MODULES = ("android", "gateway", "platform_contracts", "calls", "calls_frontend", "inference", "agent_runner")
+SERVICES_2_MODULES = ("calls", "calls_frontend", "inference", "agent_runner")  # the job services-2; services runs the rest
+SERVICE_MODULES = ("android", "gateway", "platform_contracts", *SERVICES_2_MODULES)
 _VERIFY_MODULES = tuple(name for name in MODULE_REPORTS if name != "load" and name not in GO_MODULES and name not in SERVICE_MODULES
                         and name not in NATIVE_MODULES)
 # The root Python suite runs in file-level shards (scripts/python_shards.py): verify runs shard 1, each
 # `checks / python` matrix job one of the others, and assembly merges their reports into python.xml.
-PYTHON_SHARDS = 11
+PYTHON_SHARDS = 16
 SHARD_REPORTS = tuple(f"python-{index}.xml" for index in range(1, PYTHON_SHARDS + 1))
 SHARD_JOBS = tuple(f"python-{index}" for index in range(2, PYTHON_SHARDS + 1))
 GO_PYTHON_REPORT = "python-go.xml"
@@ -99,7 +99,8 @@ FRAGMENTS = {
     "verify": (_VERIFY_MODULES, ("metadata.json", SHARD_REPORTS[0], *(name for check, name in REPORTS.items() if check != "python"),
                                  *(MODULE_REPORTS[name][0] for name in _VERIFY_MODULES), EXCLUSIONS)),
     "load": (("load",), ("outcomes.json", MODULE_REPORTS["load"][0], "load.json", EXCLUSIONS)),
-    "services": (SERVICE_MODULES, ("outcomes.json", *(MODULE_REPORTS[name][0] for name in SERVICE_MODULES), EXCLUSIONS)),
+    **{job: (names, ("outcomes.json", *(MODULE_REPORTS[name][0] for name in names), EXCLUSIONS)) for job, names in (
+        ("services", tuple(name for name in SERVICE_MODULES if name not in SERVICES_2_MODULES)), ("services-2", SERVICES_2_MODULES))},
     **{job: ((), ("outcomes.json", report, EXCLUSIONS)) for job, report in zip(SHARD_JOBS, SHARD_REPORTS[1:])},
     "go": (GO_MODULES, ("outcomes.json", *(MODULE_REPORTS[name][0] for name in GO_MODULES), GO_PYTHON_REPORT, EXCLUSIONS)),
     "added": ((), ("outcomes.json", ADDED_REPORT, EXCLUSIONS)),
