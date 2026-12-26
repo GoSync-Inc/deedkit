@@ -699,8 +699,8 @@ def helper_failure(payload):
 # The only phrases backup_restore_worker.restore_detail writes: fixed words, never a name or message text.
 DETAIL_SHAPE=re.compile(r'(?:role|relation|schema|extension|type|table|column|constraint|index|policy|trigger|sequence|view|database) '
                         r'(?:does not exist|already exists)|extension is not available|COPY failed|permission denied|out of memory|'
-                        r'could not extend file|could not write to file|deadlock detected|'
-                        r'canceling statement due to (?:statement timeout|user request)|unclassified pg_restore error')
+                        r'deadlock detected|could not (?:extend file|write to file|create unique index|read from input file: end of file)|'
+                        r'canceling statement due to (?:statement timeout|lock timeout|user request)|unclassified pg_restore error')
 
 
 def helper_detail(value):
@@ -1344,8 +1344,7 @@ def code_location(filename):
 
 
 def describe(error):
-    """Exception classes and code frames only. Messages, args and locals can hold
-    signed URLs, DSNs or archive data and never enter status or logs."""
+    """Class, frames and optional storage HTTP status. Never record messages, arguments or locals."""
     try:
         chain=[];seen=set()
         while error is not None and id(error) not in seen and len(chain)<4:
@@ -1353,6 +1352,11 @@ def describe(error):
             frames=[[code_location(frame.f_code.co_filename),line,frame.f_code.co_name]
                     for frame,line in traceback.walk_tb(error.__traceback__)]
             chain.append({'type':type(error).__module__+'.'+type(error).__qualname__,'frames':frames[-16:]})
+            if chain[-1]['type']=='botocore.exceptions.ClientError':
+                response=vars(error).get('response')
+                meta=response.get('ResponseMetadata') if type(response) is dict else None
+                status=meta.get('HTTPStatusCode') if type(meta) is dict else None
+                if type(status) is int and 400<=status<600:chain[-1]['http_status']=status
             error=error.__cause__ or error.__context__
         return chain
     except Exception:return [{'type':'diagnostic_unavailable','frames':[]}]
@@ -1363,29 +1367,25 @@ def main(argv=None):
     # The pin step (ANYM-609): one helper pair for every instance in the instances file, or none.
     parser.add_argument('--update-pins',action='store_true');parser.add_argument('--instances',default=str(INSTANCES_FILE))
     parser.add_argument('--helper-image');parser.add_argument('--helper-revision')
-    # The recordings instance's re-baseline (ANYM-728): `--rebaseline --config <verifier.json> --reason <text>`.
-    parser.add_argument('--rebaseline',action='store_true');parser.add_argument('--reason')
+    parser.add_argument('--rebaseline',action='store_true');parser.add_argument('--reason')  # Recordings (ANYM-728)
     # After an owner-requested deletion (ANYM-730): `--revoke-below <incarnation> --config <verifier.json>`.
     parser.add_argument('--revoke-below',type=int)
     # Past a calls candidate the helper refused (ANYM-781): `--discard-refused <backup id> --config <verifier.json>`.
     parser.add_argument('--discard-refused')
     args=parser.parse_args(argv)
+    action=None
     if args.discard_refused is not None:
         if not args.config or args.rebaseline or args.update_pins or args.revoke_below is not None:
             parser.error('--discard-refused takes --config only')
-        try:result=discard_refused(load_config(args.config),args.discard_refused)
-        except Exception as error:
-            print(json.dumps({'error':failure_code(error),'diagnostic':describe(error)},separators=(',',':')),file=sys.stderr);return 1
-        print(json.dumps(result,separators=(',',':')));return 0
-    if args.revoke_below is not None:
+        action,value=discard_refused,args.discard_refused
+    elif args.revoke_below is not None:
         if not args.config or args.rebaseline or args.update_pins:parser.error('--revoke-below takes --config only')
-        try:result=request_revocation(load_config(args.config),args.revoke_below)
-        except Exception as error:
-            print(json.dumps({'error':failure_code(error),'diagnostic':describe(error)},separators=(',',':')),file=sys.stderr);return 1
-        print(json.dumps(result,separators=(',',':')));return 0
-    if args.rebaseline:
+        action,value=request_revocation,args.revoke_below
+    elif args.rebaseline:
         if not args.config or not args.reason or args.update_pins:parser.error('--rebaseline takes --config and --reason')
-        try:result=request_rebaseline(load_config(args.config),args.reason)
+        action,value=request_rebaseline,args.reason
+    if action is not None:
+        try:result=action(load_config(args.config),value)
         except Exception as error:
             print(json.dumps({'error':failure_code(error),'diagnostic':describe(error)},separators=(',',':')),file=sys.stderr);return 1
         print(json.dumps(result,separators=(',',':')));return 0

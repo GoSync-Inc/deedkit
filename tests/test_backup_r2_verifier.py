@@ -872,6 +872,56 @@ def test_service_stderr_names_the_safe_code_and_exception_types_only(monkeypatch
     assert [item['type'] for item in line['diagnostic']]==['builtins.RuntimeError','test_backup_r2_verifier.StreamingError']
 
 
+# The verifier is also tested without the receiver-only SDK installed.
+ClientError = type('ClientError', (Exception,), {'__module__': 'botocore.exceptions'})
+
+
+# spec: ANYM-285
+@pytest.mark.parametrize('operation,stage,status', [
+    ('list_objects_v2', 'inventory', 403), ('list_objects_v2', 'inventory', 429), ('get_object', 'get_receipt', 503)])
+def test_storage_failure_records_only_http_status_alongside_the_stage(operator,monkeypatch,capsys,operation,stage,status):
+    v,config,_,cloud,engine,_=operator
+    root=Path(config['directory'])
+    busy_main(v,config,cloud,engine,monkeypatch)
+    def stop(**kwargs):
+        error=ClientError('SECRET message')
+        error.response={'ResponseMetadata':{'HTTPStatusCode':status,'RequestId':'SECRET id'},
+                        'Error':{'Code':'SECRET code','Message':'SECRET detail'}}
+        raise error
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud,operation,stop)
+        assert v.main(['--config','/synthetic'])==1
+    assert not engine.runs and not engine.deleted and not (root/'active.json').exists()
+    assert not Path(config['protected_file']).exists()
+    failure=(root/'last-failure.json').read_text()
+    assert json.loads(failure)==json.loads((root/'status.json').read_text())
+    for raw in (failure,capsys.readouterr().err):
+        assert 'SECRET' not in raw
+        entry=json.loads(raw)
+        assert entry['error']=='storage_unavailable'
+        chain=entry['diagnostic']
+        assert any(frame[2]==stage for item in chain for frame in item['frames'])
+        assert chain[-1]['http_status']==status and set(chain[-1])=={'type','frames','http_status'}
+    assert v.main(['--config','/synthetic'])==0 and len(engine.runs)==1
+    assert (root/'last-failure.json').read_text()==failure
+
+
+# spec: ANYM-285
+def test_storage_diagnostic_rejects_invalid_metadata_and_unrelated_errors():
+    v=module()
+    for status in (True,403.0,'503 SECRET',None,{},399,600):
+        error=ClientError()
+        error.response={'ResponseMetadata':{'HTTPStatusCode':status}}
+        assert v.describe(error)==[{'type':'botocore.exceptions.ClientError','frames':[]}]
+    for response in (None,[],{}, {'ResponseMetadata': 'SECRET'}):
+        error=ClientError()
+        error.response=response
+        assert v.describe(error)==[{'type':'botocore.exceptions.ClientError','frames':[]}]
+    unrelated=RuntimeError()
+    unrelated.response={'ResponseMetadata':{'HTTPStatusCode':503}}
+    assert v.describe(unrelated)==[{'type':'builtins.RuntimeError','frames':[]}]
+
+
 class SwallowingCloud(FlakyCloud):
     """A ranged GET whose transport catches our deadline/stop and retries to success, as botocore's retry loop does."""
     def __init__(self,data,failures,signum):super().__init__(data,failures);self.signum=signum
