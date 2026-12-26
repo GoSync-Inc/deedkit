@@ -191,7 +191,38 @@ without undoing the status. Migrate to 63 for their notification support; migrat
 63 replaces a guard function and follows the manual production migration gates.
 The backup/restore runtime must support schema 63 before that migration.
 
-The provider payload is limited to 4000 UTF-16 units, with no automatic splitting.
+### Long text (ANYM-1014, schema 101)
+
+Pass ordinary plain text once. With `messages_send`, use `dry_run` to see
+`preview.text.parts` and `part_count` when the text needs multiple messages.
+With `preview_message` these fields are at the top level. Show the owner every
+part and the recipient before confirming. One request key covers the whole text.
+
+| Destination | One message | Source |
+| --- | --- | --- |
+| Telegram | 4096 Unicode code points, 8192 when the connected account was verified as Premium | [Telegram Desktop defaults](https://github.com/telegramdesktop/tdesktop/blob/dev/Telegram/SourceFiles/data/data_premium_limits.cpp#L154-L160), [protocol counts](https://core.telegram.org/constructor/config) |
+| WhatsApp | 65536 UTF-16 units | [Linked client reference](https://wppconnect.io/wa-js/variables/whatsapp.Constants.html) |
+
+These are client budgets. A provider may still refuse a message. No extra live
+query is made. Following [Telegram Android](https://github.com/DrKLO/Telegram/blob/master/TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java#L11577-L11619),
+look back up to 300 characters for a paragraph, line, sentence or word break.
+Keep all characters without a numbered prefix. Reject an indivisible oversize
+sequence or whitespace-only part. Only the first part quotes the reply target.
+Rich formatting, mentions, menu choices, scheduling and reply subscriptions
+require one provider message. File captions and edits keep their own bounds.
+
+The account's existing 60 per minute admission counts every piece. If admission
+fails, none of the text is queued. Each part gets its own outbox ID, expiry and
+preflight. Later pieces wait in `waiting_part` until the previous one is sent.
+One acceptance releases one piece. A failure, cancellation, expiry or unknown
+outcome cancels the tail. A late receipt never restarts the tail.
+
+For a multipart direct send, `get_send_status` by original key or first send ID
+shows aggregate status, `sent_count` and `parts` with individual send IDs,
+provider message IDs and errors. For a composite request see the text step's
+`progress`. Acceptance is distinct from delivery. Never replay the whole text
+after partial acceptance or an unknown outcome. Check history first.
+
 Plain is the default; Markdown and restricted HTML use the passive
 `preview_message` tool and require its exact `preview_digest` when queued.
 The preview distinguishes visible text from provider wire text and exposes
@@ -407,10 +438,10 @@ nothing goes to the new chat.
 
 **Small files inline (ANYM-547).** A `files` entry may also be `{name, mime, base64}`
 (canonical base64, optional `mode`), at most 262144 bytes decoded for all inline files of
-one call. Only `messages_send` takes the larger body this needs (512 KiB, at the gateway
-and on the messaging route, after authentication); every other route keeps its cap. More
-than the normal cap is read only for a key that may call that tool (on messaging: the
-`upload` permission), and on MCP only when the first 64 KiB (messaging: 16 KiB) name it: a
+one call. The authenticated body limit for `messages_send`, `preview_message`
+and `send_message` is 512 KiB. Inline files still require upload permission.
+A send-only key must put the text field in the first 16 KiB of a large
+`messages_send` body. On MCP the first 64 KiB (Messaging 16 KiB) must name the tool in a
 top-level `tools/call` object, `method` before `params` and `params.name` before its
 `arguments`, as MCP clients send it (nested metadata never counts). One
 byte over gives `invalid_arguments` with `field_errors` (`files.<n>.base64`, `max_bytes`)

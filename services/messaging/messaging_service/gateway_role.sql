@@ -182,3 +182,6 @@ END $$;
 
 -- ANYM-986: persist the caller-selected endpoint alongside the confirmed send.
 GRANT INSERT(reply_endpoint_id) ON outgoing_messages TO messaging_gateway;
+
+-- Schema 100 (ANYM-1014): the next piece becomes eligible only on a successful predecessor.
+GRANT INSERT(part_group,part_number) ON outgoing_messages TO messaging_gateway;

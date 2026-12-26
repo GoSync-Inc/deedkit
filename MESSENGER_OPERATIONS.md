@@ -966,12 +966,12 @@ and `bot-press` from the keys; the widened check is harmless.
   and `allow_lossy`, rendered by the same renderer as `send_message`, so the
   same source gives the same text and entities, and refused with the same codes
   before anything is queued (markdown or html source up to 16000 UTF-16 units,
-  rendered text up to 4000, as a send; a plain edit keeps its 4000). Two byte bounds
+  rendered edit text up to 4000, no splitting, a plain edit keeps its 4000). Two byte bounds
   also apply, and a formatted edit's preview refuses over them as execute does
   (`invalid_operation_parameters`, field `parameters`, reason `size`): the canonical
   request, 16000 bytes as for every operation, so the longest ASCII source is a little
   under 16000 units; and the stored row, 65536 bytes, which repeats the source and
-  rendering, so about 3500 three-byte characters such as CJK rather than a send's 4000.
+  rendering, so about 3500 three-byte characters such as CJK for an edit.
   The preview shows the rendering as `edit_artifact`
   and its `preview_digest` binds it. Defaults, given or omitted, leave the stored
   request as a plain edit's. On WhatsApp, edits stay plain text: any non-default

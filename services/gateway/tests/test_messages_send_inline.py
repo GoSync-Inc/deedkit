@@ -112,7 +112,7 @@ def test_only_messages_send_gets_the_raised_cap(tmp_path):
     app, seen = gateway(tmp_path, lambda body: httpx.Response(200, json={"state": "previewed"}))
     text = "x" * (NORMAL_BODY_LIMIT + 1)
     with TestClient(app) as client:
-        other = {"account": "synthetic", "chat_id": SEND["to"], "text": text}
+        other = {"account": "synthetic", "chat_id": SEND["to"], "text": "x" * SEND_BODY_LIMIT}
         assert client.post("/v1/messages_preview_message", json=other, headers=HEADERS).status_code == 413
         assert client.post("/mcp", json=mcp("messages_preview_message", other), headers=MCP_HEADERS).status_code == 413
         huge = {"to": SEND["to"], "files": [{"name": "a.bin", "mime": "a/b", "base64": "A" * SEND_BODY_LIMIT}]}

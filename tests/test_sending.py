@@ -67,6 +67,11 @@ def test_idempotency_and_account_chat_scope(sender):
 
 @pytest.mark.parametrize('text', ['', '  ', '\0', '😀' * 2001])
 def test_invalid_text_never_queues(sender, text):
+    if text == '😀' * 2001:  # ANYM-1014: still within Telegram's single message limit.
+        s, _, key, _, _ = sender
+        assert s.send_message(key, account='send-fixture', chat_id=stable_id('chat','send-fixture','100'),
+            text=text, request_id='synthetic-request-0001')['status'] == 'queued'
+        return
     s, _, key, _, _ = sender
     with pytest.raises(APIError, match='invalid_message_text'):
         s.send_message(key, account='send-fixture', chat_id=stable_id('chat','send-fixture','100'),

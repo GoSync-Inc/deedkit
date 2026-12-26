@@ -143,11 +143,11 @@ def test_only_messages_send_gets_the_raised_cap_and_errors_carry_no_bytes(world,
     item, _ = inline(20000)
     client, headers = http(world)
     with client:
-        # Every other route keeps its cap.
+        # ANYM-1014: text routes share the envelope cap, never an unlimited body.
         assert client.post('/v1/send_message', headers=headers, json={'account': 'send-fixture', 'chat_id': CHAT,
-            'text': item['base64'], 'request_id': 'inline-other-0001'}).status_code == 413
+            'text': 'a' * SEND_BODY_BYTES, 'request_id': 'inline-other-0001'}).status_code == 413
         assert client.post('/mcp', headers=headers, json=mcp_call('preview_message', {'account': 'send-fixture',
-            'chat_id': CHAT, 'text': item['base64']})).status_code == 413
+            'chat_id': CHAT, 'text': 'a' * SEND_BODY_BYTES})).status_code == 413
         over = {'to': CHAT, 'files': [{**item, 'base64': 'A' * SEND_BODY_BYTES}], 'dry_run': True}
         assert client.post('/v1/messages_send', headers=headers, json=over).status_code == 413
         # A live call without its key: the `next` repeats the call without the file's bytes.

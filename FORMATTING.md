@@ -36,7 +36,7 @@ or restarts. Status exposes only safe format/version/warning/digest metadata.
 Draft text, entities and URLs are not written into audit entries.
 
 The renderer pins `markdown-it-py==4.2.0` with raw HTML disabled. Bounds are
-16000 source UTF-16 units, 4000 provider units, 1024 parser tokens, 128 entities
+16000 source UTF-16 units for markup, 1024 parser tokens, 128 entities
 and 32 nesting levels. The existing HTTP JSON body limit can further restrict
 large source markup. Invalid markup, unsafe links, unsupported nesting and
 complexity are rejected before queuing. Nothing is fetched while rendering.
@@ -117,10 +117,9 @@ do not promise that a boolean always controls provider behavior.
 
 ## Length, evidence and retries
 
-- Keep the current conservative 4000 UTF-16-unit send limit. Validate the rendered provider payload,
-  including any expanded WhatsApp links/markers, rather than source length alone.
-- **No automatic splitting.** Return a useful length error and a useful source/payload distinction. Multipart sending needs its own approved ordered
-  payload, per-part idempotency/status and partial-failure semantics first.
+- [Ordinary plain text](SENDING.md#long-text-anym-1014-schema-101) splits before dispatch.
+  A formatted send must fit a single destination message, including expanded
+  WhatsApp links and markers. Edits and HTML readback keep their 4000-unit bounds.
 - Receipts and identity repair compare the observed provider text with the
   persisted provider payload, not the unrendered Markdown/HTML source. Extend
   agent provenance accordingly; rich text must not break confirmed sender repair.

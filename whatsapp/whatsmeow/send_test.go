@@ -68,7 +68,7 @@ func TestNativeTextValidatesBeforeSend(t *testing.T) {
 	for name, modify := range map[string]func(*textRequest){
 		"expired": func(r *textRequest) { r.ExpiresAt = 1 }, "nan": func(r *textRequest) { r.ExpiresAt = math.NaN() },
 		"infinite": func(r *textRequest) { r.ExpiresAt = math.Inf(1) }, "empty": func(r *textRequest) { r.Text = " \n" },
-		"control": func(r *textRequest) { r.Text = "unsafe\x00text" }, "utf16": func(r *textRequest) { r.Text = strings.Repeat("😀", 2001) },
+		"control": func(r *textRequest) { r.Text = "unsafe\x00text" }, "utf16": func(r *textRequest) { r.Text = strings.Repeat("😀", 32769) },
 		"target": func(r *textRequest) { r.Chat = "15551234567@evil" }, "rich_preview": func(r *textRequest) { v := true; r.LinkPreview = &v },
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -215,7 +215,9 @@ class CollectorState:
                     c.execute('UPDATE collector_health SET operations=%s,updated_at=clock_timestamp() WHERE account=%s',
                         (Jsonb(value),self.account))
                 return
-            except CheckViolation:value.pop('identity')
+            except CheckViolation:
+                value.pop('identity')
+                value.pop('telegram_text_limit',None)
         c.execute('UPDATE collector_health SET operations=%s,updated_at=clock_timestamp() WHERE account=%s',
             (Jsonb(value),self.account))
 
@@ -245,7 +247,7 @@ class CollectorState:
             'changed_at':observed.isoformat() if changed else previous.get('changed_at'),
             'observed_at':observed.isoformat(),**extra}
 
-    def phase(self,name,state,code,*,self_provider_id=None):
+    def phase(self,name,state,code,*,self_provider_id=None,telegram_premium=False):
         if state not in PHASE_STATES.get(name,set()) or code not in PHASE_REASONS:
             raise ValueError('invalid_operational_state')
         with self.archive.store.pool.connection() as c:
@@ -260,11 +262,15 @@ class CollectorState:
                     value.pop('holder',None)
             if connected:self._start_period(c)
             elif name in ('connection','live_capture') and state!='receiving':self._end_period(c)
+            if connected:value.pop('telegram_text_limit',None)
             if connected and self_provider_id is not None:
                 # Only the ID the provider just verified against the configured one; a
                 # malformed value is dropped, never a reason to fail the connect (ANYM-470).
                 platform=c.execute('SELECT platform FROM accounts WHERE id=%s',(self.account,)).fetchone()
                 verified=verified_self_id(platform and platform['platform'],self_provider_id)
+                if verified and platform['platform']=='telegram' and telegram_premium is True:
+                    from .long_messages import PREMIUM
+                    value['telegram_text_limit']=PREMIUM
                 if verified:value['identity']={'self_provider_id':verified,'verified_at':row['observed'].isoformat()}
             self._save_operations(c,value)
 

@@ -41,7 +41,9 @@ UPLOAD_CHUNK_TOOL = "messages_upload_file_chunk"
 # ANYM-547: inline files of messages_send; the inline cap itself (256 KiB decoded) is the backend's.
 SEND_BODY_LIMIT = 524288
 # The only tools whose call may carry more than NORMAL_BODY_LIMIT, each with its own cap, after authentication.
-LARGE_BODY_LIMITS = {"android_task": SEND_BODY_LIMIT, UPLOAD_CHUNK_TOOL: UPLOAD_BODY_LIMIT, "messages_send": SEND_BODY_LIMIT, "platform_call_tool": SEND_BODY_LIMIT + 2048}
+LARGE_BODY_LIMITS = {"android_task": SEND_BODY_LIMIT, UPLOAD_CHUNK_TOOL: UPLOAD_BODY_LIMIT, "messages_send": SEND_BODY_LIMIT,
+                     "messages_send_message": SEND_BODY_LIMIT, "messages_preview_message": SEND_BODY_LIMIT,
+                     "platform_call_tool": SEND_BODY_LIMIT + 2048}
 SPACE = re.compile(r"[ \t\n\r]*")
 # ANYM-843: one content-free line per tool call (docs/operations/production.md, Tool call durations).
 CALLS = logging.getLogger("agent_gateway.calls")
@@ -464,7 +466,7 @@ def create_app(policy_path, public_url, *, transports=None):
                             target = forwarded["name"]
                             policy.authorize_agent(*policy.authenticate(key), target)
                             target_limit = LARGE_BODY_LIMITS.get(target, NORMAL_BODY_LIMIT)
-                            if target == "platform_call_tool" or len(json.dumps(forwarded["arguments"]).encode()) > target_limit:
+                            if target == "platform_call_tool" or len(json.dumps(forwarded["arguments"], ensure_ascii=False).encode()) > target_limit:
                                 raise Denied("body_too_large", 413)
                         except (KeyError, TypeError, ValueError):
                             raise Denied("invalid_body", 422) from None

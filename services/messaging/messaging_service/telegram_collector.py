@@ -366,6 +366,9 @@ class TelethonProvider(PollProvider,BirthdayProvider,DifferenceObserver):
         # Admission pacing/cooldown is shared, unfinished background RPCs are not.
         if report is not None:report('waiting')
         payload=dispatch_payload(job,'telegram')
+        from .long_messages import TELEGRAM
+        if len(payload['text'])>TELEGRAM and getattr(getattr(self,'verified_self',None),'premium',None) is not True:
+            raise SendRejected('message_too_long')
         options={'parse_mode':None,'link_preview':payload['link_preview'],
             'reply_to':int(job['reply_provider_id']) if job.get('reply_provider_id') else None,
             'clear_draft':False}
@@ -1235,7 +1238,8 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
                 await asyncio.wait_for(self.provider.connect(),self.connect_timeout)
                 if getattr(self.provider,'holder',None):await self.provider.holder.confirm()
                 await asyncio.to_thread(self.state.phase,'connection','connected','provider_ready',
-                    self_provider_id=self.verified_self_id())
+                    self_provider_id=self.verified_self_id(),
+                    telegram_premium=getattr(getattr(self.provider,'verified_self',None),'premium',None) is True)
                 await asyncio.to_thread(self.state.phase,'live_capture','receiving','capture_ready')
                 return
             except ProviderRateLimited:

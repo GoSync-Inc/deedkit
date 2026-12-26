@@ -724,7 +724,7 @@ def test_the_60_minute_window_bounds_the_principal_time_index(duplicated):
     with s.authorized(key, 'send_message') as (c, p):
         c.execute('SET LOCAL enable_seqscan=off')
         plan = c.execute('EXPLAIN (FORMAT JSON) ' + outgoing.DUPLICATE_SQL, (p['id'], ACCOUNT, CHAT,
-            'Exact synthetic text', 'plain', Jsonb({'link_preview': False, 'allow_lossy': False}), None,
+            'Exact synthetic text', None, 'plain', Jsonb({'link_preview': False, 'allow_lossy': False}), None,
             'guard-request-0002', outgoing.CHILD_KEY_PREFIX)).fetchone()
     def conditions(node):
         yield node.get('Index Cond', '')
