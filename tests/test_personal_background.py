@@ -201,10 +201,11 @@ def test_the_updater_does_background_work_without_a_new_version_and_survives_its
 
 
 # spec: ANYM-1016
-def test_a_checkout_older_than_background_work_gets_a_plain_answer(updater):
-    updater.git('rm', '-q', 'deploy/personal_background.py')
-    updater.git('commit', '-q', '-m', 'older')
-    updater.git('tag', '-f', 'v0.0.1')
+def test_a_checkout_older_than_background_work_gets_a_plain_answer(updater, tmp_path):
+    git = lambda *args: subprocess.run(['git', '-C', str(tmp_path/'repo'), '-c', 'user.name=t', '-c', 'user.email=t@localhost', *args], check=True, capture_output=True)
+    git('rm', '-q', 'deploy/personal_background.py')
+    git('commit', '-q', '-m', 'older')
+    git('tag', '-f', 'v0.0.1')
     status, line = updater('', 0)
     assert status == 0 and line.endswith('already at the newest tag')
 
