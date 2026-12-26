@@ -28,7 +28,7 @@ def page(s, key, measured=None, **filters):
         return found, plans.plans
 
 
-# spec: ANYM-661
+# spec: ANYM-579
 def test_plain_file_list_reads_the_messages_of_its_page_only(seeded, monkeypatch):
     from messaging_service import file_index
     monkeypatch.setattr(file_index, '_retained_readable', lambda *_: True)
