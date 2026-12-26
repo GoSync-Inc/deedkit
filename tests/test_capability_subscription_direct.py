@@ -4,6 +4,7 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
+from messaging_service import heartbeats
 from messaging_service.app import create_app
 from test_capabilities_summary import SNAPSHOT, all_permissions_key, masked, structured
 from test_client_contract import rpc
@@ -13,6 +14,7 @@ from test_client_contract import rpc
 @pytest.mark.parametrize('permissions',[['read'],None],ids=['reader','all_permissions'])
 def test_direct_subscription_blocks_are_unchanged(seeded,permissions):
     s,_,_=seeded
+    heartbeats.record(s,'matcher')  # the snapshot is of an installation whose matcher runs (ANYM-518)
     key=all_permissions_key(s) if permissions is None else s.issue_key('agent-reader',['telegram-demo'],permissions=permissions)
     expected={k:json.loads(SNAPSHOT.read_text())[k] for k in ('subscriptions','events')}
     # The backend names its own operations; the gateway's filter and public names never reach it.
