@@ -16,10 +16,10 @@ step `deedkit_npm` through Node's native JUnit reporter and reports as module ch
 Test jobs run in parallel and each uploads a `ci-evidence-<job>` fragment:
 `checks / verify` the seven checks and its module reports, `checks / load` the
 gateway load gate, `checks / services` the Android, gateway and platform-contracts module reports,
-`checks / services-2` the calls, calls-frontend, inference and agent-runner ones, and each `checks / python (<n>/11)` job its shard of the root
-Python/PostgreSQL suite. The root suite runs in eleven file-level shards
-(`scripts/python_shards.py`): `checks / verify` runs shard 1 and the ten
-`checks / python (<n>/11)` jobs (`python-2` to `python-11`) shards 2-11, each on its
+`checks / services-2` the calls, calls-frontend, inference and agent-runner ones, and each `checks / python (<n>/16)` job its shard of the root
+Python/PostgreSQL suite. The root suite runs in sixteen file-level shards
+(`scripts/python_shards.py`): `checks / verify` runs shard 1 and the fifteen
+`checks / python (<n>/16)` jobs (`python-2` to `python-16`) shards 2-16, each on its
 own runner with its own PostgreSQL. Every root test module except `tests/test_tiden_ci.py` belongs to exactly one shard, chosen by committed
 per-file timings (`scripts/python_shards.json`, refreshed with
 `python scripts/python_shards.py weights <python.xml>`); a module without a
@@ -28,7 +28,7 @@ the plan cannot name (outside `tests/`, through a directory symlink) is a
 collection error. Each job runs pytest through the selector of the workflow's
 own commit (`ci-tools`), so a baseline of a revision without the selector is
 sharded the same way. The `checks / evidence` job merges the fragments into
-`ci-evidence` and the eleven shard reports and the Go-owned reporting module into one `python.xml`, so test
+`ci-evidence` and the sixteen shard reports and the Go-owned reporting module into one `python.xml`, so test
 identities do not change. `anymsg-ci::python` passes only when every shard
 passed with its own valid report of executed tests and no failed one, and every
 shard job succeeded. Each shard is a job of its own rather than one matrix, so

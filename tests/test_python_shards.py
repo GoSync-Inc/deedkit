@@ -1,4 +1,4 @@
-"""The root Python suite runs in file-level shards (eleven in CI) on parallel runners; synthetic workflows and reports only."""
+"""The root Python suite runs in file-level shards (sixteen in CI) on parallel runners; synthetic workflows and reports only."""
 import fnmatch
 import json
 import os
@@ -67,7 +67,7 @@ def test_the_committed_plan_balances_the_measured_suite_and_job_overheads():
     # Current full CI runs: each module's median seconds and each job's median time outside its pytest
     # step (verify builds and runs the other checks). The committed weights and head start must split that measured
     # work so that no shard job ends more than 10 % after the mean one.
-    measured = json.loads((ROOT / "tests/fixtures/python-shards-measured-2026-11-12.json").read_text())
+    measured = json.loads((ROOT / "tests/fixtures/python-shards-measured-2026-12-26.json").read_text())
     plan = python_shards.plan(sorted(measured["seconds"]), tiden_ci.PYTHON_SHARDS, WEIGHTS)
     # The complete reporting module now runs beside the real Go suites, outside the Python shards.
     # Keep the historical measured fixture and the 10 % bound; model only the work these shards execute.
