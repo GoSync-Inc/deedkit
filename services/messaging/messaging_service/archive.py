@@ -15,6 +15,7 @@ from . import attachment_failures
 from .media_retry import MEDIA_ATTEMPT_CAPS,MEDIA_MAX_ATTEMPTS,MEDIA_PERMANENT_CODES,MEDIA_RATE_LIMIT_FREE_DAYS,retry_delay
 from .envelope import canonical, fingerprint, stable_id, validate
 from .store import serial as serial
+from .metadata_merge import METADATA_MERGE
 from .incoming_formatting import credential_link, known as known_formatting, unknown as unknown_formatting, validate as validate_formatting, wire_digest
 
 # The retry-exhausted sweep has no selective index: one Archive (a collector)
@@ -29,6 +30,7 @@ BACKFILL_VOICE_MIMES = ('audio/ogg','audio/opus')
 BACKFILL_VOICE_BYTES = 32*1024**2
 BACKFILL_SMALL_BYTES = 1024**2
 BACKFILL_CANDIDATES = 16
+BACKFILL_TIERS={'voice_mimes':list(BACKFILL_VOICE_MIMES),'voice_max':BACKFILL_VOICE_BYTES,'small_max':BACKFILL_SMALL_BYTES}
 # 0 voice note, 1 small file, 2 any other original.
 MEDIA_TIER = '''CASE WHEN j.descriptor->>'mime'=ANY(%(voice_mimes)s)
         AND (j.descriptor->>'bytes')::bigint BETWEEN 0 AND %(voice_max)s THEN 0
@@ -431,7 +433,8 @@ class Archive:
                 self._ingest_revision(c,o)
                 self._ingest_attachments(c,o)
             elif o.outcome=='unchanged' and not o.jitter_version:
-                c.execute('UPDATE messages SET provider_updated_at=greatest(provider_updated_at,%s) WHERE id=%s',(o.updated,o.mid))
+                c.execute('''UPDATE messages SET provider_updated_at=%s WHERE id=%s
+                    AND (provider_updated_at IS NULL OR provider_updated_at<%s)''',(o.updated,o.mid,o.updated))
             self._ingest_sender_profile(c,o)
             self._ingest_metadata(c,o)
             self._ingest_group_title(c,o)
@@ -619,24 +622,9 @@ class Archive:
                     FROM messages WHERE id=%s AND (provider_updated_at IS NULL OR provider_updated_at<=%s)
                     ON CONFLICT(message) DO UPDATE SET
                     revision=excluded.revision,
-                    metadata=CASE WHEN message_metadata.revision=excluded.revision
-                        -- A kept keyboard is never overwritten by a same-version observation: a different one is a
-                        -- later edit (ANYM-658), and only that makes a revision. A missing one is completed.
-                        THEN message_metadata.metadata || (jsonb_strip_nulls(excluded.metadata) -
-                            CASE WHEN message_metadata.metadata ? 'buttons' THEN ARRAY['buttons'] ELSE ARRAY[]::text[] END) ||
-                            -- A sparser re-read of the same stated origin keeps the fields it already named;
-                            -- a conflicting ID or time is another origin and replaces it.
-                            CASE WHEN message_metadata.metadata->'forward_origin'->'kind'=excluded.metadata->'forward_origin'->'kind'
-                                AND NOT EXISTS(SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(excluded.metadata->'forward_origin')='object'
-                                        THEN excluded.metadata->'forward_origin' ELSE '{}'::jsonb END) o
-                                    WHERE o.key IN ('sender_id','chat_id','provider_message_id','sent_at')
-                                    AND message_metadata.metadata->'forward_origin'->o.key IS DISTINCT FROM o.value
-                                    AND message_metadata.metadata->'forward_origin' ? o.key)
-                                THEN jsonb_build_object('forward_origin',message_metadata.metadata->'forward_origin' ||
-                                    jsonb_strip_nulls(excluded.metadata->'forward_origin'))
-                                ELSE '{}'::jsonb END
-                        ELSE excluded.metadata END,
-                    observed_at=clock_timestamp()''',
+                    metadata='''+METADATA_MERGE+''',observed_at=clock_timestamp()
+                    WHERE (message_metadata.revision,message_metadata.metadata)
+                        IS DISTINCT FROM (excluded.revision,'''+METADATA_MERGE+')',
                 (Jsonb(e['metadata']),mid,o.updated))
 
     @staticmethod
@@ -724,7 +712,7 @@ class Archive:
                   ('version_conflict' if o.outcome=='conflict' else 'coverage_not_reconciled',o.aid))
 
     def claim_media(self,owner,*,account=None,ttl=120,collector_lease=None,since=None,writer=None,
-                    live_writer=None,live_window_seconds=86400,media_prefetch_days=None,backfill=False):
+                    live_writer=None,live_window_seconds=86400,media_prefetch_days=None,backfill=False,backfill_ids=None):
         from .storage_admission import StorageAdmission
         from .media_policy import validate_prefetch_days,ON_REQUEST_CHATS
         from . import media_recovery
@@ -738,12 +726,12 @@ class Archive:
                 type(live_window_seconds) is not int or not 600<=live_window_seconds<=7*86400):
             raise ValueError('invalid_live_media_policy')
         live_max=live_writer.max_bytes if live_writer is not None else None
-        tiers={'voice_mimes':list(BACKFILL_VOICE_MIMES),'voice_max':BACKFILL_VOICE_BYTES,'small_max':BACKFILL_SMALL_BYTES}
         # Backfill reaches out-of-window voice notes and small files of a bounded window
         # (days>0). Its few candidates are chosen before the shared storage locks are taken.
-        backfill_ids=self._backfill_candidates(account,since,media_prefetch_days,tiers) if backfill and media_prefetch_days else []
+        if not backfill:backfill_ids=[]
+        elif backfill_ids is None:backfill_ids=self._backfill_candidates(account,since,media_prefetch_days)
         params={'live_max':live_max,'live_window':live_window_seconds,'account':account,'since':since,
-            'days':media_prefetch_days,'backfill_ids':backfill_ids,'max_attempts':MEDIA_MAX_ATTEMPTS,**tiers}
+            'days':media_prefetch_days,'backfill_ids':backfill_ids,'max_attempts':MEDIA_MAX_ATTEMPTS,**BACKFILL_TIERS}
         lost=[]
         # Attachment status already reports an expired last-attempt lease as retry_exhausted until this sweep
         # rewrites it. ANYM-867: it runs in transactions of its own, outside this claim's lifecycle and storage locks.
@@ -944,11 +932,13 @@ class Archive:
             logging.getLogger(__name__).warning('media_recovery_unavailable')
             return None
 
-    def _backfill_candidates(self,account,since,days,tiers):
+    def _backfill_candidates(self,account,since,days,tiers=BACKFILL_TIERS,limit=BACKFILL_CANDIDATES,timeout=None):
+        if not days:return [] # 0 means explicit requests only; None already claims the whole history
         # Read-only and lock-free: one bounded pass over the due queue that the
         # claim below re-checks under its locks and fences.
         from .media_policy import ON_REQUEST_CHATS
         with self.store.pool.connection() as c:
+            if timeout:c.execute(f"SET LOCAL statement_timeout='{int(timeout)}s'")
             # The on-request chats (ANYM-805) as a constant list, so the candidate plan stays the base query's: a
             # NOT IN subquery's row estimate could flip it to a backlog-sized join.
             waiting=[r['chat'] for r in c.execute('SELECT orc.chat FROM ('+ON_REQUEST_CHATS+') orc').fetchall()]
@@ -965,7 +955,7 @@ class Archive:
                 (%(since)s::timestamptz IS NULL OR m.sent_at>=%(since)s) AND
                 m.sent_at<clock_timestamp()-%(days)s*interval '1 day' AND priority.tier<2 AND NOT m.chat=ANY(%(waiting)s::text[])
                 ORDER BY priority.tier,m.sent_at DESC,j.next_due,j.id LIMIT %(limit)s''',
-                {'account':account,'since':since,'days':days,'limit':BACKFILL_CANDIDATES,'max_attempts':MEDIA_MAX_ATTEMPTS,
+                {'account':account,'since':since,'days':days,'limit':limit,'max_attempts':MEDIA_MAX_ATTEMPTS,
                  'waiting':waiting,**tiers})]
 
     @contextmanager

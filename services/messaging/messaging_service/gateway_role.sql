@@ -73,6 +73,8 @@ GRANT INSERT(principal,key_id,request_id,request_hash,category,description,opera
 GRANT SELECT ON attachment_residency,attachment_eviction_journal,
     attachment_understanding,file_understanding_profiles TO messaging_gateway;
 GRANT EXECUTE ON FUNCTION public.touch_original(text,bigint) TO messaging_gateway;
+-- ANYM-1017: an agent marks one original to keep, or as not needed (file_keeping.py); presence stays the worker's.
+GRANT UPDATE(pinned,last_accessed_at,updated_at) ON attachment_residency TO messaging_gateway;
 GRANT EXECUTE ON FUNCTION public.queue_managed_original(text) TO messaging_gateway;
 -- ANYM-699: an explicit request wakes one queued job that waits out a long retry backoff (066).
 GRANT EXECUTE ON FUNCTION public.wake_media_job(text) TO messaging_gateway;

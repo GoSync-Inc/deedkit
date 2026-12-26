@@ -2019,22 +2019,38 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Prioritize an existing permitted original through its current collector; requires download.\n\nSchedules bounded retrieval only: no waiting, sending or provider read marks.\nRepeated requests coalesce without extending the one-hour demand window.\nInspect request_status/download_status and retry hints; poll get_attachment passively.\nDisk floors, source availability, account/chat policy and provider backoff still apply.\n",
+    "description": "Prioritize an existing permitted original through its current collector; requires download.\n\nSchedules bounded retrieval only: no waiting, sending or provider read marks.\nRepeated requests coalesce without extending the one-hour demand window.\nInspect request_status/download_status and retry hints; poll get_attachment passively.\nDisk floors, source availability, account/chat policy and provider backoff still apply.\n\nProcessed originals leave the server's disk by themselves; text and transcripts stay, and this call fetches\none again (WhatsApp keeps files for about 30 days). retention decides for one file:\nkeep: important (a passport, a contract): it never leaves, and is fetched now if it is not here.\nnormal: take that mark off. discard: not needed any more, may leave at once. Neither one downloads.\nretention.state: keep, normal, discard; after_download: repeat keep once the file is ready; limit_reached:\nkept files may take a tenth of the disk, so free some of kept_files first (ask the user which).\n",
     "inputSchema": {
+      "additionalProperties": false,
       "properties": {
         "attachment_id": {
           "maxLength": 256,
           "minLength": 1,
           "title": "Attachment Id",
           "type": "string"
+        },
+        "retention": {
+          "anyOf": [
+            {
+              "enum": [
+                "keep",
+                "normal",
+                "discard"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Retention"
         }
       },
       "required": [
         "attachment_id"
       ],
-      "type": "object",
       "title": "request_file_downloadArguments",
-      "additionalProperties": false
+      "type": "object"
     },
     "name": "messages_request_file_download",
     "outputSchema": {

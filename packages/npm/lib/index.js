@@ -488,7 +488,9 @@ export class AnyMsgClient {
     if (method==='send_message') arguments_=sendWaitArguments(arguments_);
     if (Object.hasOwn(UPLOAD_FIELDS,method)) uploadArguments(method,arguments_);
     if (method==='request_file_download' && (!plainObject(arguments_) || !operationJson(arguments_) ||
-        Reflect.ownKeys(arguments_).length!==1 || !Object.hasOwn(arguments_,'attachment_id') ||
+        Reflect.ownKeys(arguments_).some(key => !['attachment_id','retention'].includes(key)) ||
+        (Object.hasOwn(arguments_,'retention') && !['keep','normal','discard'].includes(arguments_.retention)) ||
+        !Object.hasOwn(arguments_,'attachment_id') ||
         typeof arguments_.attachment_id!=='string' || [...arguments_.attachment_id].length<1 ||
         [...arguments_.attachment_id].length>256)) throw new TypeError('Invalid download request arguments');
     let body;

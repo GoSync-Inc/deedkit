@@ -266,9 +266,11 @@ agents.example.com {
 - it is audio with a complete transcript, or
 - it came from Telegram, which can send it again (`request_file_download`).
 
-WhatsApp photos, videos and documents stay, because WhatsApp may no longer have them. A transcribed voice note cannot be played again after it leaves. With enough free disk only transcribed audio and Telegram documents with extracted text leave, after 7 days without a request. When less than a fifth of the disk (6 to 20 GiB) is free, everything allowed above leaves after 1 day, until that much is free again.
+WhatsApp photos, videos and documents stay, because WhatsApp may no longer have them. With enough free disk only transcribed Telegram audio and Telegram documents with extracted text leave, after 7 days without a request; a WhatsApp voice note stays playable while there is room. When less than a fifth of the disk (6 to 20 GiB) is free, everything allowed above leaves after 1 day, until that much is free again.
 
-**An existing archive** is processed newest first and may take days. See how far it is:
+**Your agent decides about single files.** `request_file_download` fetches an original again when it is needed; WhatsApp keeps files for about 30 days, so an older voice note that has left may not come back. With `retention` the agent marks one file: `keep` for a passport or a contract (it never leaves), `normal` to take that off, `discard` for a file nobody needs any more (it leaves at the next cleanup, unless it is an only copy). Kept files may take a tenth of the disk together. When that is full, the agent gets the list and has to free something first.
+
+**An existing archive** is processed newest first and may take days. One command shows how far it is, and is the first thing to run when something looks wrong: which accounts receive messages, access keys that end soon, free disk, files, services and the result of the last update.
 
 ```sh
 cd /opt/deedkit/deploy && python3 personal_background.py --status

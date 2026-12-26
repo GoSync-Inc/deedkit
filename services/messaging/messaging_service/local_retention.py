@@ -7,8 +7,10 @@ when its processing is finished and it is not the only copy of its content:
 - anything the messenger can send again: Telegram, in a chat that is still collected. WhatsApp cannot be relied on for
   that (PROVIDER_MEDIA_RETENTION_DAYS), so its photos, videos and documents stay.
 
-With enough free disk only files whose words are kept (transcripts, extracted documents) leave, after a week without a
-request. Below media_policy.disk_plan's target everything the rule allows leaves after a day, until the target is met.
+With enough free disk only Telegram files whose words are kept (transcripts, extracted documents) leave, after a week
+without a request; so a WhatsApp voice note can still be played while there is room. Below media_policy.disk_plan's
+target everything the rule allows leaves after a day, until the target is met. What an agent marked comes first
+(file_keeping.py): a kept original never leaves, a discarded one leaves at the next pass if the rule allows it at all.
 
 A disk that filled up before processing ever ran would wait for itself: processing needs room to start, and unprocessed
 files do not leave. So below STUCK_FREE_BYTES a kind of file whose worker finished nothing for a day also leaves
@@ -17,6 +19,7 @@ unprocessed, but only what Telegram can send again.
 import shutil
 
 from .enrichment import FINAL_LIMIT_CODES
+from .file_keeping import DISCARDED
 from .file_lifecycle import LifecycleWorker
 from .media_policy import DESCRIPTION_SKIPPED, RECOGNITION_WITHHELD, audio_mime, disk_plan
 from .media_retry import MEDIA_MAX_ATTEMPTS
@@ -68,7 +71,7 @@ class LocalRetention(LifecycleWorker):
 
     def _retained(self,c,row,rows,chat):
         disk=self._disk();stuck=disk['free']<min(STUCK_FREE_BYTES,disk['target_free'])
-        state=c.execute('SELECT bool_or('+PENDING+' AND NOT CASE WHEN '+AUDIO+' THEN %(audio_idle)s ELSE %(text_idle)s END) AS pending,bool_and('+TRANSCRIBED+' OR '+EXTRACTED+') AS worded,'
+        state=c.execute('SELECT bool_or('+PENDING+' AND NOT CASE WHEN '+AUDIO+' THEN %(audio_idle)s ELSE %(text_idle)s END) AS pending,bool_and(('+TRANSCRIBED+' OR '+EXTRACTED+') AND '+REFETCHABLE+') AS worded,'
             +'bool_and('+TRANSCRIBED+' OR '+REFETCHABLE+''') AS spare
             FROM attachments a JOIN messages m ON m.id=a.message
             LEFT JOIN attachment_text f ON f.attachment=a.id LEFT JOIN attachment_enrichment e ON e.attachment=a.id
@@ -77,8 +80,9 @@ class LocalRetention(LifecycleWorker):
              **{kind:stuck and idle for kind,idle in self.idle_workers.items()}}).fetchone()
         if state['pending']:return 'processing_pending'
         if not state['spare']:return 'only_copy'
-        if not state['worded'] and not self._short():return 'space_available'
-        return None
+        if state['worded'] or self._short():return None
+        discarded=c.execute('SELECT %s::timestamptz='+DISCARDED+' AS yes',(row['last_accessed_at'],)).fetchone()['yes']
+        return None if discarded else 'space_available'
 
     def run_once(self,**options):
         with self.store.pool.connection() as c:

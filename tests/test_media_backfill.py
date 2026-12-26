@@ -1,5 +1,6 @@
 """Old voice notes and small files download by themselves, paced; fresh media keeps priority."""
 import asyncio
+from contextlib import contextmanager
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -229,3 +230,69 @@ def test_media_backfill_configuration(tmp_path):
     for value in (1,'true',None):
         with pytest.raises(ValueError,match='invalid_media_backfill'):
             configuration(config_path(tmp_path,media_backfill=value))
+
+
+@contextmanager
+def candidate_scans(w, before=lambda c: None):
+    """The statement timeout of each backfill candidate scan; `before` runs on its connection first."""
+    pool=w.archive.store.pool; real=pool.connection; seen=[]
+
+    class Watched:
+        def __init__(self,c): self.c=c
+        def __getattr__(self,name): return getattr(self.c,name)
+        def execute(self,query,params=None,**kwargs):
+            if 'FROM media_jobs' in query and 'LIMIT %(limit)s' in query and 'retry_exhausted' not in query:
+                seen.append(self.c.execute('SHOW statement_timeout').fetchone()['statement_timeout']); before(self.c)
+            return self.c.execute(query,params,**kwargs)
+
+    @contextmanager
+    def connection(*args,**kwargs):
+        with real(*args,**kwargs) as c: yield Watched(c)
+
+    pool.connection=connection
+    try: yield seen
+    finally: pool.connection=real
+
+
+# spec: ANYM-472
+def test_one_backlog_scan_serves_many_backfill_claims(paced):
+    w,s=paced
+    small=job(w.archive,'91',40*DAY,mime='image/jpeg',account=w.account)
+    older,newer,gone=(job(w.archive,p,age*DAY,account=w.account) for p,age in (('92',60),('93',50),('94',45)))
+    ready=[]
+    with candidate_scans(w) as scans:
+        for step in range(3):
+            w._backfill_due=0
+            assert asyncio.run(w.media_once()) is True
+            ready.append(next(m for m in (small,older,newer,gone) if m not in ready and state(s,m)['state']=='ready'))
+            if step==0:
+                # The kept list is only a proposal: each claim checks its original again.
+                assert ready==[gone]
+                with s.pool.connection() as c:c.execute('UPDATE messages SET deleted=true WHERE id=%s',(newer,))
+        assert ready==[gone,older,small]
+        # The scan of a backlog may outlast the 5 s of a serving statement.
+        assert scans==['1min']
+        w._backfill_due=0
+        assert asyncio.run(w.media_once()) is False and len(scans)==1
+        assert 10<due_in(w)<=15  # the kept list ended: the next scan is a paced claim away
+        w._backfill_due=0
+        assert asyncio.run(w.media_once()) is False and len(scans)==2
+        assert 595<due_in(w)<=600
+    assert state(s,newer)=={'state':'queued','attempts':0}
+
+
+# spec: ANYM-472
+def test_a_canceled_backlog_scan_waits_for_the_idle_pause_and_new_files_go_on(paced):
+    w,s=paced
+    old=job(w.archive,'91',40*DAY,account=w.account)
+    def slow(c):
+        c.execute("SET LOCAL statement_timeout='20ms'"); c.execute('SELECT pg_sleep(5)')
+    with candidate_scans(w,slow) as scans:
+        # A database error here would put the whole media loop, new files too, into its back-off.
+        assert asyncio.run(w.media_once()) is False
+        assert 595<due_in(w)<=600
+        new=job(w.archive,'92',60,account=w.account)
+        assert asyncio.run(w.media_once()) is True and state(s,new)['state']=='ready'
+        assert asyncio.run(w.media_once()) is False and len(scans)==1
+    w._backfill_due=0
+    assert asyncio.run(w.media_once()) is True and state(s,old)['state']=='ready'
