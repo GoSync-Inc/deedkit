@@ -38,6 +38,10 @@ private R2 bucket (see [Cold archive](#cold-archive-of-originals-schema-35)).
 Every production entry point of the lifecycle worker enforces this; a candidate
 without one is reported `cold_copy_missing` and stays on disk.
 
+**A server without a cold archive (ANYM-1016).** `--local-only` is the one exception, a rule of its own for a
+personal install ([what leaves and what stays](docs/personal-install.md#7-what-runs-by-itself),
+`local_retention.py`). It never applies to an install that has the cold archive.
+
 Residency belongs to shared SHA-256 bytes, while descriptions and source links
 belong to individual occurrences. An operator pin protects all occurrences of
 the same bytes. Eviction retains messages, filenames, titles, summaries,
@@ -299,6 +303,8 @@ Set an integer from 1 to 36500 for another window, `0` for explicit requests
 only, or `null` to prefetch all available history. This changes original-file
 selection only; it never truncates captured messages, deletes stored originals,
 or changes Telegram's separately configured `history_since` hard boundary.
+`"auto"` computes the window, `media_disk_reserve_bytes` and `media_live_disk_reserve_bytes` from the
+size of the disk (`media_policy.disk_plan`).
 Direct embedded `Archive.claim_media` calls retain their legacy unbounded
 default; live collector entry points always pass the validated configuration.
 

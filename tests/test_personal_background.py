@@ -1,0 +1,198 @@
+"""The background setup of a personal install and the updater that runs it; no Docker, network or provider."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+DEPLOY = ROOT/'deploy'
+GIB = 1024**3
+
+
+@pytest.fixture()
+def server(tmp_path, monkeypatch):
+    """A personal install whose Compose calls and SQL are recorded instead of run."""
+    spec = importlib.util.spec_from_file_location('personal_background', DEPLOY/'personal_background.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    private = tmp_path/'private'
+    private.mkdir()
+    (tmp_path/'.env').write_text('PROBE_PUBLIC_URL=http://127.0.0.1:18940\nCOMPOSE_FILE=compose.yaml:compose.personal.yaml:compose.collectors.yaml\n'
+        'COMPOSE_PROFILES=collectors\n')
+    (private/'telegram.json').write_text(json.dumps({'account': 'telegram-primary', 'media_prefetch_days': 1, 'media_backfill': False,
+        'media_live_max_bytes': 2097152, 'disk_reserve_bytes': GIB}))
+    calls, statements, running = [], [], {'db', 'api', 'telegram'}
+
+    def compose(*args, text=None, check=True):
+        calls.append(args)
+        if args[0] == 'up':
+            running.update(a for a in args if not a.startswith('-') and a != 'up')
+        out = '\n'.join(sorted(running)) if '--services' in args else 'container' if args[0] == 'ps' else ''
+        return out if check else SimpleNamespace(returncode=0, stdout=out, stderr='')
+
+    def sql(text):
+        statements.append(text)
+        if 'pg_roles;' in text: return ['messaging_gateway', 'messaging_event_delivery']
+        if 'FROM accounts' in text: return ['telegram-primary']
+        return []
+    for name, value in {'HERE': tmp_path, 'PRIVATE': private, 'compose': compose, 'sql': sql, 'models': lambda target: calls.append(('models',))}.items():
+        monkeypatch.setattr(module, name, value)
+    shutil.copy(DEPLOY/'file_understanding_role.sql', tmp_path)
+    monkeypatch.setattr(module.os, 'chown', lambda *_: None)
+    monkeypatch.setattr(module.shutil, 'disk_usage', lambda _: SimpleNamespace(total=75*GIB, free=40*GIB, used=35*GIB))
+    return SimpleNamespace(module=module, home=tmp_path, private=private, calls=calls, statements=statements, running=running)
+
+
+# spec: ANYM-1016
+def test_setup_prepares_everything_once_and_a_second_run_changes_nothing(server):
+    report = server.module.setup()
+    assert report.startswith('running ') and 'enricher-local' in report
+    env = (server.home/'.env').read_text()
+    assert 'COMPOSE_FILE=compose.yaml:compose.personal.yaml:compose.collectors.yaml:compose.background.yaml\n' in env
+    assert 'COMPOSE_PROFILES=collectors,file-lifecycle,enrichment-local\n' in env and 'PROBE_PUBLIC_URL=' in env
+    assert 'ANYMSG_SESSION_SINGLE_HOST=1\n' in env
+    for name in ('file-lifecycle.dsn', 'subscriptions.dsn', 'indexer.dsn', 'enrichment-local.dsn', 'enrichment-local.json'):
+        assert (server.private/name).stat().st_mode & 0o777 == 0o600
+    started = [c for c in server.calls if c[0] == 'up']
+    # The disk is relieved before anything new is built.
+    assert started[0] == ('up', '-d', '--build', 'file-lifecycle', 'subscriptions') and started[-1][-1] == 'enricher-local'
+    # A password reaches PostgreSQL on stdin and its private file only.
+    password = (server.private/'indexer.dsn').read_text().split(':')[2].split('@')[0]
+    assert password not in str(server.calls) and password not in report
+
+    before = {p.name: p.read_bytes() for p in [server.home/'.env', *server.private.iterdir()] if p.is_file()}
+    server.calls.clear()
+    server.module.setup()
+    assert before == {p.name: p.read_bytes() for p in [server.home/'.env', *server.private.iterdir()] if p.is_file()}
+    assert not [c for c in server.calls if c[0] == 'restart']
+
+
+# spec: ANYM-1016
+def test_collector_limits_follow_the_disk_once_and_the_owners_file_is_kept(server):
+    original = (server.private/'telegram.json').read_text()
+    server.module.setup()
+    config = json.loads((server.private/'telegram.json').read_text())
+    assert (config['media_prefetch_days'], config['media_disk_reserve_bytes'], config['media_live_disk_reserve_bytes']) == ('auto',)*3
+    assert config['media_backfill'] is True and 'media_live_max_bytes' not in config and config['disk_reserve_bytes'] == GIB
+    assert (server.private/'telegram.json.before-background').read_text() == original
+    assert ('restart', 'telegram') in server.calls
+    # A limit the owner sets afterwards is theirs.
+    (server.private/'telegram.json').write_text(json.dumps({**config, 'media_prefetch_days': 2}))
+    server.module.setup()
+    assert json.loads((server.private/'telegram.json').read_text())['media_prefetch_days'] == 2
+
+
+# spec: ANYM-1016
+def test_what_the_owner_set_up_by_hand_stays(server):
+    (server.private/'indexer.dsn').write_text('owner dsn')
+    (server.private/'enrichment.json').write_text('{}')
+    report = server.module.setup()
+    assert (server.private/'indexer.dsn').read_text() == 'owner dsn'
+    assert 'your own enrichment worker' in report and not (server.private/'enrichment-local.json').exists()
+    assert ('models',) not in server.calls and 'enricher-local' not in server.running
+
+
+# spec: ANYM-1016
+def test_a_nearly_full_disk_is_freed_before_images_and_models_arrive(server, monkeypatch):
+    monkeypatch.setattr(server.module.shutil, 'disk_usage', lambda _: SimpleNamespace(total=75*GIB, free=4*GIB, used=71*GIB))
+    assert 'once 6 GiB are free' in server.module.setup()
+    assert 'file-lifecycle' in server.running and 'indexer' not in server.running and ('models',) not in server.calls
+
+
+# spec: ANYM-1016
+def test_role_sql_is_reapplied_for_every_role_the_database_has(server):
+    server.module.apply_roles()
+    applied = [s for s in server.statements if 'GRANT' in s]
+    names = {re.search(r'\bTO ([a-z_]+);', s)[1] for s in applied}
+    assert names == {'messaging_gateway', 'messaging_event_delivery'}
+    # Every template names the role it is for, so none is silently left behind.
+    for template in server.module.SQL.glob('*_role.sql'):
+        assert len(set(re.findall(r'\bTO ([a-z_]+);', template.read_text()))) == 1, template.name
+
+
+# spec: ANYM-1016
+def test_a_model_file_that_is_not_the_pinned_one_is_not_installed(server, tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location('fresh', DEPLOY/'personal_background.py')
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    monkeypatch.setattr(fresh, 'HERE', tmp_path)
+    monkeypatch.setattr(fresh.os, 'chown', lambda *_: None)
+    good = b'synthetic weights'
+    (tmp_path/'speech-models.json').write_text(json.dumps({'whisper': {'repo': 'synthetic/model', 'revision': 'r1',
+        'files': {'model.bin': hashlib.sha256(good).hexdigest()}}}))
+    target = tmp_path/'models'
+    target.mkdir()
+    source = tmp_path/'served'
+    monkeypatch.setattr(fresh.urllib.request, 'urlopen', lambda url, timeout: source.open('rb'))
+    source.write_bytes(b'tampered')
+    with pytest.raises(fresh.Problem, match='not the pinned one'):
+        fresh.models(target)
+    assert not (target/'whisper/model.bin').exists()
+    source.write_bytes(good)
+    fresh.models(target)
+    assert (target/'whisper/model.bin').read_bytes() == good
+
+
+# spec: ANYM-1016
+def test_the_pinned_models_are_complete():
+    pinned = json.loads((DEPLOY/'speech-models.json').read_text())
+    assert {'whisper', 'gigaam'} <= set(pinned)
+    for model in pinned.values():
+        assert re.fullmatch('[0-9a-f]{40}', model['revision']) and model['files']
+        assert all(re.fullmatch('[0-9a-f]{64}', digest) for digest in model['files'].values())
+
+
+# spec: ANYM-1016
+def test_the_overlay_reuses_the_maintained_services_and_opens_nothing():
+    services = yaml.safe_load((DEPLOY/'compose.background.yaml').read_text())['services']
+    for name, service in services.items():
+        maintained = yaml.safe_load((DEPLOY/service['extends']['file']).read_text())['services'][name]
+        assert not maintained.get('ports') and not {'ports', 'networks', 'volumes', 'user', 'cap_add'} & set(service)
+    assert '--local-only' in services['file-lifecycle']['command']
+
+
+@pytest.fixture()
+def updater(tmp_path):
+    """The real updater in a small repository, with Docker replaced by a healthy stub."""
+    repo = tmp_path/'repo'
+    (repo/'deploy').mkdir(parents=True)
+    shutil.copy(DEPLOY/'personal-update.sh', repo/'deploy')
+    (repo/'deploy/personal_background.py').write_text('import os, sys\nprint("args", *sys.argv[1:])\nprint(os.environ["STUB_SAYS"])\nsys.exit(int(os.environ["STUB_EXIT"]))\n')
+    git = lambda *args: subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@localhost', *args], check=True, capture_output=True)
+    git('init', '-q')
+    git('add', '-A')
+    git('commit', '-q', '-m', 'synthetic')
+    git('tag', 'v0.0.1')
+    git('remote', 'add', 'origin', str(repo))
+    stub = tmp_path/'bin'
+    stub.mkdir()
+    (stub/'docker').write_text('#!/bin/sh\ncase "$*" in\n  *gateway*|*calendar*) ;;\n  "compose ps -aq"*) echo c1;;\n  inspect*) echo "running healthy";;\nesac\n')
+    (stub/'docker').chmod(0o755)
+
+    def run(says, code, **settings):
+        done = subprocess.run(['bash', str(repo/'deploy/personal-update.sh')], text=True, capture_output=True, timeout=60, env={
+            'PATH': f"{stub}:{os.environ['PATH']}", 'HOME': str(tmp_path), 'DEEDKIT_TRACK': 'tag', 'DEEDKIT_DUMP_DIR': str(tmp_path/'dumps'),
+            'DEEDKIT_UPDATE_LOG': str(tmp_path/'update.log'), 'STUB_SAYS': says, 'STUB_EXIT': str(code), **settings})
+        return done.returncode, (tmp_path/'update.log').read_text().splitlines()[-1]
+    return run
+
+
+# spec: ANYM-1016
+@pytest.mark.parametrize('says,code,words', [('running indexer', 0, 'background: running indexer'), ('the database is not running', 1, 'background FAILED: the database')])
+def test_the_updater_does_background_work_without_a_new_version_and_survives_its_failure(updater, says, code, words):
+    status, line = updater(says, code)
+    assert status == 0 and 'result=uptodate' in line and words in line
+
+
+# spec: ANYM-1016
+def test_background_work_turned_off_still_reapplies_roles(updater):
+    status, line = updater('', 0, DEEDKIT_BACKGROUND='off')
+    assert status == 0 and line.endswith('background: args --roles')

@@ -22,8 +22,9 @@ x86_64 only (**not ARM**: no arm64 images are published or tested), Ubuntu 24.04
 | Recommended | 4 | 8 GB | 80 GB |
 
 Measured idle (database, API, gateway, calendar API and database): about 0.3 GiB. Each collector
-is capped at 768 MiB; image builds, the WhatsApp Go build especially, need the headroom. Disk
-grows with your media. Add OCR/audio later and size up.
+is capped at 768 MiB; image builds, the WhatsApp Go build especially, need the headroom. Speech to
+text runs on two CPU threads in 0.5 to 1 GiB, up to 3 GiB for an hour-long recording. The download
+depth follows the size of the disk, and processed files leave it ([section 7](#7-what-runs-by-itself)).
 
 Examples (prices checked 2026-11-03, verify when ordering): OVHcloud VPS-2 (4 vCore / 8 GB / 75 GB,
 from $8.50/month), netcup VPS 1000 G12.5 (4 / 8 GB / 128 GB, EUR 14.50/month, 12-month term),
@@ -65,11 +66,11 @@ for name, value in files.items():
  fd = os.open(p/name, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600)
  with os.fdopen(fd, 'w') as f: f.write(value)
 for name in ('owner.dsn', 'app.dsn', 'collector.dsn'): os.chown(p/name, 10001, 10001)
-(p/'issued-keys').mkdir(mode=0o700); os.chown(p/'issued-keys', 10001, 10001)
+for name in ('issued-keys', 'session-locks'): (p/name).mkdir(mode=0o700); os.chown(p/name, 10001, 10001)
 PY
 R=../services/messaging/messaging_service
 docker compose build api && docker compose up -d db
-docker compose -f compose.yaml -f compose.operator.yaml run --rm operator migrate
+docker compose -f compose.yaml -f compose.operator.yaml run --rm -T operator migrate </dev/null
 for f in $R/gateway_role.sql $R/collector_role.sql private/bootstrap.sql; do
   docker compose exec -T db psql -v ON_ERROR_STOP=1 -U probe_owner -d messaging_probe < $f; done
 rm private/bootstrap.sql
@@ -89,11 +90,13 @@ Follow [COLLECTORS.md](../COLLECTORS.md) steps 2 to 6 and [whatsapp-native.md](w
 skipping step 1 (the backup gate is a production rule). Condensed:
 
 1. Register each account: `docker compose -f compose.yaml -f compose.operator.yaml run --rm operator register-account --account telegram-primary --platform telegram --label Telegram --discover-chats` (WhatsApp: `--platform whatsapp`).
-2. Copy `telegram*.example.json` / `whatsapp.example.json` / the permit examples to `private/` (names in `compose.collectors.yaml` and `compose.whatsapp.yaml`), fill in your IDs, create `private/telegram-session`, `private/whatsapp1-session` as `chown 10001:10001`, mode 0700, files 0600. Telegram needs `api_id`/`api_hash` from my.telegram.org.
+2. Copy `telegram*.example.json` / `whatsapp.example.json` / the permit examples to `private/` (names in `compose.collectors.yaml` and `compose.whatsapp.yaml`), fill in your IDs, create `private/telegram-session`, `private/whatsapp1-session` as `chown 10001:10001`, mode 0700, files 0600. Telegram needs `api_id`/`api_hash` from my.telegram.org and your numeric user ID as `expected_user_id` in the credentials and the permit (Telegram Desktop shows it in your profile after Settings > Advanced > Experimental settings > Show Peer IDs in Profile). Set the media limits in each collector config to `"media_prefetch_days": "auto", "media_disk_reserve_bytes": "auto", "media_live_disk_reserve_bytes": "auto"`: they follow the disk.
 3. Build the WhatsApp image once: `docker build --target whatsapp-native -t anymsg-whatsapp-native:0.9.19 ..`
-4. **(you)** Pair in your own terminal: `docker compose -f compose.yaml -f compose.collectors.yaml run --rm --no-deps telegram python -m messaging_service.telegram_pair --config /run/secrets/telegram_config`; WhatsApp: `docker compose -f compose.yaml -f compose.whatsapp.yaml -f compose.whatsapp-native.yaml -f compose.whatsapp-pair.yaml run --rm --no-deps whatsapp1` (scan the QR). Never run a second client on the same session.
-5. Set `"enabled": true` and `"prior_clients_stopped": true` in the configs, then switch collectors on:
+4. Stop any other client that uses the same session, then set `"enabled": true` in the configs and `"prior_clients_stopped": true` in the permits. Pairing refuses without them.
+5. **(you)** Pair in your own terminal: `docker compose -f compose.yaml -f compose.collectors.yaml run --rm --no-deps telegram python -m messaging_service.telegram_pair --config /run/secrets/telegram_config`; WhatsApp: `docker compose -f compose.yaml -f compose.whatsapp.yaml -f compose.whatsapp-native.yaml -f compose.whatsapp-pair.yaml run --rm --no-deps whatsapp1` (scan the QR). Never run a second client on the same session.
+6. Switch collectors on:
    in `.env` replace the `COMPOSE_FILE` line with `COMPOSE_FILE=compose.yaml:compose.personal.yaml:compose.collectors.yaml:compose.whatsapp.yaml:compose.whatsapp-native.yaml`, add `COMPOSE_PROFILES=collectors,whatsapp` (only the ones you paired), then `docker compose up -d`.
+7. Start the background work: `python3 personal_background.py` ([section 7](#7-what-runs-by-itself)). It downloads about 0.8 GB of speech models once.
 
 ## 4. Choose access once
 
@@ -222,7 +225,7 @@ docker compose -f compose.gateway.yaml up -d --build gateway
 
 The gateway starts only with a valid policy; `--check` shows why not. `private/agent-gateway.token` is your agent's Bearer key. Check the effective permissions in `messages_capabilities`, including account actions. The gateway intersects both action lists with the key and account policy.
 
-**Webhook delivery** requires the subscription matcher, isolated dispatcher, host policy and
+**Webhook delivery** requires the subscription matcher (section 7 starts it), isolated dispatcher, host policy and
 delivery switch in [SUBSCRIPTIONS.md](../SUBSCRIPTIONS.md#self-service-webhook-endpoints-schema-49).
 The owner preset includes webhook and wake management. Check `messages_list_delivery_endpoints`
 for the effective per-key limit. Self-registration on public hosts requires the operator's
@@ -245,9 +248,39 @@ agents.example.com {
 
 `systemctl reload caddy`. Your agent connects to `https://agents.example.com/mcp` (Streamable HTTP, Bearer = the contents of `private/agent-gateway.token`). Test: `curl -s -H "Authorization: Bearer $(cat private/agent-gateway.token)" -H 'Content-Type: application/json' -d '{}' https://agents.example.com/v1/messages_capabilities`. Do not log request bodies in Caddy.
 
-## 7. Updates (automatic, daily)
+## 7. What runs by itself
 
-`deploy/personal-update.sh` follows `origin/main` (there is no newer release tag), but only to a commit whose GitHub `CI gate` is green. Each run: refuses if tracked files in the checkout were edited (keep settings in `.env` and `private/`); takes a local `pg_dump` of each database into `/var/backups/deedkit-local` (newest 3 kept, plus one pinned dump per database from before the last successful update that never rotates; this is the only backup in this lite path, a rollback for a bad migration, media files are not included); builds; runs migrations and re-applies the role SQL; `docker compose up -d` for the services that already exist; waits for health; writes one line to `/var/log/deedkit-update.log`. A failure before the containers are replaced leaves the old ones running. A commit whose update failed is not retried (no new dump) until a newer one appears or 7 days pass; the log says so, and deleting `/var/backups/deedkit-local/failed-sha` forces a retry. Collectors restart on an update, so their sessions reconnect.
+`python3 deploy/personal_background.py` (as root) prepares and starts the services below. It is safe to repeat, and the daily updater runs it, so an older install gets the same setup within two daily runs. Nothing leaves the server, and no cloud key, R2 bucket or backup server is needed.
+
+| Service | What it does |
+|---|---|
+| `indexer` | text of documents, OCR of pictures (Russian and English) |
+| `enricher-local` | speech to text on the CPU at the lowest priority: GigaAM v3 for Russian, Whisper small for other languages |
+| `file-lifecycle` | removes originals that are no longer needed |
+| `subscriptions` | matches new messages to your agent's subscriptions |
+
+**Download depth** follows the disk: one day of files per 10 GiB, from 3 to 30 days. A tenth of the disk (3 to 10 GiB) is never filled with originals. An agent can still request an older file.
+
+**What leaves the disk.** The message, transcript and extracted text always stay. The original goes only when its processing has finished and either
+
+- it is audio with a complete transcript, or
+- it came from Telegram, which can send it again (`request_file_download`).
+
+WhatsApp photos, videos and documents stay, because WhatsApp may no longer have them. A transcribed voice note cannot be played again after it leaves. With enough free disk only transcribed audio and Telegram documents with extracted text leave, after 7 days without a request. When less than a fifth of the disk (6 to 20 GiB) is free, everything allowed above leaves after 1 day, until that much is free again.
+
+**An existing archive** is processed newest first and may take days. See how far it is:
+
+```sh
+cd /opt/deedkit/deploy && python3 personal_background.py --status
+```
+
+On its first run the script also sets the collectors' media limits to `auto` and turns Telegram's older-file backfill on. Your file is kept beside it as `*.before-background`; a limit you change later is left alone. It keeps a DSN or enrichment config you made yourself, and renews the gateway's messaging key before its 90 days end. With less than 6 GiB free it starts only the cleanup and the matcher, and adds the rest on a later run. It also sets `ANYMSG_SESSION_SINGLE_HOST=1`, so a collector recovers after a crash of the server; never run a clone of this server beside it.
+
+To opt out, put `DEEDKIT_BACKGROUND=off` into `private/personal-update.env` and stop the services with `docker compose stop indexer enricher-local file-lifecycle subscriptions`.
+
+## 8. Updates (automatic, daily)
+
+`deploy/personal-update.sh` follows `origin/main` (there is no newer release tag), but only to a commit whose GitHub `CI gate` is green. Each run: refuses if tracked files in the checkout were edited (keep settings in `.env` and `private/`); takes a local `pg_dump` of each database into `/var/backups/deedkit-local` (newest 3 kept, or 1 on a disk below 160 GB, plus one pinned dump per database from before the last successful update that never rotates; this is the only backup in this lite path, a rollback for a bad migration, media files are not included); builds; runs migrations and re-applies the SQL of every role you have; `docker compose up -d` for the services that already exist; waits for health; removes this install's own replaced images; runs the background step of section 7; writes one line to `/var/log/deedkit-update.log`. A failure before the containers are replaced leaves the old ones running. A commit whose update failed is not retried (no new dump) until a newer one appears or 7 days pass; the log says so, and deleting `/var/backups/deedkit-local/failed-sha` forces a retry. Collectors restart on an update, so their sessions reconnect.
 
 ```sh
 cp /opt/deedkit/deploy/deedkit-personal-update.{service,timer} /etc/systemd/system/
@@ -257,7 +290,7 @@ systemctl daemon-reload && systemctl enable --now deedkit-personal-update.timer
 
 The timer runs at about 03:30 server time. Settings (`DEEDKIT_TRACK=tag` to follow release tags later, dump directory, keep count) are at the top of the script. Rollback instructions are in the same header. Read the release notes in [SETUP.md](../SETUP.md) when an update fails: some releases need extra steps.
 
-## 8. Optional later
+## 9. Optional later
 
 - **Backups are off by default.** When you hold data you cannot lose, read [BACKUP.md](../BACKUP.md) (encrypted dumps to storage you choose). Your VPS provider's snapshot or daily backup is a cheap extra layer.
-- Not installed here, add when needed: calls (`services/calls`), recordings (`services/recordings`), OCR/audio enrichment ([ENRICHMENT.md](../ENRICHMENT.md)).
+- Not installed here, add when needed: calls (`services/calls`), recordings (`services/recordings`), picture descriptions or a cloud model ([ENRICHMENT.md](../ENRICHMENT.md)).

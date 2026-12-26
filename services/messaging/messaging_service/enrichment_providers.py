@@ -68,7 +68,7 @@ def validate_profile(raw,kind):
     if not isinstance(raw,dict) or set(raw)-{'provider','model','base_url','api_key_file','allow_cloud',
             'max_input_bytes','max_text_chars','max_output_tokens','timeout_seconds','max_audio_seconds',
             'memory_limit_mb','local_only_daemon','audio_response_format','codex_home','codex_binary','isolated_runtime',
-            'local_inference','language','backpressure_seconds'}:
+            'local_inference','language','backpressure_seconds','russian_model'}:
         raise ValueError('invalid_model_profile')
     p=dict(raw);provider=p.get('provider');model=p.get('model')
     if provider not in PROVIDERS or not isinstance(model,str) or not 1<=len(model)<=256 or '\x00' in model:
@@ -78,6 +78,9 @@ def validate_profile(raw,kind):
     if 'language' in p and (not mini or kind!='audio' or not isinstance(p['language'],str) or not re.fullmatch('[a-z]{2}',p['language'])):
         raise ValueError('invalid_model_profile')
     if mini and (p.get('local_inference') is not True or 'allow_cloud' in p or model!=INFERENCE_ALIASES[kind]):
+        raise ValueError('invalid_model_profile')
+    if 'russian_model' in p and (provider!='faster_whisper' or not isinstance(p['russian_model'],str)
+            or not Path(p['russian_model']).is_absolute()):
         raise ValueError('invalid_model_profile')
     if provider=='faster_whisper':
         # An installed model directory, never a model-name download at runtime.
@@ -346,16 +349,24 @@ def infer_audio(profile,path,mime,*,transport=None):
     if provider=='faster_whisper':
         try:from faster_whisper import WhisperModel
         except ImportError:raise ModelError('local_model_not_installed') from None
-        if not Path(profile['model']).is_dir():raise ModelError('local_model_not_installed')
+        if not all(Path(profile[key]).is_dir() for key in ('model','russian_model') if key in profile):
+            raise ModelError('local_model_not_installed')
         engine=WhisperModel(profile['model'],device='cpu',compute_type='int8',cpu_threads=2,local_files_only=True)
-        segments,info=engine.transcribe(str(path),beam_size=3,condition_on_previous_text=False)
-        if not math.isfinite(info.duration) or info.duration>profile['max_audio_seconds']:
-            raise ModelError('audio_duration_limit')
+        segments=None
+        if 'russian_model' in profile:
+            from .local_speech import russian_segments
+            try:segments=russian_segments(engine,path,profile['russian_model'])
+            except ImportError:raise ModelError('local_model_not_installed') from None
+        if segments is None:
+            segments,info=engine.transcribe(str(path),beam_size=3,condition_on_previous_text=False,
+                **({'vad_filter':True} if 'russian_model' in profile else {}))  # silence makes Whisper invent text
+            if not math.isfinite(info.duration) or info.duration>profile['max_audio_seconds']:
+                raise ModelError('audio_duration_limit')
         values=[];total=0
         for segment in segments:
             total+=len(segment.text)
             if total>1000000 or len(values)>=20000:raise ModelError('transcript_size_limit')
-            values.append({'start':segment.start,'end':segment.end,'text':segment.text})
+            values.append({'start':float(segment.start),'end':float(segment.end),'text':segment.text})
         result=normalize_result({'text':'\n'.join(s['text'] for s in values),'segments':values},audio=True)
         result['metadata'].update(duration_seconds=duration,transcoded=False,transcode_lossy=False,audio_truncated=False)
         return result

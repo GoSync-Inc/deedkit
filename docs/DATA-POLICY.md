@@ -33,6 +33,12 @@ volume) (owner 11-03, see Data egress).
   transcripts and descriptions stay, and `request_file_download` restores the original (ANYM-806; owner
   11-06 «в целом я бы их вообще все поудалял как файлы из группы и запросов тоже чтобы место не
   заниматься»).
+  On a personal install, one server with neither the cold archive nor a backup server, processed originals
+  leave the disk without a cold copy: audio once its transcript is complete, and files Telegram can send
+  again; a WhatsApp photo, video or document stays as the only copy (ANYM-1016,
+  [personal install](personal-install.md#7-what-runs-by-itself); owner 2026-12-26 «Чтобы файлы
+  транскрибировались и разбирались прямо на сервере и, соответственно, удалялись после этого, и без всякого R2
+  и бэкапов, например, сложных»). The owner's own production server keeps the cold-copy rule above.
   Backup copies age out by the backup rotation (BACKUP.md). Messages and other kinds: proposal (no
   owner decision on a limit).
 - Semantic search index (owner 2026-12-15 «Да, хранить в PostgreSQL на этих условиях»).

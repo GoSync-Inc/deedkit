@@ -1,0 +1,20 @@
+# Personal install: background work on the same server (docs/personal-install.md, "What runs by itself").
+# deploy/personal_background.py prepares the private files and adds this file to COMPOSE_FILE; do not add it by hand.
+# Every service is the maintained overlay's, so isolation and limits are written once, there.
+services:
+  # Text of documents and OCR of pictures.
+  indexer:
+    extends: {file: compose.indexer.yaml, service: indexer}
+    build: {context: .., target: indexer}
+  # Speech to text on this server's CPU; the lowest share, so messages and answers go first.
+  enricher-local:
+    extends: {file: compose.enrichment.yaml, service: enricher-local}
+    cpu_shares: 128
+  # Matches new messages to the agent's subscriptions ("tell me when someone mentions me").
+  subscriptions:
+    extends: {file: compose.subscriptions.yaml, service: subscriptions}
+  # Frees the disk without a cold archive: messaging_service/local_retention.py says what may leave.
+  file-lifecycle:
+    extends: {file: compose.file-lifecycle.yaml, service: file-lifecycle}
+    command: [python, -m, messaging_service.file_lifecycle, --dsn-file, /run/secrets/database_url, --local-only, --apply,
+      --interval-seconds, "600", --limit, "1000", --max-bytes, "8589934592"]

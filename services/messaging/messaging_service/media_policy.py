@@ -1,4 +1,7 @@
 """Shared original-prefetch and disk-floor configuration for all collectors."""
+import os
+import shutil
+
 from .storage_admission import MEDIA_RESERVE_BYTES
 
 
@@ -14,8 +17,29 @@ def validate_prefetch_days(value):
     return value
 
 
+def disk_plan(total_bytes):
+    """Media limits for a server of this size: what "auto" means in a collector config and what local retention frees up to.
+
+    A tenth of the disk (3 to 10 GiB) stays free of originals; retention starts at twice that, so downloads do not
+    reach their own floor. One day of prefetch per 10 GiB of disk, 3 to 30 days."""
+    gib=1024**3
+    reserve=min(MEDIA_RESERVE_BYTES,max(3*gib,total_bytes//10))
+    return {'reserve':reserve,'live_reserve':reserve//2,'target_free':2*reserve,
+        'prefetch_days':min(30,max(3,total_bytes//(10*gib)))}
+
+
+def resolve_auto(cfg):
+    fields={'media_disk_reserve_bytes':'reserve','media_live_disk_reserve_bytes':'live_reserve','media_prefetch_days':'prefetch_days'}
+    auto=[key for key in fields if cfg.get(key)=='auto']
+    if not auto:return
+    plan=disk_plan(shutil.disk_usage(os.environ.get('PROBE_FILES','/data/files')).total)
+    for key in auto:
+        cfg[key]=plan[fields[key]] if key=='media_prefetch_days' else max(cfg['disk_reserve_bytes'],plan[fields[key]])
+
+
 def configure_media_policy(cfg):
     """Validate after the caller has validated capture/max-file limits."""
+    resolve_auto(cfg)
     value=cfg.setdefault('media_disk_reserve_bytes',max(MEDIA_RESERVE_BYTES,cfg['disk_reserve_bytes']))
     if type(value) is not int or not cfg['disk_reserve_bytes']<=value<=100*1024**3:
         raise ValueError('invalid_media_disk_reserve_bytes')

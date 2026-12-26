@@ -23,3 +23,8 @@ GRANT SELECT(id,account,provider_chat,chat_type) ON chats TO messaging_file_life
 GRANT SELECT(account,provider_chat,peer_kind) ON collector_chats TO messaging_file_lifecycle;
 GRANT SELECT(subscription,account,chat) ON subscription_sources TO messaging_file_lifecycle;
 GRANT SELECT(id,state,expires_at,closed_at) ON subscriptions TO messaging_file_lifecycle;
+-- Local retention (local_retention.py): whether the messenger can send the original again, and which audio an
+-- agent must ask for (media_policy.DESCRIPTION_SKIPPED); these columns only.
+GRANT SELECT(id,platform) ON accounts TO messaging_file_lifecycle;
+GRANT SELECT(account,enabled,include_chats,exclude_chats,discover_chats) ON account_policies TO messaging_file_lifecycle;
+GRANT SELECT(message,metadata) ON message_metadata TO messaging_file_lifecycle;

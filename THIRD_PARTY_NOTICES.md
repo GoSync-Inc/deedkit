@@ -17,7 +17,10 @@ and [HTTPX](https://github.com/encode/httpx) (BSD-3-Clause),
 [whatsapp-web.js](https://github.com/pedroslopez/whatsapp-web.js) and
 [Puppeteer](https://github.com/puppeteer/puppeteer) (Apache-2.0).
 Optional audio processing uses faster-whisper/CTranslate2; model weights have
-separate terms and are not bundled. The npm HTTP SDK has no runtime dependencies.
+separate terms and are not bundled. A Russian speech profile runs through
+[onnx-asr](https://github.com/istupakov/onnx-asr) (MIT). `deploy/speech-models.json` names the weights a personal
+install downloads: [Whisper small](https://huggingface.co/Systran/faster-whisper-small),
+[GigaAM v3](https://huggingface.co/istupakov/gigaam-v3-onnx) and Silero VAD (each MIT). The npm HTTP SDK has no runtime dependencies.
 Optional runtime diagnostics use [tiden-telemetry](https://github.com/qase-tms/tiden-telemetry-python)
 (MIT), pinned in `services/messaging/requirements-telemetry.lock`. Sending is disabled by default.
 
