@@ -144,6 +144,21 @@ Sending tools are also available as `POST /v1/send_message` and
 receipt metadata, not the outgoing text or provider session credentials.
 Refresh MCP discovery after upgrading; the messaging manifest contains 41 tools.
 
+### Limits on new WhatsApp people
+
+WhatsApp can restrict or log out an account that writes to many new people in a short time, and an agent can do
+that by accident. `MESSAGING_NEW_CHAT_LIMITS` on the API service bounds first messages per WhatsApp account, for
+example `2/15m,4/1h,12/1d`: two new people in 15 minutes, four in an hour and twelve in a day (units `m`, `h`, `d`;
+the longest window is one day). It is empty by default, which means no limit; a malformed value stops the start.
+WhatsApp publishes no safe number.
+
+A person is new while the archive has no message with them in either direction. The limit covers text, files and
+other message operations together, and first messages sent from the phone count too. Replies, later messages to the
+same person and groups are not limited. A send over the limit is not queued: it returns `rate_limited` with
+`resets_in_seconds` and a `new_chat_limit` hint (a chat-scoped key gets the whole window, not the exact wait).
+A queued send holds its place, and the window runs from the actual attempt. `capabilities.limits.whatsapp_new_people` lists the limits while they are set.
+An old chat whose history was never archived counts as new.
+
 | State | Meaning | Next action |
 | --- | --- | --- |
 | `queued` | Durable request, no provider send has begun | Poll status |
@@ -267,7 +282,7 @@ is not found returns the exact `next_call` for each step, or the reason there is
 none. `capabilities.sending.recipients` lists `chat_id` and `phone`; see
 [MESSENGER_OPERATIONS.md](MESSENGER_OPERATIONS.md#opening-a-whatsapp-chat-by-phone-number).
 Cold messages from a personal account to strangers can get it restricted or banned
-by WhatsApp, so keep them few and expected. New Telegram conversations by phone
+by WhatsApp, so keep them few and expected; [limits on new people](#limits-on-new-whatsapp-people) can enforce that. New Telegram conversations by phone
 number are not implemented; by username, see below.
 
 ### First Telegram message from a shared contact

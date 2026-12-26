@@ -42,6 +42,8 @@ services:
       PROBE_PORT: "8080"
       # ANYM-282: the zone that dates named in queued messages resolve in; empty means UTC.
       ANYMSG_OWNER_TIMEZONE: ${ANYMSG_OWNER_TIMEZONE:-}
+      # Limits on first messages to new WhatsApp people (SENDING.md); empty means no limit.
+      MESSAGING_NEW_CHAT_LIMITS: ${MESSAGING_NEW_CHAT_LIMITS:-}
     volumes:
       - ./private/app.dsn:/run/secrets/database_url:ro
       - files:/data:ro

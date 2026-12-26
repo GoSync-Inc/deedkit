@@ -687,7 +687,7 @@ def enqueue(c,p,account,chat_id,text,request_id,reply_to='',format='plain',
         'provider_payload','warnings','links','utf16_units','renderer_version',*(('mentions',) if mentions else ()))}
     request_hash=phone_hash or legacy_hash if default_policy else phone_hash or hashlib.sha256(canonical([
         account,chat_id,chat['provider_chat'],reply_id,artifact,draft['render_policy'],preview_digest])).hexdigest()
-    admit(c,account,chat)
+    admit(c,p,account,chat)
     row=c.execute('''INSERT INTO outgoing_messages(principal,key_id,scope_version,key_permission_version,request_id,request_hash,
         account,chat,provider_chat,body,reply_provider_id,source_text,source_format,render_artifact,render_policy,
         preview_digest,await_reply,await_state,reply_endpoint_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
@@ -698,8 +698,8 @@ def enqueue(c,p,account,chat_id,text,request_id,reply_to='',format='plain',
     return result(row,c,p)
 
 
-def admit(c,account,chat):
-    """The account policy, collector, connection and 60-a-minute gates every chat_id send passes before its insert."""
+def admit(c,p,account,chat):
+    """The account policy, collector, connection, 60-a-minute and new-chat gates every chat_id send passes before its insert."""
     policy=c.execute('SELECT * FROM account_policies WHERE account=%s',(account,)).fetchone()
     if policy_blocks(policy):raise APIError('sending_disabled',409)
     from .collector_state import CollectorState
@@ -711,6 +711,8 @@ def admit(c,account,chat):
     count=c.execute("SELECT count(*) AS n FROM outgoing_messages WHERE account=%s AND created_at>clock_timestamp()-interval '1 minute'",
         (account,)).fetchone()['n']
     if count>=60:raise APIError('rate_limited',429)
+    from . import new_chat_limits
+    new_chat_limits.check(c,p,account,chat['id'],chat['platform'])
 
 
 def menu_matches(existing,account,chat_id,text,preview_digest,menu_choice):
@@ -779,7 +781,7 @@ def enqueue_menu_choice(c,p,account,chat_id,text,request_id,preview_digest,expec
     artifact['menu_choice']=menus.artifact_key(menu)
     request_hash=hashlib.sha256(canonical([account,chat_id,chat['provider_chat'],reply_id,artifact,
         draft['render_policy'],preview_digest])).hexdigest()
-    admit(c,account,chat)
+    admit(c,p,account,chat)
     row=c.execute('''INSERT INTO outgoing_messages(principal,key_id,scope_version,key_permission_version,request_id,request_hash,
         account,chat,provider_chat,body,reply_provider_id,source_text,source_format,render_artifact,render_policy,
         preview_digest,menu_choice) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
