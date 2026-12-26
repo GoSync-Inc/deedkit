@@ -14,13 +14,13 @@ from .store import Store
 from . import wake as wakes
 
 HEARTBEAT_S = heartbeats.HEARTBEAT_S
-# A lane that has not finished a pass for this long stops the heartbeat, so capabilities report webhook down.
+# A lane without a successful pass for this long stops the heartbeat, so capabilities report webhook down.
 LANE_STALL_S = 60
 ENDPOINT_LANES = 3
 
 
 def pulse(store, progress, *, now=None):
-    """Write both heartbeats only while every lane has finished a pass within LANE_STALL_S (ANYM-534)."""
+    """Write both heartbeats only while every lane had a successful pass within LANE_STALL_S (ANYM-534)."""
     now = time.monotonic() if now is None else now
     if any(now - last > LANE_STALL_S for last in list(progress.values())):
         return False
@@ -35,14 +35,13 @@ def _lane(store, stop, name, progress, interval, step, wake=None):
         token = wake.token() if wake is not None else None
         try:
             result = step()
+            progress[name] = time.monotonic()  # only a successful pass: a lane that keeps failing goes stale
             busy = any(result.get(key) for key in ('delivered', 'retried', 'dead_letter', 'cancelled', 'deferred'))
             if busy or result.get('endpoint_tests'):
                 print(json.dumps(dict(result, lane=name), default=str), flush=True)
         except Exception as error:
             # One endpoint's failure (or a database blip) never stops the lane; its lease expires and retries.
             print(json.dumps({'error': 'delivery_lane_failed', 'lane': name, 'class': type(error).__name__}), flush=True)
-        finally:
-            progress[name] = time.monotonic()
         if not busy:
             wakes.pause(stop, wake, interval, token)
 
@@ -60,17 +59,24 @@ def run(store, stop, *, transport=_transport, resolver=None, interval=2, proxy=N
         operator_resolver = resolver or (lambda host, port: _addresses(host, port, slots=OPERATOR_DNS_SLOTS))
         resolver = resolver or _addresses
     served = {}
+    def android():
+        from .android_wake import dispatch
+        try:
+            return dispatch(store, transport=transport, resolver=resolver, served=served)
+        except Exception as error:
+            # The Android outbox shares these lanes: its fault never costs a webhook pass, an endpoint test or their beat.
+            print(json.dumps({'error': 'delivery_android_failed', 'class': type(error).__name__}), flush=True)
+            return {}
     def endpoint_step(first):
         android_first = False
         def step():
             nonlocal android_first
-            from .android_wake import dispatch as dispatch_android
             android_first = not android_first
-            extra = dispatch_android(store, transport=transport, resolver=resolver, served=served) if android_first else {}
+            extra = android() if android_first else {}
             result = dispatch_hints(store, lane='endpoint', limit=1, served=served, transport=transport,
                 resolver=resolver)
             if not android_first:
-                extra = dispatch_android(store, transport=transport, resolver=resolver, served=served)
+                extra = android()
             for key,value in extra.items(): result[key] = result.get(key,0)+value
             if first:
                 # One test per pass, in the lanes' shared key order: a key's tests never run a batch ahead.
