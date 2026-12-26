@@ -396,7 +396,10 @@ class Store:
             WHERE k.digest=%s AND NOT k.revoked AND k.expires_at>clock_timestamp() AND p.enabled''',
             (key_digest,)).fetchone()
         if not row:
-            error = APIError(missing, status)
+            # Only the holder of a key that is valid in every other way learns that it expired.
+            expired = missing == 'unauthorized' and c.execute('''SELECT 1 FROM api_keys k JOIN principals p
+                ON p.id=k.principal WHERE k.digest=%s AND NOT k.revoked AND p.enabled''', (key_digest,)).fetchone()
+            error = APIError('key_expired' if expired else missing, status)
             error.audit_identity = {'id': known['principal'], 'key_id': known['id']}
             raise error
         row['principal_permissions'] = row['permissions']

@@ -267,6 +267,36 @@ def test_a_backend_that_is_down_keeps_backend_unavailable_and_is_listed_as_unava
     assert result["backend_builds"] == {}
 
 
+# spec: ANYM-470
+def test_an_expired_backend_key_has_its_own_code_and_next_step_in_calls_and_in_capabilities(tmp_path):
+    expired = {"error": "key_expired", "request_id": "e" * 32, "retryable": False, "next_action": "PRIVATE TEXT",
+               "private": "synthetic-secret"}
+    answers = {"capabilities": (401, expired), "call": (200, {"synthetic": True})}
+
+    def backend(request):
+        status, body = answers["capabilities" if request.url.path == "/v1/capabilities" else "call"]
+        return httpx.Response(status, json=body)
+
+    app, _, _ = configured(tmp_path, backend, module="messaging", tools=[FETCH, "messages_search", "platform_capabilities"],
+                           grants=["read"])
+    body = {"error": "backend_key_expired", "module": "messaging", "request_id": "e" * 32, "retryable": False,
+            "next_action": "ask_operator_to_replace_backend_key"}
+    with TestClient(app) as client:
+        for name, values in ((FETCH, FETCH_ARGS), ("messages_search", {"query": "synthetic"})):
+            assert call_both(client, name, values).json() == body
+        [row] = client.post("/v1/platform_capabilities", json={}, headers=HEADERS).json()["unavailable"]
+        assert (row["module"], row["state"], row["reason"], row["next_action"]) == (
+            "messaging", "unavailable", "backend_key_expired", "ask_operator_to_replace_backend_key")
+        # The key expires between the capability read and the call itself, for both error paths.
+        answers.update(capabilities=(200, {**OLD_MODULE, "tool_manifest": {"names": ["search", "fetch_subscription_events"]}}),
+                       call=(401, expired))
+        for name, values in ((FETCH, FETCH_ARGS), ("messages_search", {"query": "synthetic"})):
+            assert call_both(client, name, values).json() == body
+        # Any other refused backend key keeps the plain code.
+        answers["call"] = (401, {"error": "unauthorized", "request_id": "f" * 32})
+        assert call_both(client, "messages_search", {"query": "synthetic"}).json()["error"] == "unauthorized"
+
+
 def revoking_app(tmp_path, mutate, tools=(FETCH, "platform_capabilities")):
     """A messaging stub that changes the key's access while the gateway reads the module's capabilities."""
     held, paths = {}, []

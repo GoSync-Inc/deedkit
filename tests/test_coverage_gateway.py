@@ -106,7 +106,7 @@ def test_expiring_credentials_store_only_digest_and_fail_when_expired(seeded):
         row = connection.execute('SELECT * FROM api_keys WHERE id=%s', (public_id,)).fetchone()
         assert row['digest'] == digest(token) and token not in str(row)
         connection.execute("UPDATE api_keys SET expires_at=now()-interval '1 second' WHERE id=%s", (public_id,))
-    with pytest.raises(APIError, match='^unauthorized$') as failure:
+    with pytest.raises(APIError, match='^key_expired$') as failure:
         store.search(token)
     assert failure.value.status == 401
 

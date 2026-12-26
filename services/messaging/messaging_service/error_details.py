@@ -82,6 +82,7 @@ def payload(error,operation='',request_id=None):
     elif hasattr(error,'next_action'):info['next_action']=error.next_action
     elif code in ('not_found','forbidden'):
         info['next_action']='check_reference_and_permitted_scope'
+    elif code=='key_expired':info['next_action']='ask_operator_to_issue_a_new_key'  # an expired key cannot be extended
     elif code=='cursor_changed':info['next_action']='restart_query_without_cursor'
     elif code=='subscription_conflict':
         info['next_action']='get_subscription_then_retry_with_current_version'

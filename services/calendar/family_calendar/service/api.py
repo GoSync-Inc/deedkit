@@ -658,7 +658,10 @@ def create_app(store, port=13232, allowed_hosts=None, allowed_origins=None):
             try:
                 principal = await asyncio.to_thread(gateway.service.principal, key)
             except CalendarError:
-                return await JSONResponse({"error": "unauthorized"}, status_code=401)(scope, receive, send)
+                refusal = {"error": "unauthorized"}
+                if await asyncio.to_thread(gateway.service.key_expired, key):
+                    refusal = {"error": "key_expired", "next_action": "ask_operator_to_issue_a_new_key"}
+                return await JSONResponse(refusal, status_code=401)(scope, receive, send)
             # The event router's key reads the change journal and nothing else (ANYM-565).
             if (principal["scopes"] == [core.EVENTS]) != scope["path"].startswith("/v1/events"):
                 return await JSONResponse({"error": "not_found_or_forbidden"}, status_code=403)(

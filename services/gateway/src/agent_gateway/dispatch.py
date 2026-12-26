@@ -336,8 +336,8 @@ class Dispatch:
             try:
                 caps = await self.backend_capabilities(snapshot, agent, module)
                 return module, caps, "ready"
-            except Denied:
-                return module, {"permissions": []}, "unavailable"
+            except Denied as error:
+                return module, {"permissions": [], "refusal": getattr(error, "detail", {}).get("error")}, "unavailable"
 
         results = await asyncio.gather(*(one(module) for module in modules))
         capabilities = {module: caps for module, caps, _ in results}

@@ -89,7 +89,7 @@ AUDIT_CODES = frozenset({
     # ANYM-848: wake target refusals.
     'invalid_wake_target','wake_target_conflict','wake_target_limit','invalid_wake_target_state',
     'subscription_already_bound','version_conflict',  # ANYM-992: a lost compare-and-set of the maintainer's status write
-    'unauthorized', 'forbidden', 'not_found', 'invalid_limit', 'invalid_query', 'mute_limit_reached',
+    'unauthorized', 'key_expired', 'forbidden', 'not_found', 'invalid_limit', 'invalid_query', 'mute_limit_reached',
     'invalid_utc_date', 'invalid_date_range', 'invalid_filter', 'invalid_consumer',
     'consumer_limit', 'invalid_version', 'invalid_receipt', 'stale_ack',
     'attachment_unavailable', 'invalid_host', 'invalid_origin', 'rate_limited',

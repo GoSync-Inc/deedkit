@@ -99,7 +99,10 @@ manifest (or reports no manifest), returns `operation_not_in_module_build` with 
 `module_manifest` (the manifest version or null), `module_build` (the build commit or null) and
 `next_action: "refresh_tools_after_release"`; the HTTP status stays 403. A changed build or manifest version is a signal
 to read `tools/list` and `platform_capabilities` again, never proof the operation exists. A module whose backend is
-down keeps `backend_unavailable`, and a tool hidden for any other reason (a missing action or grant) keeps the bare
+down keeps `backend_unavailable`. When the module refuses the principal's own backend key as expired, a call answers
+`backend_key_expired` with `module` and `next_action: "ask_operator_to_replace_backend_key"` (the gateway key itself is
+valid), and the module's `platform_capabilities.unavailable` entry gives the same `reason` and `next_action`; a revoked
+or unknown backend key stays `unauthorized`. A tool hidden for any other reason (a missing action or grant) keeps the bare
 denial above. `platform_capabilities` adds `unavailable` (one entry per module: `state` `unavailable` or `outdated`,
 `reason`, `module_manifest`, `module_build`, `required_by`), `backend_builds` (each module's `{source_sha, started_at}`,
 null for an older module) and `gateway.build`. Everything new concerns only modules in which the key has at least one

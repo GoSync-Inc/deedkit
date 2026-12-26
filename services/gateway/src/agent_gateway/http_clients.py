@@ -16,7 +16,7 @@ from .adapters import agents
 from .catalog import CATALOG
 from .recordings_errors import failure as recordings_failure
 from .policy import Denied
-from .diagnostics import CONSUMPTION_OPERATIONS, consumption_failure, failure_details
+from .diagnostics import CONSUMPTION_OPERATIONS, backend_key_expired, consumption_failure, failure_details
 
 
 def takes_wait(tool):
@@ -300,7 +300,9 @@ class Clients:
                         # Existing operation receipts/ACK errors remain visible, but
                         # never leak transport exceptions or arbitrary response text.
                         error.detail = (
-                            consumption_failure(response.status_code, result, response.headers.get("x-request-id"), operation)
+                            backend_key_expired(module, result, response.headers.get("x-request-id"))
+                            if response.status_code == 401 and result.get("error") == "key_expired"
+                            else consumption_failure(response.status_code, result, response.headers.get("x-request-id"), operation)
                             if module == "messaging" and operation in CONSUMPTION_OPERATIONS else result
                         )
                         raise error

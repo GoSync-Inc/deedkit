@@ -95,10 +95,10 @@ def test_extended_token_authenticates_after_old_instant_and_fails_from_new_insta
     store.extend_key(key, 1)
     time.sleep(2.5)
     assert store.capabilities(token)['credential_id'] == key
-    # Reaching the new instant gives the existing 401, as for any expired key.
+    # Reaching the new instant gives the 401 of any expired key.
     with store.pool.connection() as c:
         c.execute('UPDATE api_keys SET expires_at=clock_timestamp() WHERE id=%s', (key,))
-    with pytest.raises(APIError, match='^unauthorized$') as failure:
+    with pytest.raises(APIError, match='^key_expired$') as failure:
         store.capabilities(token)
     assert failure.value.status == 401
 
@@ -197,7 +197,7 @@ def test_extension_waiting_on_the_lock_past_the_expiry_instant_is_refused(seeded
         time.sleep(1.5)
     worker.join(10)
     assert outcome == ['key_expired']
-    with pytest.raises(APIError, match='^unauthorized$'):
+    with pytest.raises(APIError, match='^key_expired$'):
         store.capabilities(token)
 
 
