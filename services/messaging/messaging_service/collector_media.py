@@ -11,6 +11,8 @@ import logging
 import sys
 import time
 
+from psycopg.errors import QueryCanceled
+
 from .archive import MEDIA_CONTENDED
 from .collector_common import DbBackoff
 from .telegram_common import ProviderUnavailable,chat_error_evidence,database_errors
@@ -32,6 +34,9 @@ BURST_FETCH=20
 # Out-of-window backfill: at most one original per MEDIA_BACKFILL_INTERVAL seconds, and a
 # MEDIA_BACKFILL_IDLE pause once nothing is left, on top of the governor's request pacing.
 MEDIA_BACKFILL_INTERVAL=15; MEDIA_BACKFILL_IDLE=600
+# Finding the next out-of-window originals reads the account's whole media backlog, so one scan of at most
+# MEDIA_BACKFILL_SCAN_SECONDS (not the store's 5 s) serves this many claims; each claim rechecks its original.
+MEDIA_BACKFILL_SCAN=500; MEDIA_BACKFILL_SCAN_SECONDS=60
 # An idle media loop claims again after this many seconds, or at once when its own collector stores a message with
 # media; a contended claim (Archive.claim_media) is retried at once (ANYM-839).
 MEDIA_IDLE_SECONDS=5
@@ -58,12 +63,24 @@ class MediaCollector:
         if job is None and self.media_backfill and time.monotonic()>=self._backfill_due:
             # Old voice notes and small files, one at a time between idle window claims,
             # paced so live media and history keep the shared provider budget.
+            scanned=not self._backfill_ids
+            if scanned:
+                try:self._backfill_ids=await asyncio.to_thread(self.archive._backfill_candidates,self.account,
+                    self.history_since,self.media_prefetch_days,limit=MEDIA_BACKFILL_SCAN,timeout=MEDIA_BACKFILL_SCAN_SECONDS)
+                except QueryCanceled:
+                    # Retried after the idle pause: a repeat on every loop pass would keep the database busy
+                    # and hold back new files.
+                    self._backfill_due=time.monotonic()+MEDIA_BACKFILL_IDLE
+                    log.warning('media_backfill_scan_canceled retry_s=%s',MEDIA_BACKFILL_IDLE)
+                    return False
             job=await asyncio.to_thread(self.archive.claim_media,self.owner,account=self.account,
                 collector_lease=self.state.lease,since=self.history_since,writer=self.writer,
-                media_prefetch_days=self.media_prefetch_days,backfill=True,**priority)
+                media_prefetch_days=self.media_prefetch_days,backfill=True,backfill_ids=self._backfill_ids,**priority)
             # A contended backfill claim leased nothing: it keeps its turn for the next, immediate claim.
             if job is not MEDIA_CONTENDED:
-                self._backfill_due=time.monotonic()+(MEDIA_BACKFILL_IDLE if job is None else MEDIA_BACKFILL_INTERVAL)
+                # An empty claim ends the kept list; only a fresh scan that finds nothing starts the idle pause.
+                self._backfill_ids=[i for i in self._backfill_ids if i!=job['id']] if job else []
+                self._backfill_due=time.monotonic()+(MEDIA_BACKFILL_IDLE if job is None and scanned else MEDIA_BACKFILL_INTERVAL)
         # A contended claim is not idle: the loop claims again at once.
         if not job: return job is MEDIA_CONTENDED
         writer=self.live_writer if job.get('_live_media') else self.writer
