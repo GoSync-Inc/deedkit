@@ -17,8 +17,15 @@ from test_native_order_control import controlled
 
 
 def host(tmp_path, monkeypatch, *, delay=.2, lose=False, repeat=False, stall=False):
-    from deedkit_android import order_supervision
+    from deedkit_android import order_events_control, order_supervision
     monkeypatch.setattr(order_supervision, 'TICK_S', .02)
+    bind = order_events_control.OrderControl._bind
+
+    def bind_on_receipt(control, ctx, payload, key):
+        # The timer counts from the service's receipt: a runner that stalled the fake engine for longer than `delay`
+        # made its own instant past, the bind was refused and no handle existed (CI run 51972835373).
+        return bind(control, ctx, {**payload, 'next_check_at': control.events.clock() + delay}, key)
+    monkeypatch.setattr(order_events_control.OrderControl, '_bind', bind_on_receipt)
     session, record = controlled(tmp_path, operation='bind')
     binary = Path(session.config.binary)
     source = binary.read_text().replace('import json, os, sys', 'import json, os, sys, time')
@@ -64,6 +71,14 @@ def rows(service, sql, params=()):
     with sqlite3.connect(f'file:{path}?mode=ro', uri=True) as db:
         db.row_factory = sqlite3.Row
         return [dict(r) for r in db.execute(sql, params)]
+
+
+def make_due(service):
+    """Let the timer fall due now, once the test has done what must come before it, however slow the runner was."""
+    with sqlite3.connect(service.app.state.store.directory / 'state.sqlite3', timeout=5) as db:
+        changed = db.execute("UPDATE android_order_obligations SET next_check_at=? WHERE lifecycle='active'", (time.time(),)).rowcount
+    db.close()
+    assert changed == 1
 
 
 def native_receipt(service, wake):
@@ -489,7 +504,7 @@ def test_revoked_active_check_is_interrupted_with_original_accepted_receipt_reta
 
 # spec: ANYM-993, ANYM-997
 def test_successful_tracked_new_goal_advances_old_order_head_without_changing_its_context_or_budget(tmp_path, monkeypatch):
-    config, record = host(tmp_path, monkeypatch, delay=.6)
+    config, record = host(tmp_path, monkeypatch, delay=60)  # not due before make_due: a slow runner once started B after it (device_busy)
     with Service(config) as service:
         token = service.lease()
         original = service.start(token, goal='native-control', owner_instruction='  Original A order only.\nRetain this wording.  ',
@@ -509,6 +524,7 @@ def test_successful_tracked_new_goal_advances_old_order_head_without_changing_it
         assert audit['from_turn_id'] == first['native_session']['turn_id']
         assert audit['foreground_request_id'] == second_request['request_id']
         assert audit['foreground_turn_id'] == handle.turn
+        make_due(service)
         until(lambda: wakes(service) and wakes(service)[0]['state'] == 'accepted')
         final = service.finished(original['request_id'])
         assert final['state'] == 'succeeded'
