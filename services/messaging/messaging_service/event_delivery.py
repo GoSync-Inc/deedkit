@@ -335,7 +335,7 @@ def _transport(endpoint, body, headers, *, resolved, timeout=5):
 
 # ANYM-518: webhook delivery counts as working while the dispatcher's last pass is this recent.
 HEARTBEAT_MAX_AGE_S = 120
-# Budget of each optional delivery-status read in capabilities (three reads, so at most 0.6 s).
+# Budget of each optional delivery-status read in capabilities (at most five reads, so 1 s of its 2 s deadline).
 DIAGNOSTIC_STATEMENT_MS = 200
 DIAGNOSTIC_LOCK_MS = 100
 TRANSPORT_TOOLS = {'pull': ['fetch_subscription_events', 'ack_subscription_events'],
@@ -352,6 +352,30 @@ def beat(store):
         return True
     except psycopg.Error:
         return False
+
+
+def matcher_problem(c):
+    """ANYM-518: why new messages reach no subscription now: no matcher runs, so an empty page proves nothing. None
+    when one beats, or when the row cannot be read (a failed read, a schema or role file from before it): unknown is
+    never an outage. Row-level security hides the row from a role without its read policy, which looks like absent."""
+    import psycopg
+    from .heartbeats import MAX_AGE_S
+    limits = c.execute("SELECT current_setting('statement_timeout') AS s,current_setting('lock_timeout') AS l").fetchone()
+    try:
+        with c.transaction():
+            c.execute("SELECT set_config('statement_timeout',%s,true),set_config('lock_timeout',%s,true)",
+                (f'{DIAGNOSTIC_STATEMENT_MS}ms', f'{DIAGNOSTIC_LOCK_MS}ms'))
+            row = c.execute('''SELECT (SELECT clock_timestamp()-beat_at<=make_interval(secs=>%s) FROM component_heartbeats
+                WHERE component='matcher') AS fresh,NOT row_security_active('component_heartbeats') OR EXISTS(
+                SELECT FROM pg_policies,unnest(roles) AS r WHERE tablename='component_heartbeats'
+                AND qual LIKE '%%matcher%%' AND pg_has_role(r,'MEMBER')) AS readable''', (MAX_AGE_S,)).fetchone()
+            c.execute("SELECT set_config('statement_timeout',%s,true),set_config('lock_timeout',%s,true)",
+                (limits['s'], limits['l']))
+    except psycopg.Error:
+        return None
+    if row['fresh'] or not row['readable']:
+        return None
+    return 'matcher_heartbeat_absent' if row['fresh'] is None else 'matcher_heartbeat_stale'
 
 
 def delivery_transports(c, p):
@@ -390,7 +414,7 @@ def delivery_transports(c, p):
     except psycopg.Error:
         # The savepoint's rollback also restores the caller's limits.
         beat_row = bound = gate = None
-    budget = hint_budget(c, p)
+    budget, matcher = hint_budget(c, p), matcher_problem(c)
     from .delivery_endpoints import TOOLS, load_policy, max_endpoints
     policy_set = load_policy() is not None
     try:
@@ -421,6 +445,9 @@ def delivery_transports(c, p):
                 failures.append('dispatcher_heartbeat_absent')
             elif not beat_row['fresh']:
                 failures.append('dispatcher_heartbeat_stale')
+        if matcher:  # every transport hands out what the matcher journals
+            operational = False
+            failures.append(matcher)
         row = {'name': name, 'tools': tools, 'authorized': authorized, 'configured': configured,
             'operational': operational, 'reason': failures[0] if failures else None}
         if name == 'long_poll':

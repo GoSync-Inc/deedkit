@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from messaging_service import __version__
+from messaging_service import __version__, heartbeats
 from messaging_service.app import create_app
 from messaging_service.policy import PERMISSIONS
 from messaging_service.store import APIError
@@ -68,6 +68,7 @@ def test_capabilities_full_matches_previous_payload(seeded,monkeypatch):
     s,_,_=seeded
     # The snapshot's build.source_sha is null; an image's test stage may carry a real commit (ANYM-592).
     monkeypatch.delenv('DEEDKIT_SOURCE_SHA',raising=False)
+    heartbeats.record(s,'matcher')  # the snapshot is of an installation whose matcher runs (ANYM-518)
     key=all_permissions_key(s)
     full=s.capabilities(key,detail='full')
     assert masked(full)==json.loads(SNAPSHOT.read_text())

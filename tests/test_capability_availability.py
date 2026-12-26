@@ -46,12 +46,71 @@ def heartbeat(store,age_s):
     with store.pool.connection() as c:
         c.execute('''INSERT INTO subscription_dispatcher_heartbeat(id,beat_at) VALUES(1,clock_timestamp()-make_interval(secs=>%s))
             ON CONFLICT(id) DO UPDATE SET beat_at=EXCLUDED.beat_at''',(age_s,))
+    matcher_heartbeat(store,5)  # these cases are about the dispatcher: the matcher runs
+
+
+def matcher_heartbeat(store,age_s):
+    from messaging_service import heartbeats
+    heartbeats.record(store,'matcher')
+    with store.pool.connection() as c:
+        c.execute('''UPDATE component_heartbeats SET beat_at=clock_timestamp()-make_interval(secs=>%s)
+            WHERE component='matcher' ''',(age_s,))
+
+
+# spec: ANYM-518
+def test_no_transport_is_operational_without_a_fresh_matcher(seeded,tmp_path):
+    from test_event_delivery import identity
+    s,_,_=seeded
+    token=identity(s);bound_receiver(s,token,tmp_path);heartbeat(s,5)
+    def state():
+        return {n:(t['configured'],t['operational'],t['reason']) for n,t in transports(s,token).items()}
+    names=('pull','long_poll','webhook')
+    assert state()==dict.fromkeys(names,(True,True,None))
+    # Nothing matches new messages: an empty page would look like a quiet chat.
+    matcher_heartbeat(s,121)
+    assert state()==dict.fromkeys(names,(True,False,'matcher_heartbeat_stale'))
+    with s.pool.connection() as c:c.execute("DELETE FROM component_heartbeats WHERE component='matcher'")
+    assert state()==dict.fromkeys(names,(True,False,'matcher_heartbeat_absent'))
+    # The caller's own problem comes first.
+    plain=['read','subscription-write']
+    pull=transports(s,s.issue_key('no-ack-reader',['telegram-demo'],permissions=plain,key_permissions=plain))['pull']
+    assert (pull['operational'],pull['reason'])==(False,'not_authorized')
+
+
+# spec: ANYM-518
+def test_an_unreadable_matcher_heartbeat_is_not_reported_as_an_outage(seeded):
+    from copy import copy
+    from test_db_role_isolation import RolePool,install,remove
+    from test_event_delivery import identity
+    s,_,_=seeded
+    token=identity(s)
+    with s.pool.connection() as c:c.execute("DELETE FROM component_heartbeats WHERE component='matcher'")
+    # Its table is gone (or locked): the read fails alone and capabilities answers.
+    with s.pool.connection() as c:c.execute('ALTER TABLE component_heartbeats RENAME TO beats_moved')
+    try:
+        rows=transports(s,token)
+    finally:
+        with s.pool.connection() as c:c.execute('ALTER TABLE beats_moved RENAME TO component_heartbeats')
+    assert rows['pull']['operational'] and rows['pull']['reason'] is None
+    # The gateway login reads the matcher's row through a policy of its role file; one applied before that policy
+    # cannot tell an absent row from a hidden one.
+    role=install(s,'gateway_role.sql','messaging_gateway')
+    try:
+        gateway=copy(s);gateway.pool=RolePool(s,role)
+        assert transports(gateway,token)['pull']['reason']=='matcher_heartbeat_absent'
+        matcher_heartbeat(s,5)
+        assert transports(gateway,token)['pull']['operational'] is True
+        with s.pool.connection() as c:c.execute('DROP POLICY '+role+'_delivery_beat_read ON component_heartbeats')
+        assert transports(gateway,token)['pull']['operational'] is True
+    finally:
+        remove(s,role)
 
 
 # spec: ANYM-518
 def test_transports_pull_and_long_poll_follow_permissions(seeded):
     from test_event_delivery import identity
     s,_,_=seeded
+    matcher_heartbeat(s,5)
     full=transports(s,identity(s))
     assert [n for n in full]==['pull','long_poll','webhook']
     assert full['pull']=={'name':'pull','tools':['fetch_subscription_events','ack_subscription_events'],
@@ -292,6 +351,7 @@ def test_a_lane_worker_pulse_keeps_webhook_operational_for_120_seconds(seeded,tm
     s,_,_=seeded
     token=identity(s)
     bound_receiver(s,token,tmp_path)
+    matcher_heartbeat(s,5)
     with s.pool.connection() as c:c.execute('DELETE FROM subscription_dispatcher_heartbeat WHERE id=1')
     now=time.monotonic()
     assert delivery_worker.pulse(s,{'operator':now,'endpoint-0':now},now=now)
