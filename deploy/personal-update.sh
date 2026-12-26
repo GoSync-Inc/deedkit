@@ -141,6 +141,7 @@ background() {  # sets BACKGROUND, the summary's last words; roles are re-applie
   local out rc args=()
   BACKGROUND=
   [ -n "$(docker compose ps -aq db 2>/dev/null)" ] || return 0
+  [ -f personal_background.py ] || return 0   # update-now.sh in a checkout older than background work
   [ "${DEEDKIT_BACKGROUND:-on}" != off ] || args=(--roles)
   out=$(python3 personal_background.py "${args[@]}" 2>&1 </dev/null); rc=$?
   out=$(printf '%s' "$out" | tail -n 1 | cut -c1-400)

@@ -280,6 +280,8 @@ To opt out, put `DEEDKIT_BACKGROUND=off` into `private/personal-update.env` and 
 
 ## 8. Updates (automatic, daily)
 
+**Asked to update an install, or to find out why it did not update?** Follow [personal-update.md](personal-update.md): one procedure for any older version, also with a nearly full disk, and what to tell the owner.
+
 `deploy/personal-update.sh` follows `origin/main` (there is no newer release tag), but only to a commit whose GitHub `CI gate` is green. Each run: refuses if tracked files in the checkout were edited (keep settings in `.env` and `private/`); takes a local `pg_dump` of each database into `/var/backups/deedkit-local` (newest 3 kept, or 1 on a disk below 160 GB, plus one pinned dump per database from before the last successful update that never rotates; this is the only backup in this lite path, a rollback for a bad migration, media files are not included); builds; runs migrations and re-applies the SQL of every role you have; `docker compose up -d` for the services that already exist; waits for health; removes this install's own replaced images; runs the background step of section 7; writes one line to `/var/log/deedkit-update.log`. A failure before the containers are replaced leaves the old ones running. A commit whose update failed is not retried (no new dump) until a newer one appears or 7 days pass; the log says so, and deleting `/var/backups/deedkit-local/failed-sha` forces a retry. Collectors restart on an update, so their sessions reconnect.
 
 ```sh

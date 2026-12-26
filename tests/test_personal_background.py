@@ -159,6 +159,14 @@ def test_the_overlay_reuses_the_maintained_services_and_opens_nothing():
     assert '--local-only' in services['file-lifecycle']['command']
 
 
+# spec: ANYM-1016
+def test_the_update_guide_for_agents_names_every_answer_of_the_updater():
+    script, guide = (DEPLOY/'personal-update.sh').read_text(), (ROOT/'docs/personal-update.md').read_text()
+    for words in ('another update is running', 'checkout has local changes', 'cannot read the GitHub CI status', 'git fetch failed',
+            'image build failed', 'migrate failed', 'not healthy after', 'background FAILED: ', 'failed on an earlier run'):
+        assert words in script and words in guide, words
+
+
 @pytest.fixture()
 def updater(tmp_path):
     """The real updater in a small repository, with Docker replaced by a healthy stub."""
@@ -190,6 +198,15 @@ def updater(tmp_path):
 def test_the_updater_does_background_work_without_a_new_version_and_survives_its_failure(updater, says, code, words):
     status, line = updater(says, code)
     assert status == 0 and 'result=uptodate' in line and words in line
+
+
+# spec: ANYM-1016
+def test_a_checkout_older_than_background_work_gets_a_plain_answer(updater):
+    updater.git('rm', '-q', 'deploy/personal_background.py')
+    updater.git('commit', '-q', '-m', 'older')
+    updater.git('tag', '-f', 'v0.0.1')
+    status, line = updater('', 0)
+    assert status == 0 and line.endswith('already at the newest tag')
 
 
 # spec: ANYM-1016
