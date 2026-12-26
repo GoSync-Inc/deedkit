@@ -441,7 +441,9 @@ def main():
             print(json.dumps(store.audit_tail(args.principal or '',args.limit)))
         else:
             import uvicorn
+            from . import new_chat_limits
             from .app import create_app
+            new_chat_limits.configured()  # A malformed limit stops the start instead of every send.
             hosts=os.environ.get('PROBE_ALLOWED_HOSTS','127.0.0.1:18940,localhost:18940').split(',')
             uvicorn.run(create_app(store,hosts),host=os.environ.get('PROBE_BIND','127.0.0.1'),
                         port=int(os.environ.get('PROBE_PORT','18940')),access_log=False,

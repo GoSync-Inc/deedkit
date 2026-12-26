@@ -75,6 +75,7 @@ MAX_FILES = 10
 REUSE_LEFT_S = 1800
 CAPTION_LIMIT = 1024
 COMPARED = ('target', 'reply_to', 'text', 'files', 'scope')
+LIMIT_FIELDS = ('hint', 'resets_in_seconds')
 PENDING = frozenset(('queued', 'dispatching'))
 DEFINITE = frozenset(('failed', 'expired', 'cancelled', 'scheduled_cancelled'))
 
@@ -428,7 +429,7 @@ def admit(store, c, p, arguments):
 
 def _restart(c, row):
     """resume:true on a resumable failure: the next attempt re-runs failed and unsent steps under new child keys."""
-    steps = [step if step['state'] == 'succeeded' else {**step, 'state': 'pending', 'handle': None, 'error': None}
+    steps = [step if step['state'] == 'succeeded' else {**step, 'state': 'pending', 'handle': None, 'error': None, **dict.fromkeys(LIMIT_FIELDS)}
              for step in row['steps']]
     return c.execute('''UPDATE send_intents SET attempt=attempt+1,state='running',result=NULL,steps=%s,
         updated_at=clock_timestamp() WHERE id=%s RETURNING *''', (Jsonb(steps), row['id'])).fetchone()
@@ -512,6 +513,7 @@ def _observe(store, c, p, row, step):
                                           value['text'], _key(p, row, step), '', value['format'],
                                           resolution['text']['digest'], False, False, child=True)
             except APIError as error:
+                step.update(_limit(error))
                 return 'failed', error.code
             if 'send_id' not in sent or not sent['send_id']: return 'pending', None
             step['handle'] = {**handle, 'send_id': sent['send_id']}
@@ -523,8 +525,14 @@ def _observe(store, c, p, row, step):
     return 'unknown', None
 
 
+def _limit(error):
+    """What a rate-limited step tells the caller: the reviewed hint and the wait."""
+    return {name: getattr(error, name, None) for name in LIMIT_FIELDS} if error.code == 'rate_limited' else {}
+
+
 def _steps_public(steps):
-    return [{k: v for k, v in step.items() if k in ('name', 'kind', 'state', 'handle', 'receipt', 'error') and v is not None}
+    return [{k: v for k, v in step.items() if v is not None and
+             k in ('name', 'kind', 'state', 'handle', 'receipt', 'error', *LIMIT_FIELDS)}
             for step in steps]
 
 
@@ -602,7 +610,7 @@ def advance(store, c, p, intent_id, *, resume=False, first=False, open_chat=OPEN
                 if error.code == 'sender_not_ready': return _finish(c, row, steps, 'failed', 'account_offline')
                 # Nothing started yet in this call's first transaction: the low-level refusal, and no record.
                 if first and row['attempt'] == 1 and all(s['handle'] is None for s in steps): raise
-                step.update(state='failed', error=error.code)
+                step.update(state='failed', error=error.code, **_limit(error))
                 return _finish(c, row, steps, 'failed', 'step_failed')
         elif step['kind'] in ('username', 'contact_message_id') and 'send_id' not in step['handle'] and not open_chat[step['kind']]:
             # ANYM-643: this call's grant also bounds the message a username step's opened chat would queue.

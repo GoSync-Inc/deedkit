@@ -76,6 +76,7 @@ def capabilities(self, token, detail='full', sections=None):
         from .messenger_operations import CATALOG_VERSION,OPERATIONS,operation_manifest
         from .event_delivery import delivery_transports
         from .commands import manifest
+        from . import new_chat_limits
         features={'read':['search','history','context','updates','reviews','search_people','search_files','get_file_text','get_file_occurrences','get_sync_status','get_file_segments','resolve_reference','resolve_target','preview_message'], 'download':['attachment','request_file_download'], 'cursor-write':['ack'], 'send':['send_message','messages_send','get_send_status']}
         if 'read' in p['permissions']:
             features['review-write']=['record_review']
@@ -291,4 +292,5 @@ def capabilities(self, token, detail='full', sections=None):
                        'review_sources':20, 'context_reviews':5,'send_text_utf16_units':4000,
                        'format_source_utf16_units':16000,'http_json_body_bytes':16384,
                        'upload_chunk_http_json_body_bytes':360448,
-                       'send_queue_ttl_seconds':600,'send_per_account_per_minute':60}},detail,sections,permitted)
+                       'send_queue_ttl_seconds':600,'send_per_account_per_minute':60,
+                       **new_chat_limits.advertised()}},detail,sections,permitted)

@@ -577,6 +577,9 @@ def enqueue(store,c,p,account,operation,chat_id='',message_id='',expected_revisi
     count=c.execute("SELECT count(*) AS n FROM messenger_commands WHERE account=%s AND created_at>clock_timestamp()-interval '1 minute'",
                     (account,)).fetchone()['n']
     if count>=60:raise APIError('rate_limited',429)
+    from . import new_chat_limits
+    if operation in new_chat_limits.MESSAGE_OPERATIONS:
+        new_chat_limits.check(c,p,account,chat_id,payload['platform'])
     row=c.execute('''INSERT INTO messenger_commands(principal,key_id,scope_version,key_permission_version,
         request_id,request_hash,account,chat,message,expected_revision,operation,permission,mutation,payload,preview_digest)
         VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
