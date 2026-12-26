@@ -459,3 +459,27 @@ def test_a_partial_rerun_keeps_the_untouched_shard_jobs_fragments(tmp_path):
         job: "1" if job in ("python-2", "python-4") else "2" for job in tiden_ci.SHARD_JOBS}
     names = [case.get("name") for case in ET.parse(tmp_path / "ci-evidence" / "python.xml").getroot().iter("testcase")]
     assert names == ["x", *tiden_ci.SHARD_JOBS, "go-reporting"]
+
+
+# spec: ANYM-624
+def test_main_fills_every_go_cache_the_test_jobs_read_and_never_runs_a_test_for_it():
+    # The cache key is the hash of `cache-dependency-path` with the Go version: a job whose value differs finds nothing.
+    folder = ROOT / ".github/workflows"
+    fill = yaml.safe_load((folder / "go-cache.yml").read_text())
+    steps = fill["jobs"]["fill"]["steps"]
+    setup = next(step for step in steps if step.get("id") == "go")
+    filled = {entry["sums"].rstrip("\n") for entry in fill["jobs"]["fill"]["strategy"]["matrix"]["include"]}
+    read = set()
+    for name in ("checks.yml", "whatsmeow.yml"):
+        for job in yaml.safe_load((folder / name).read_text())["jobs"].values():
+            for step in job.get("steps", []):
+                if step.get("uses", "").startswith("actions/setup-go@") and step["with"].get("cache") is not False:
+                    assert (step["uses"], step["with"]["go-version"]) == (setup["uses"], setup["with"]["go-version"])
+                    read.add(step["with"]["cache-dependency-path"].rstrip("\n"))
+    assert read == filled
+    triggers = fill[True]  # YAML 1.1 reads the key `on` as true
+    assert triggers["push"]["branches"] == ["main"] and "schedule" in triggers and fill["permissions"] == {"contents": "read"}
+    assert {path for sums in filled for path in sums.splitlines()} <= set(triggers["push"]["paths"])
+    # Only compiled packages are kept: a cached result of a whole `go test` could stand in for a later run of it.
+    tests = [line for step in steps for line in step.get("run", "").splitlines() if "go test" in line]
+    assert tests and all("-run '^$'" in line for line in tests)

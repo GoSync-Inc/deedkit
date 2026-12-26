@@ -121,6 +121,10 @@ an autoloop pull request with added tests verifies in full in its one run.
 Release publication (publish-npm.yml, publish-pypi.yml) passes an empty
 inventory: a tag tests everything.
 
+The Go jobs, verify and the shards read their Go build cache from main. `.github/workflows/go-cache.yml` fills it on a
+changed `go.sum` and daily, because a main push reuses the queue's evidence and compiles no Go itself. It keeps compiled
+packages, never a test result.
+
 Three root-suite cases run in `checks / verify` steps of their own instead of
 the shards (ANYM-429). Both shard command lines `--deselect` them:
 `tests/test_collectors.py::test_session_lock_rejects_directory_chowned_to_foreign_uid_as_root`
