@@ -16,6 +16,8 @@ services:
       PROBE_FILES: /data/files
       # ANYM-919: list_birthdays dates in the owner's zone (the api's line, compose.yaml); empty means UTC.
       ANYMSG_OWNER_TIMEZONE: ${ANYMSG_OWNER_TIMEZONE:-}
+      # ANYM-914: 1 only on a machine with no clone: after an unclean reboot it takes its own claim back (COLLECTORS.md).
+      ANYMSG_SESSION_SINGLE_HOST: ${ANYMSG_SESSION_SINGLE_HOST:-}
     volumes:
       - ./private/collector.dsn:/run/secrets/database_url:ro
       - ./private/telegram.json:/run/secrets/telegram_config:ro

@@ -80,6 +80,59 @@ def test_same_kernel_reacquires_at_once_and_other_lock_domains_are_refused(seede
 
 
 # spec: ANYM-914
+def test_the_single_host_setting_takes_the_own_claim_back_after_an_unclean_reboot(seeded,locks,tmp_path,monkeypatch):
+    store,*_=seeded; directory,boot=locks
+    with held(directory,boot) as lock: first=sc.acquire(store.pool,lock,'collector')
+    boot.write_text('boot-two\n')
+    def refused(where):
+        with held(where,boot) as lock:
+            with pytest.raises(sc.ClaimRefused,match='session_claimed_elsewhere'): sc.acquire(store.pool,lock,'collector')
+        row=claims(store)[0]; assert (row['generation'],row['holder_id'],row['released_at'])==(1,first.holder_id,None)
+    # Off by default, and only the exact value 1 turns it on.
+    monkeypatch.delenv('ANYMSG_SESSION_SINGLE_HOST',raising=False); refused(directory)
+    for value in ('','0','true'): monkeypatch.setenv('ANYMSG_SESSION_SINGLE_HOST',value); refused(directory)
+    monkeypatch.setenv('ANYMSG_SESSION_SINGLE_HOST','1')
+    # Another host, and a copy of this host's lock directory, are refused as before.
+    other=tmp_path/'other-host'; other.mkdir(mode=0o700); refused(other)
+    copy=tmp_path/'copied-locks'; copy.mkdir(mode=0o700)
+    (copy/'host_id').write_bytes((directory/'host_id').read_bytes()); (copy/'host_id').chmod(0o600); refused(copy)
+    # The same host and lock file: the reboot ended the previous owner; the device number may differ after it.
+    with store.pool.connection() as c: c.execute("UPDATE session_claims SET lock_ref='9999:'||split_part(lock_ref,':',2)")
+    with held(directory,boot) as lock: second=sc.acquire(store.pool,lock,'collector')
+    row=claims(store)[0]
+    assert (second.generation,row['holder_id'],row['boot_id'],row['released_at'],row['released_by'])==(
+        2,second.holder_id,'boot-two',None,None)
+    assert sc.refresh(store.pool,first) is False and sc.refresh(store.pool,second) is True
+
+
+# spec: ANYM-914
+def test_the_single_host_setting_never_passes_the_same_boot_or_a_restore_hold(seeded,locks,tmp_path,monkeypatch):
+    store,*_=seeded; directory,boot=locks
+    monkeypatch.setenv('ANYMSG_SESSION_SINGLE_HOST','1')
+    with held(directory,boot) as lock: sc.acquire(store.pool,lock,'collector')
+    # Same boot, copied lock directory: the first owner may still run, so this flock proves nothing about it.
+    copy=tmp_path/'copied-locks'; copy.mkdir(mode=0o700)
+    (copy/'host_id').write_bytes((directory/'host_id').read_bytes()); (copy/'host_id').chmod(0o600)
+    with held(copy,boot) as lock:
+        with pytest.raises(sc.ClaimRefused,match='session_claimed_elsewhere'): sc.acquire(store.pool,lock,'collector')
+    # A restored database stays held through a reboot until the operator release.
+    with store.pool.connection() as c: c.execute('UPDATE session_claims SET restore_hold=true')
+    boot.write_text('boot-two\n')
+    with held(directory,boot) as lock:
+        with pytest.raises(sc.ClaimRefused,match='session_claim_restore_hold'): sc.acquire(store.pool,lock,'collector')
+    row=claims(store)[0]; assert (row['generation'],row['restore_hold'],row['released_at'])==(1,True,None)
+
+
+# spec: ANYM-914
+def test_the_session_overlays_pass_the_single_host_setting_with_an_empty_default():
+    deploy=Path(__file__).resolve().parents[1]/'deploy'
+    line='ANYMSG_SESSION_SINGLE_HOST: ${ANYMSG_SESSION_SINGLE_HOST:-}'
+    # compose.whatsapp.yaml has one shared environment block; the pair and native overlays inherit both files.
+    for name in ('compose.collectors.yaml','compose.whatsapp.yaml'):
+        assert deploy.joinpath(name).read_text().count(line)==1,name
+
+
+# spec: ANYM-914
 def test_clean_release_lets_another_host_acquire_and_stale_operations_change_nothing(seeded,locks,tmp_path):
     store,*_=seeded; directory,boot=locks
     other=tmp_path/'other-host'; other.mkdir(mode=0o700); other_boot=tmp_path/'other-boot'; other_boot.write_text('b2')

@@ -4,7 +4,8 @@ Order for every opener: the canonical host lock (one host directory mounted into
 existing per-directory session locks, then the durable claim row, then the session store. Within one kernel boot the
 flock proves a previous owner dead, so the row may pass to the same `host_id`, `boot_id` and lock file at once.
 Anything else (another host, a clone, a copied lock directory, a reboot after an unclean stop, a restored database)
-needs a clean release or `deedkit admin session-claim release`. Refreshing `seen_at` is visibility only: a database
+needs a clean release or `deedkit admin session-claim release`. ANYMSG_SESSION_SINGLE_HOST=1 lifts the reboot case
+only: the operator states that no clone of this machine runs, so an ended boot proves its owner gone. Refreshing `seen_at` is visibility only: a database
 error never stops a connection; only a positive answer that the row changed is `session_claim_lost`.
 
 The statements are string constants here, never a `.sql` file: a `.sql` path is a hand-applied change to the
@@ -21,6 +22,7 @@ from .identifiers import ACCOUNT_RE
 LOCK_DIRECTORY=Path('/run/deedkit/session-locks')  # inside the /run/deedkit mount root (production.py MOUNT_ROOTS)
 BOOT_ID=Path('/proc/sys/kernel/random/boot_id')
 CLAIM_FD_ENV='ANYMSG_SESSION_CLAIM_FD'
+SINGLE_HOST_ENV='ANYMSG_SESSION_SINGLE_HOST'
 REFRESH_SECONDS=60
 RELEASE_WAIT_S,RELEASE_BOUND_S=2,5  # shutdown release: pool wait and statement each, and the whole call
 BACKOFF=(5,300)  # seconds: first wait, ceiling
@@ -43,6 +45,11 @@ WHERE NOT session_claims.restore_hold AND (session_claims.released_at IS NOT NUL
  session_claims.host_id=excluded.host_id AND session_claims.boot_id=excluded.boot_id
  AND session_claims.lock_ref=excluded.lock_ref))
 RETURNING generation'''
+# Single host only, before ACQUIRE_SQL in its transaction: ends this host's claim of an earlier boot. The inode names
+# the lock file (a copied directory has another); the device number may change with a reboot.
+REBOOTED_SQL='''UPDATE session_claims SET released_at=clock_timestamp(),released_by='holder'
+ WHERE account=%(account)s AND host_id=%(host)s AND boot_id<>%(boot)s
+ AND split_part(lock_ref,':',2)=split_part(%(lock)s,':',2) AND released_at IS NULL AND NOT restore_hold'''
 REFRESH_SQL='''UPDATE session_claims SET seen_at=clock_timestamp() WHERE account=%s AND generation=%s AND holder_id=%s
  AND released_at IS NULL AND NOT restore_hold'''
 RELEASE_SQL='''UPDATE session_claims SET released_at=clock_timestamp(),released_by='holder'
@@ -173,9 +180,11 @@ def row(pool,account):
 def acquire(pool,lock,kind):
     if kind not in KINDS: raise ValueError('invalid_claim_kind')
     holder=secrets.token_hex(16)
+    ours={'account':lock.account,'host':lock.host_id,'boot':lock.boot_id,'lock':lock.lock_ref}
     with pool.connection() as c:
-        got=c.execute(ACQUIRE_SQL,{'account':lock.account,'host':lock.host_id,'boot':lock.boot_id,
-            'lock':lock.lock_ref,'holder':holder,'kind':kind}).fetchone()
+        if os.environ.get(SINGLE_HOST_ENV)=='1' and c.execute(REBOOTED_SQL,ours).rowcount:
+            log.warning('session_claim.reclaimed_after_reboot account=%s',lock.account)
+        got=c.execute(ACQUIRE_SQL,{**ours,'holder':holder,'kind':kind}).fetchone()
         if got: return Claim(lock.account,int(got['generation']),holder,kind)
         current=c.execute(ROW_SQL,(lock.account,)).fetchone()
         if current is None or current['restore_hold']:

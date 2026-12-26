@@ -11,6 +11,8 @@ x-whatsapp: &whatsapp
   environment:
     DATABASE_URL_FILE: /run/secrets/database_url
     PROBE_FILES: /data/files
+    # ANYM-914: 1 only on a machine with no clone: after an unclean reboot it takes its own claim back (COLLECTORS.md).
+    ANYMSG_SESSION_SINGLE_HOST: ${ANYMSG_SESSION_SINGLE_HOST:-}
   networks: [backend, collector_egress]
   read_only: true
   user: "10001:10001"
