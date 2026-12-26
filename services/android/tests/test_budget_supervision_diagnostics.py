@@ -81,3 +81,16 @@ def test_a_budget_read_after_the_due_wake_was_admitted_finds_it_already_pruned(t
         record_property('dk90_late_read', state)
         assert state == {'budget': False, 'handles': 0, 'ticks': True, 'native_inputs': 1, 'obligation': 'received',
                          'wake': ('accepted', None), 'turns': 2}, state
+
+
+# spec: ANYM-993, ANYM-997
+def test_a_bind_that_arrives_after_its_own_instant_still_leaves_a_retained_handle(tmp_path, monkeypatch, gated):
+    """CI run 51972835373: a stalled runner delivered the fake engine's bind later than its .3 s timer."""
+    config, _ = host(tmp_path, monkeypatch, delay=.3)
+    binary, = (p for p in tmp_path.iterdir() if p.is_file() and 'time.time()+0.3' in p.read_text(errors='replace'))
+    source = binary.read_text()
+    binary.write_text(source.replace('time.time()+0.3', 'time.time()-1'))
+    with Service(config) as service:
+        request = service.start(service.lease(), goal='native-control')
+        service.finished(request['request_id'])
+        assert ('one', request['request_id']) in service.app.state.agents.supervision.handles
