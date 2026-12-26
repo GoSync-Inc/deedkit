@@ -449,6 +449,10 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
         **({'message_kinds':kinds,'call_outcome':call_outcome or ''} if kinds is not None else {}),
         **({'view':view,'include_system':include_system,'conversation_version':1} if conversation else {})})
     extra_join=' LEFT JOIN message_metadata cmd ON cmd.message=m.id AND cmd.revision=m.revision' if conversation else ''
+    if conversation and plan.query:
+        # One lookup per match (OFFSET 0 keeps it one): for a common word the planner otherwise reads the metadata of the
+        # whole archive and spills that join to disk. A list without words does need all of it and keeps the plain join.
+        extra_join=' LEFT JOIN LATERAL (SELECT metadata FROM message_metadata WHERE message=m.id AND revision=m.revision OFFSET 0) cmd ON true'
     if conversation and not include_system:clauses.append(visible_sql('m','cmd'))
     fuzzy_used=False;contact_from=None;contact_args=[]
     digits=None;media_params=[]

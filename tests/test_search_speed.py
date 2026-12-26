@@ -93,3 +93,26 @@ def test_empty_search_does_not_try_media_evidence_that_cannot_fit_its_budget(see
     large, skipped = empty_search()
     assert ran == ['EXPLAIN', 'SELECT'] and skipped == ['EXPLAIN']
     assert small['empty_reason'] == large['empty_reason']
+
+
+# spec: ANYM-665
+def test_common_word_reads_the_metadata_of_its_matches_only(seeded):
+    from test_search_performance import Measured, scans, visited
+    s, _, key = seeded
+    with s.pool.connection() as c:
+        c.execute("""INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+            SELECT 'word-'||n,'telegram-demo','telegram-demo-chat',(100+n)::text,'peer',
+                CASE WHEN n%10=0 THEN 'commonneedle' ELSE 'other' END,'2026-01-01Z'::timestamptz+n*interval '1 second'
+            FROM generate_series(1,6000) n""")
+        c.execute("""INSERT INTO message_metadata(message,revision,metadata)
+            SELECT 'word-'||n,1,jsonb_build_object('message_kind','text','is_service',n=20) FROM generate_series(1,6000) n""")
+        # Without a row of the current revision the filter still falls back to the stored snapshot.
+        c.execute("UPDATE message_metadata SET revision=2 WHERE message='word-30'")
+        for table in ('messages', 'message_metadata'):
+            c.execute('ANALYZE ' + table)
+    with s.authorized(key, 'search') as (c, p):
+        measured = Measured(c)
+        page = search(s, measured, p, query='commonneedle', limit=3, view='conversation')
+    assert [r['id'] for r in page['items']] == ['word-10', 'word-30', 'word-40']
+    plan, = measured.plans
+    assert visited(plan, {'message_metadata'}) < 1500, scans(plan)
