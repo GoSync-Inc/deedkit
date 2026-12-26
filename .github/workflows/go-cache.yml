@@ -1,0 +1,70 @@
+name: Go build cache
+# Fills the Go module and build caches on main, the only branch whose caches every pull request and merge queue run can
+# read. Main pushes reuse the queue's evidence and so run no Go job: without this workflow main holds no Go cache, each
+# run compiles every dependency again in each of its jobs and leaves two copies of its own, which evict everything else.
+# Go looks up a cached package by the hash of its inputs, so an old cache costs time and never changes a result; tests
+# still run (`-count=1`). A cache is saved under its key once, so a changed command here takes effect with the next key.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - whatsapp/whatsmeow/go.sum
+      - services/release-router/go.sum
+      - tools/attest-verify/go.sum
+      - .github/workflows/go-cache.yml
+  # The change that edits this file proves it; its caches stay with that pull request.
+  pull_request:
+    paths: *paths
+  # Fills a cache GitHub evicted; with both present the run ends after the lookup.
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: go-cache-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  fill:
+    name: Fill (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Each `sums` is byte for byte the cache-dependency-path of the jobs that read the cache, whose hash is its key.
+          - name: verify, Python shards and native
+            sums: whatsapp/whatsmeow/go.sum
+          - name: go
+            sums: |
+              whatsapp/whatsmeow/go.sum
+              services/release-router/go.sum
+              tools/attest-verify/go.sum
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        id: go
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: ${{ matrix.sums }}
+      - name: Compile what the race suites compile
+        if: steps.go.outputs.cache-hit != 'true'
+        run: |
+          (cd whatsapp/whatsmeow && go test -race -run '^$' ./... go.mau.fi/whatsmeow)
+          (cd services/release-router && go test -race -run '^$' ./...)
+          (cd tools/attest-verify && go test -race -run '^$' ./...)
+      - name: Compile what verify, the Python shards and native build besides
+        if: steps.go.outputs.cache-hit != 'true' && !contains(matrix.sums, 'attest-verify')
+        run: |
+          cd whatsapp/whatsmeow
+          go build -trimpath -o "$RUNNER_TEMP/anymsg-whatsmeow" .
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/anymsg-whatsmeow" .
+          go vet ./...
+          go test -run '^$' ./...
+          # tests/test_attest_verify.py runs the verifier's tests and its reproducible build.
+          cd ../../tools/attest-verify
+          go test -run '^$' ./...
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/attest-verify" .
