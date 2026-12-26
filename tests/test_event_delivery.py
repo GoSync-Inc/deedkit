@@ -2485,6 +2485,59 @@ def test_dispatcher_heartbeat_reports_version_and_stops_when_a_lane_stalls(seede
 
 
 # spec: ANYM-534
+def test_a_failing_android_step_starves_neither_hints_nor_endpoint_tests(monkeypatch, capsys):
+    import threading
+    from messaging_service import android_wake, delivery_worker
+    calls, stop = [], threading.Event()
+    def android(store, **kwargs):
+        calls.append('android')
+        raise RuntimeError('synthetic android fault')
+    def tests(store, **kwargs):
+        calls.append('tests')
+        if calls.count('tests') >= 6:
+            stop.set()
+    monkeypatch.setattr(android_wake, 'dispatch', android)
+    monkeypatch.setattr(delivery_worker, 'dispatch_hints',
+        lambda store, lane=None, **kwargs: calls.append(lane) or {})
+    monkeypatch.setattr(delivery_worker, 'endpoint_tests', tests)
+    monkeypatch.setattr(delivery_worker, 'pulse', lambda *args, **kwargs: True)
+    guard = threading.Timer(10, stop.set)
+    guard.start()
+    try:
+        delivery_worker.run(object(), stop, interval=0.01)
+    finally:
+        guard.cancel()
+    # Every endpoint pass attempts Android once and still sends hints; the first lane still runs its tests.
+    assert calls.count('tests') >= 6 and calls.count('android') == calls.count('endpoint')
+    out = capsys.readouterr().out
+    assert 'delivery_android_failed' in out and 'delivery_lane_failed' not in out and 'synthetic' not in out
+
+
+# spec: ANYM-534
+def test_only_a_successful_pass_keeps_a_lane_fresh(monkeypatch):
+    import threading
+    from messaging_service import delivery_worker
+    monkeypatch.setattr(delivery_worker.wakes, 'pause', lambda *args: None)
+    def passes(*outcomes):
+        stop, left, progress = threading.Event(), list(outcomes), {'endpoint-0': 0.0}
+        def step():
+            outcome = left.pop(0)
+            if not left:
+                stop.set()
+            if outcome:
+                raise outcome
+            return {}
+        delivery_worker._lane(None, stop, 'endpoint-0', progress, 0, step)
+        return progress['endpoint-0']
+    failure = RuntimeError('synthetic lane fault')
+    # A lane that only fails goes stale, so the pulse stops after LANE_STALL_S; one good pass keeps it fresh.
+    stale = passes(failure, failure, failure)
+    assert stale == 0.0
+    assert delivery_worker.pulse(None, {'endpoint-0': stale}, now=delivery_worker.LANE_STALL_S + 1) is False
+    assert passes(failure, None, failure) > 0.0
+
+
+# spec: ANYM-534
 def test_each_role_writes_only_its_own_component_heartbeat(seeded):
     from contextlib import contextmanager
     from copy import copy

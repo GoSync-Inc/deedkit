@@ -477,7 +477,10 @@ most 32 queued endpoint hints across its subscriptions and hint kinds: past it a
 due hint stays held (`held_reason` `budget`) and fires on a later tick, and
 `test_subscription` answers `rate_limited` (events stay fetchable). So endpoints that hang for the full timeout never delay operator
 receivers, and a failing endpoint never stops a lane. The dispatcher heartbeat is
-written every 30 s and only while every lane finished a pass within 60 s. The
+written every 30 s and only while every lane finished a pass without an error
+within 60 s, so a lane that keeps failing turns webhook delivery not operational.
+The Android wake outbox shares the endpoint lanes; its failure is logged as
+`delivery_android_failed` and costs no hint, endpoint test or heartbeat. The
 dispatcher reaches PostgreSQL only over an internal network that holds nothing
 else, and the internet over its own bridge, which host rules restrict to DNS on
 the one configured resolver and public port 443; host-bound packets are dropped on
