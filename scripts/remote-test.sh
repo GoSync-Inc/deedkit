@@ -432,14 +432,18 @@ recorded_alive() {
   return 1
 }
 
+# One look's pause in a bounded wait: 0.1 s after look 0, then 1 s, so a wait whose process ends at once (nearly every
+# stop) does not cost a full second. Look 0 is extra: the bound keeps all its 1 s looks.
+pause() { if [ "$1" = 0 ]; then sleep 0.1; else sleep 1; fi; }
+
 # Stop what a run recorded: TERM/QUIT, up to STOP_SECONDS, then KILL, up to 5 s more. Fails while any of it
 # still runs, so the caller keeps the run directory (the record) for the next run or --cleanup to try again.
 stop_recorded() {
   local dir="$1" i
   signal_recorded "$dir" stop
-  for i in $(seq 1 "$STOP_SECONDS"); do recorded_alive "$dir" || return 0; sleep 1; done
+  for i in 0 $(seq 1 "$STOP_SECONDS"); do recorded_alive "$dir" || return 0; pause "$i"; done
   signal_recorded "$dir" kill
-  for i in $(seq 1 5); do recorded_alive "$dir" || return 0; sleep 1; done
+  for i in 0 $(seq 1 5); do recorded_alive "$dir" || return 0; pause "$i"; done
   return 1
 }
 
@@ -482,7 +486,7 @@ stop_leftovers() {
       [[ "$pid" =~ ^[0-9]+$ ]] || continue
       kill -0 "$pid" 2>/dev/null && ps -o command= -p "$pid" 2>/dev/null | grep -qF "$dir/pg" || continue
       kill -QUIT "$pid" 2>/dev/null || true
-      for i in $(seq 1 "$STOP_SECONDS"); do ps -o command= -p "$pid" 2>/dev/null | grep -qF "$dir/pg" || continue 2; sleep 1; done
+      for i in 0 $(seq 1 "$STOP_SECONDS"); do ps -o command= -p "$pid" 2>/dev/null | grep -qF "$dir/pg" || continue 2; pause "$i"; done
       ps -o command= -p "$pid" 2>/dev/null | grep -qF "$dir/pg" && kill -KILL "$pid" 2>/dev/null || true
     done
     rm -rf "$dir"
@@ -540,10 +544,10 @@ pg_start() {
       -c shared_buffers=128MB -c fsync=off -c synchronous_commit=off -c full_page_writes=off ) > "$data/log" 2>&1 &
   pid=$!
   DATABASES="$DATABASES $pid"
-  for i in $(seq 1 60); do
+  for i in 0 $(seq 1 60); do
     if "$PG_BIN/pg_isready" -q -h 127.0.0.1 -p "$port"; then break; fi
     if [ "$i" = 60 ]; then say "postgres $name did not become ready"; cat "$data/log" >&2; return 1; fi
-    sleep 1
+    pause "$i"
   done
   PGPASSWORD="$password" "$PG_BIN/createdb" -h 127.0.0.1 -p "$port" -U probe_owner messaging_probe_test
   PG_DSN="postgresql://probe_owner:$password@127.0.0.1:$port/messaging_probe_test"
@@ -565,10 +569,10 @@ pg_start_container() {
     -c timezone=UTC -c log_timezone=UTC -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
   unset POSTGRES_PASSWORD
   # The image's first start runs its init on a Unix socket only; TCP answers once the real server is up.
-  for i in $(seq 1 60); do
+  for i in 0 $(seq 1 60); do
     if docker exec "$PG_CONTAINER" pg_isready -q -h 127.0.0.1 -U probe_owner -d messaging_probe_test 2>/dev/null; then break; fi
     if [ "$i" = 60 ]; then say "postgres $name did not become ready"; docker logs "$PG_CONTAINER" >&2 2>&1 || true; return 1; fi
-    sleep 1
+    pause "$i"
   done
   port="$(docker port "$PG_CONTAINER" 5432/tcp | sed -n 's/^127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' | head -1)"
   [ -n "$port" ] || { say "postgres $name has no 127.0.0.1 port"; return 1; }
@@ -587,7 +591,7 @@ groups_alive() {
 reap_jobs() {
   local pid i
   for pid in "$@"; do
-    for i in 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    for i in 0 1 2 3 4 5; do kill -0 "$pid" 2>/dev/null || break; pause "$i"; done
     kill -0 "$pid" 2>/dev/null || wait "$pid" 2>/dev/null || true
   done
 } 2>/dev/null
@@ -632,13 +636,13 @@ finish() {
   # The watchdog stays until the end: a stop that stalls (a lookup that hangs, say) still meets the lease's KILL.
   for pid in $CHILDREN; do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; done
   # Up to STOP_SECONDS for the groups to end, then KILL: a child that ignores TERM never holds the run open.
-  for i in $(seq 1 "$STOP_SECONDS"); do groups_alive $CHILDREN || break; sleep 1; done
+  for i in 0 $(seq 1 "$STOP_SECONDS"); do groups_alive $CHILDREN || break; pause "$i"; done
   for pid in $CHILDREN; do kill -KILL -- "-$pid" 2>/dev/null || true; done
   reap_jobs $CHILDREN
   times > "$RUN_DIR/.times-before"
   for pid in $DATABASES; do kill -QUIT "$pid" 2>/dev/null || true; done  # immediate shutdown
   for pid in $DATABASES; do
-    for i in $(seq 1 "$STOP_SECONDS"); do groups_alive "$pid" || break; sleep 1; done
+    for i in 0 $(seq 1 "$STOP_SECONDS"); do groups_alive "$pid" || break; pause "$i"; done
     kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
     reap_jobs "$pid"
   done
@@ -811,7 +815,7 @@ here_stop() {
   local pid i
   pid="$(active_pid "$ROOT_DIR/$1")" || return 0
   kill -TERM "$pid" 2>/dev/null || return 0
-  for i in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || return 0; sleep 1; done
+  for i in 0 $(seq 1 20); do kill -0 "$pid" 2>/dev/null || return 0; pause "$i"; done
 }
 
 # --here <action> [worker]: the small steps the laptop sends over ssh with this file on stdin.

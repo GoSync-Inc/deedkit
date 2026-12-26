@@ -1079,7 +1079,7 @@ def test_an_ssh_drop_mid_run_stops_the_run_on_the_mini_and_does_not_rerun_locall
 # spec: ANYM-639
 def test_a_run_whose_laptop_is_gone_ends_at_its_lease(mini, worktree):
     home, env = mini
-    write(home / 'shared' / 'caps.conf', CAPS + 'RUN_SECONDS=30\n', 0o644)
+    write(home / 'shared' / 'caps.conf', CAPS + 'RUN_SECONDS=15\n', 0o644)
     # The ssh session drops and the stop that follows cannot reach the mini either: only the lease ends the run.
     process = background(env, worktree, 'root', 'tests/test_app.py', FAKE_UV_SLEEP='300', FAKE_SSH_DROP='1',
                          FAKE_SSH_FAIL='--here stop')
@@ -1096,7 +1096,7 @@ def test_a_run_whose_laptop_is_gone_ends_at_its_lease(mini, worktree):
 # spec: ANYM-639
 def test_a_stop_that_stalls_after_the_lease_still_ends_the_run(mini, worktree):
     home, env = mini
-    write(home / 'shared' / 'caps.conf', CAPS + 'RUN_SECONDS=30\n', 0o644)
+    write(home / 'shared' / 'caps.conf', CAPS + 'RUN_SECONDS=15\nSTOP_SECONDS=2\n', 0o644)
     hold = home / 'ps-hold'
     process = background(env, worktree, 'root', 'tests/test_app.py', FAKE_UV_SLEEP='300', FAKE_PS_HOLD=str(hold))
     wait_for(lambda: log_lines(home, 'uv run pytest'), 60)
@@ -1106,7 +1106,7 @@ def test_a_stop_that_stalls_after_the_lease_still_ends_the_run(mini, worktree):
     # From here every start-time lookup hangs, so the stop the lease's TERM starts stalls in its record check.
     hold.touch()
     wait_for(lambda: log_lines(home, 'ps-hold'), 60)
-    # STOP_SECONDS=3: the lease's KILL comes 10 x 3 s after its TERM.
+    # STOP_SECONDS=2: the lease's KILL comes 10 x 2 s after its TERM.
     wait_for(lambda: not alive(runner), 60)
     hold.unlink()
     process.communicate(timeout=60)
@@ -1473,3 +1473,17 @@ def test_a_worker_name_that_could_leave_its_directory_is_refused(mini, name):
     result = remote(env, '--cleanup', name)
     assert result.returncode == 2
     assert not log_lines(home, 'ssh')
+
+
+# spec: ANYM-639
+def test_every_bounded_stop_looks_again_after_a_tenth_of_a_second_before_it_waits_whole_seconds():
+    # A stopped process is nearly always gone within milliseconds: a full second before the second look made each run
+    # wait seconds for nothing. Look 0 is extra, so every bound keeps the seconds its table row names.
+    script = SCRIPT.read_text()
+    loops = [line for line in script.splitlines() if line.strip().startswith('for i in ')]
+    assert len(loops) == 9 and all(line.strip().startswith('for i in 0 ') for line in loops), loops
+    assert not [line for line in loops if 'sleep' in line] and script.count('pause "$i"') == 9
+    pauses = subprocess.run(['bash', '-c', 'sleep() { echo "$1"; }\n' + next(
+        line for line in script.splitlines() if line.startswith('pause()')) + '\nfor i in 0 1 2; do pause "$i"; done'],
+        capture_output=True, text=True, check=True).stdout.split()
+    assert pauses == ['0.1', '1', '1']
