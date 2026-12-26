@@ -211,17 +211,25 @@ def recognition_withheld_row(job):
 # unknown whenever the chat's bound is unconfirmed, also for a repeated request.
 # Below the bound only an explicit request is claimed (owner 2026-10-23, ANYM-477). In an on-request chat only an
 # unexpired request is claimed (ANYM-805); its reason is what the occurrence promises, like collection_excluded.
-ELIGIBILITY_JOIN=published_window('m.account')+'''
+COLLECTION_EXCLUDED = '''ecp.account IS NULL OR NOT ecp.enabled OR ch.provider_chat=ANY(ecp.exclude_chats)
+                OR NOT (ecp.discover_chats OR ch.provider_chat=ANY(ecp.include_chats))'''
+
+
+def eligibility_join(*, prechecked=False):
+    # Status has already evaluated the collection lists once per chat. Other callers
+    # keep the direct policy join for their small set of messages.
+    policy = '' if prechecked else 'LEFT JOIN account_policies ecp ON ecp.account=m.account'
+    excluded = 'ch.excluded' if prechecked else COLLECTION_EXCLUDED
+    return published_window('m.account')+'''
     LEFT JOIN collector_chats ecc ON ecc.account=m.account AND ecc.provider_chat=ch.provider_chat
         AND ecc.history_since IS NOT DISTINCT FROM mp.since
-    LEFT JOIN account_policies ecp ON ecp.account=m.account
+    '''+policy+'''
     LEFT JOIN ('''+ON_REQUEST_CHATS+''') eor ON eor.chat=m.chat
     CROSS JOIN LATERAL (SELECT claim,CASE WHEN claim IN ('collection_excluded','outside_history_bounds',
             'group_chat_on_request','channel_on_request')
             OR mp.published AND ecc.account IS NOT NULL THEN claim ELSE 'unknown' END AS occurrence,
         CASE WHEN mp.published AND ecc.account IS NOT NULL THEN 'confirmed' ELSE 'unknown' END AS history_bound
-        FROM (SELECT CASE WHEN ecp.account IS NULL OR NOT ecp.enabled OR ch.provider_chat=ANY(ecp.exclude_chats)
-                OR NOT (ecp.discover_chats OR ch.provider_chat=ANY(ecp.include_chats)) THEN 'collection_excluded'
+        FROM (SELECT CASE WHEN '''+excluded+''' THEN 'collection_excluded'
             WHEN mp.published IS NULL THEN 'unknown'
             WHEN ecc.history_since IS NOT NULL AND m.sent_at<ecc.history_since THEN
                 CASE WHEN j.requested_until>clock_timestamp() THEN 'eligible' ELSE 'outside_history_bounds' END
@@ -232,3 +240,6 @@ ELIGIBILITY_JOIN=published_window('m.account')+'''
                 AND m.sent_at>=clock_timestamp()-mp.days*interval '1 day'
                 AND m.sent_at<=clock_timestamp()+interval '5 minutes' THEN 'eligible'
             ELSE 'outside_prefetch_window' END AS claim) classified) el'''
+
+
+ELIGIBILITY_JOIN = eligibility_join()
