@@ -55,6 +55,14 @@ def test_a_russian_voice_note_is_read_by_the_russian_model(speech):
 
 
 # spec: ANYM-1016
+@pytest.mark.parametrize('language,stated,truncated', [('ru', 60.0, True), ('ru', 5.5, False), ('en', 60.0, True)])
+def test_a_recording_that_decodes_to_less_than_its_length_is_not_a_complete_transcript(speech, monkeypatch, language, stated, truncated):
+    monkeypatch.setattr(speech.whisper, 'language', language)
+    monkeypatch.setattr(models, 'audio_duration', lambda path, maximum: stated)
+    assert models.infer_audio(speech.profile, speech.recording, 'audio/ogg')['metadata']['audio_truncated'] is truncated
+
+
+# spec: ANYM-1016
 def test_a_long_russian_recording_is_cut_at_pauses(speech):
     speech.seconds = 41
     result = models.infer_audio(speech.profile, speech.recording, 'audio/ogg')

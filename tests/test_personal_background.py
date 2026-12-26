@@ -63,7 +63,7 @@ def test_setup_prepares_everything_once_and_a_second_run_changes_nothing(server)
         assert (server.private/name).stat().st_mode & 0o777 == 0o600
     started = [c for c in server.calls if c[0] == 'up']
     # The disk is relieved before anything new is built.
-    assert started[0] == ('up', '-d', '--build', 'file-lifecycle', 'subscriptions') and started[-1][-1] == 'enricher-local'
+    assert started[:2] == [('up', '-d', '--build', 'file-lifecycle'), ('up', '-d', '--build', 'subscriptions')] and started[-1][-1] == 'enricher-local'
     # A password reaches PostgreSQL on stdin and its private file only.
     password = (server.private/'indexer.dsn').read_text().split(':')[2].split('@')[0]
     assert password not in str(server.calls) and password not in report
@@ -147,6 +147,9 @@ def test_status_names_a_silent_account_an_ending_key_and_the_last_update(server,
     assert silent == 'status-silent: NOT RECEIVING: its collector is not running; last new data 2 day(s) ago'
     assert working == 'status-working: receiving; last new data 2 day(s) ago'
     assert 'HAS ENDED' in ended and 'ends in 5 day(s)' in soon and 'extend-key --key-id ' in soon
+    assert 'extend-key' not in ended  # an ended key cannot be extended, only replaced
+    monkeypatch.setattr(server.module, 'connections', lambda: ['accounts'])
+    assert 'the cleanup is not running' in server.module.status() and 'file-lifecycle: NOT RUNNING' in server.module.status()
     log = tmp_path/'update.log'
     monkeypatch.setenv('DEEDKIT_UPDATE_LOG', str(log))
     assert 'no record' in server.module.last_update()[0]
@@ -195,6 +198,15 @@ def test_the_overlay_reuses_the_maintained_services_and_opens_nothing():
     assert '--local-only' in services['file-lifecycle']['command']
 
 
+# spec: ANYM-1016
+def test_the_update_guide_for_agents_names_every_answer_of_the_updater():
+    script, guide = (DEPLOY/'personal-update.sh').read_text(), (ROOT/'docs/personal-update.md').read_text()
+    for words in ('another update is running', 'checkout has local changes', 'cannot read the GitHub CI status', 'git fetch failed',
+            'image build failed', 'migrate failed', 'not healthy after', 'background FAILED: ', 'failed on an earlier run',
+            'a service of an unfinished update does not start', 'needs more than ', 'no newer origin/main commit with green CI', 'unfinished'):
+        assert words in script and words in guide, words
+
+
 @pytest.fixture()
 def updater(tmp_path):
     """The real updater in a small repository, with Docker replaced by a healthy stub."""
@@ -210,15 +222,85 @@ def updater(tmp_path):
     git('remote', 'add', 'origin', str(repo))
     stub = tmp_path/'bin'
     stub.mkdir()
-    (stub/'docker').write_text('#!/bin/sh\ncase "$*" in\n  *gateway*|*calendar*) ;;\n  "compose ps -aq"*) echo c1;;\n  inspect*) echo "running healthy";;\nesac\n')
+    (stub/'docker').write_text('#!/bin/sh\necho "$*" >> "$HOME/docker-calls"\ncase "$*" in\n'
+        '  *pg_dump*) head -c "${STUB_DUMP_BYTES:-64}" /dev/zero;;\n  *"pg_restore --list"*) cat > /dev/null;;\n'
+        '  *"operator migrate"*) exit "${STUB_MIGRATE:-0}";;\n'
+        '  *gateway*|*calendar*) ;;\n  "compose ps -aq"*) echo c1;;\n  "compose ps --services"*) printf "${STUB_SERVICES:-}";;\n  "compose up"*) exit "${STUB_UP:-0}";;\n  inspect*) echo "running healthy";;\nesac\n')
     (stub/'docker').chmod(0o755)
+    (stub/'df').write_text('#!/bin/sh\n[ -n "${STUB_FREE_MB:-}" ] || exec /bin/df "$@"\necho header\necho "disk 200000 0 $STUB_FREE_MB"\n')
+    (stub/'df').chmod(0o755)
 
     def run(says, code, **settings):
         done = subprocess.run(['bash', str(repo/'deploy/personal-update.sh')], text=True, capture_output=True, timeout=60, env={
             'PATH': f"{stub}:{os.environ['PATH']}", 'HOME': str(tmp_path), 'DEEDKIT_TRACK': 'tag', 'DEEDKIT_DUMP_DIR': str(tmp_path/'dumps'),
             'DEEDKIT_UPDATE_LOG': str(tmp_path/'update.log'), 'STUB_SAYS': says, 'STUB_EXIT': str(code), **settings})
         return done.returncode, (tmp_path/'update.log').read_text().splitlines()[-1]
+    run.git = git
     return run
+
+
+def newer_version(updater):
+    updater.git('commit', '-q', '--allow-empty', '-m', 'newer')
+    updater.git('tag', 'v0.0.2')
+    updater.git('checkout', '-q', 'v0.0.1')
+
+
+# spec: ANYM-1016
+def test_the_dump_before_a_failed_migration_survives_later_attempts(updater, tmp_path):
+    newer_version(updater)
+    kept, failed = tmp_path/'dumps/messaging/unfinished', tmp_path/'dumps/failed-sha'
+    names = []
+    for size in ('64', '65'):
+        assert 'migrate failed' in updater('', 0, STUB_MIGRATE='1', STUB_DUMP_BYTES=size, DEEDKIT_DUMP_KEEP='1')[1]
+        names.append([(p.name, p.stat().st_size) for p in kept.glob('*.dump')])
+        failed.unlink()
+    assert names[0] == names[1] and names[0][0][1] == 64
+    assert 'result=ok' in updater('', 0, DEEDKIT_DUMP_KEEP='1')[1]
+    assert not kept.exists() and len(list((tmp_path/'dumps/messaging/pinned').glob('*.dump'))) == 1
+
+
+# spec: ANYM-1016
+def test_a_service_lost_while_containers_were_replaced_is_started_by_the_next_run(updater, tmp_path):
+    newer_version(updater)
+    calls = tmp_path/'docker-calls'
+    assert 'docker compose up failed' in updater('', 0, STUB_SERVICES='db\\napi\\n', STUB_UP='1')[1]
+    # Only the database is left: a healthy database alone is not a finished update.
+    status, line = updater('', 0, STUB_SERVICES='db\\n', STUB_UP='1')
+    assert status == 1 and 'a service of an unfinished update does not start' in line
+    calls.unlink()
+    status, line = updater('', 0, STUB_SERVICES='db\\n')
+    assert status == 0 and 'result=uptodate' in line and 'compose up -d api db' in calls.read_text()
+    calls.unlink()
+    updater('', 0, STUB_SERVICES='db\\n')
+    assert 'compose up' not in calls.read_text()
+
+
+# spec: ANYM-1016
+def test_a_first_dump_of_unknown_size_stops_before_it_fills_the_disk(updater, tmp_path):
+    newer_version(updater)
+    abandoned = tmp_path/'dumps/messaging/old.dump.partial'
+    abandoned.parent.mkdir(parents=True)
+    abandoned.write_text('synthetic')
+    status, line = updater('running file-lifecycle', 0, STUB_FREE_MB='2050', STUB_DUMP_BYTES=str(3*1024**2))
+    assert status == 1 and 'needs more than 2 MB; nothing changed; background: running file-lifecycle' in line
+    assert not list(abandoned.parent.rglob('*.partial')) and not list(abandoned.parent.rglob('*.dump'))
+
+
+# spec: ANYM-1016
+@pytest.mark.parametrize('newer', [False, True])
+def test_a_full_disk_is_freed_even_when_the_update_itself_has_no_room(updater, tmp_path, newer):
+    dumps = tmp_path/'dumps/messaging'
+    (dumps/'pinned').mkdir(parents=True)
+    for number, path in enumerate([dumps/'pinned/a.dump', dumps/'a.dump', dumps/'b.dump', dumps/'c.dump']):
+        path.write_text('synthetic')
+        os.utime(path, (number, number))
+    if newer:
+        newer_version(updater)
+    status, line = updater('running file-lifecycle', 0, DEEDKIT_DUMP_KEEP='1', DEEDKIT_MIN_FREE_MB='999999999')
+    assert (status, 'result=failed' in line, 'less than 1000000000 MB free' in line) == ((1, True, True) if newer else (0, False, False))
+    assert line.endswith('background: running file-lifecycle')
+    assert sorted(str(p.relative_to(dumps)) for p in dumps.rglob('*.dump')) == ['c.dump', 'pinned/a.dump']
+    assert 'image prune --force --filter label=com.docker.compose.project=' in (tmp_path/'docker-calls').read_text()
 
 
 # spec: ANYM-1016
@@ -226,6 +308,16 @@ def updater(tmp_path):
 def test_the_updater_does_background_work_without_a_new_version_and_survives_its_failure(updater, says, code, words):
     status, line = updater(says, code)
     assert status == 0 and 'result=uptodate' in line and words in line
+
+
+# spec: ANYM-1016
+def test_a_checkout_older_than_background_work_gets_a_plain_answer(updater, tmp_path):
+    git = lambda *args: subprocess.run(['git', '-C', str(tmp_path/'repo'), '-c', 'user.name=t', '-c', 'user.email=t@localhost', *args], check=True, capture_output=True)
+    git('rm', '-q', 'deploy/personal_background.py')
+    git('commit', '-q', '-m', 'older')
+    git('tag', '-f', 'v0.0.1')
+    status, line = updater('', 0)
+    assert status == 0 and line.endswith('already at the newest tag')
 
 
 # spec: ANYM-1016

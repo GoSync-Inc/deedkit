@@ -38,7 +38,9 @@ volume) (owner 11-03, see Data egress).
   again; a WhatsApp photo, video or document stays as the only copy (ANYM-1016,
   [personal install](personal-install.md#7-what-runs-by-itself); owner 2026-12-26 «Чтобы файлы
   транскрибировались и разбирались прямо на сервере и, соответственно, удалялись после этого, и без всякого R2
-  и бэкапов, например, сложных»). The owner's own production server keeps the cold-copy rule above.
+  и бэкапов, например, сложных»). While such a disk is too full for processing to start, files Telegram can send
+  again leave unprocessed too (owner 2026-12-26 «если уже переполнен диск … если он обновление скачает, у него
+  это всё начнёт фоново освобождаться»). The owner's own production server keeps the cold-copy rule above.
   An agent may mark an original it can download to stay for good, within a tenth of the disk, or as no longer
   needed (ANYM-1017; owner 2026-12-26 «какие-то файлы хранить всегда, если агент попросил, да, например там
   паспорта, какие-то важные документы», «этот лимит, исходя из размера диска»).

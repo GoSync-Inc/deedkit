@@ -6,7 +6,7 @@ Without harness text, report BLOCKED. Sections extend the harness.
 
 DeedKit keeps AnyMsg identities (`anymsg`, `messaging_service`, `ANYM-*`, package/API/database names).
 
-Installation: docs/personal-install.md.
+Installation: docs/personal-install.md; updates: docs/personal-update.md.
 
 Harness values: ruleset `deploy/main-ruleset.json`; required checks `CI gate` and
 `checks / verify`; CI check IDs: the seven `anymsg-ci::*` checks; deploy command

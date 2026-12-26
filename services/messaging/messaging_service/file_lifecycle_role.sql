@@ -28,3 +28,5 @@ GRANT SELECT(id,state,expires_at,closed_at) ON subscriptions TO messaging_file_l
 GRANT SELECT(id,platform) ON accounts TO messaging_file_lifecycle;
 GRANT SELECT(account,enabled,include_chats,exclude_chats,discover_chats) ON account_policies TO messaging_file_lifecycle;
 GRANT SELECT(message,metadata) ON message_metadata TO messaging_file_lifecycle;
+-- A deletion recorded by the collector and not applied yet: Telegram no longer has that file.
+GRANT SELECT(account,provider_chat,provider_id) ON provider_tombstones TO messaging_file_lifecycle;

@@ -46,7 +46,8 @@ def choose(store,c,p,attachment_id,choice):
     """Apply the choice to an attachment the caller may download; the answer's `retention` block.
 
     states: keep, normal, discard; after_download (nothing stored yet: ask again once it is ready); limit_reached (nothing
-    changed: free one of kept_files with normal or discard); unavailable (this server's role file is older)."""
+    changed: free one of kept_files with normal or discard); shared (nothing changed: the same file is also in a chat this
+    key cannot read, and its mark counts there too); unavailable (this server's role file is older)."""
     from .store import APIError
     lifecycle_lock(c)
     where,args=scope_filter(p,'m')
@@ -60,6 +61,11 @@ def choose(store,c,p,attachment_id,choice):
     if choice=='keep' and not row['pinned']:
         use=kept(store,c,p)
         if use['kept_bytes']+row['bytes']>use['limit_bytes']:return {'state':'limit_reached','file_bytes':row['bytes'],**use}
+    if choice!='keep' and c.execute('''SELECT count(*) AS n FROM attachments a JOIN messages m ON m.id=a.message
+            WHERE a.digest=%s AND a.active AND NOT m.deleted''',(row['digest'],)).fetchone()['n']>c.execute(
+            'SELECT count(*) AS n FROM attachments a JOIN messages m ON m.id=a.message WHERE a.digest=%s AND a.active AND NOT m.deleted AND '
+            +where,[row['digest'],*args]).fetchone()['n']:
+        return {'state':'shared','note':'Nothing changed: the same file is also in a chat this key cannot read.'}
     c.execute('UPDATE attachment_residency SET pinned=%s,updated_at=clock_timestamp()'
-        +(',last_accessed_at='+DISCARDED if choice=='discard' else '')+' WHERE digest=%s',(choice=='keep',row['digest']))
+        +',last_accessed_at='+(DISCARDED if choice=='discard' else 'CASE WHEN last_accessed_at='+DISCARDED+' THEN clock_timestamp() ELSE last_accessed_at END')+' WHERE digest=%s',(choice=='keep',row['digest']))
     return {'state':choice,**kept(store,c,p)}

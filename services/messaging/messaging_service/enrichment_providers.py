@@ -355,20 +355,23 @@ def infer_audio(profile,path,mime,*,transport=None):
         segments=None
         if 'russian_model' in profile:
             from .local_speech import russian_segments
-            try:segments=russian_segments(engine,path,profile['russian_model'])
+            try:segments,decoded=russian_segments(engine,path,profile['russian_model'])
             except ImportError:raise ModelError('local_model_not_installed') from None
         if segments is None:
             segments,info=engine.transcribe(str(path),beam_size=3,condition_on_previous_text=False,
                 **({'vad_filter':True} if 'russian_model' in profile else {}))  # silence makes Whisper invent text
             if not math.isfinite(info.duration) or info.duration>profile['max_audio_seconds']:
                 raise ModelError('audio_duration_limit')
+            decoded=info.duration
         values=[];total=0
         for segment in segments:
             total+=len(segment.text)
             if total>1000000 or len(values)>=20000:raise ModelError('transcript_size_limit')
             values.append({'start':float(segment.start),'end':float(segment.end),'text':segment.text})
         result=normalize_result({'text':'\n'.join(s['text'] for s in values),'segments':values},audio=True)
-        result['metadata'].update(duration_seconds=duration,transcoded=False,transcode_lossy=False,audio_truncated=False)
+        # A damaged file can decode to less than its stated length: the words are then not the whole recording.
+        result['metadata'].update(duration_seconds=duration,transcoded=False,transcode_lossy=False,
+            audio_truncated=duration-decoded>max(1,duration*.02))
         return result
     if provider not in ('openai','openai_compatible','deedkit_inference'):raise ModelError('provider_does_not_support_asr')
     key=private_text(profile['api_key_file']).strip()
