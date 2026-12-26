@@ -51,9 +51,11 @@ def retain(s,**options):
 # spec: ANYM-1016
 @pytest.mark.parametrize('platform',['telegram','whatsapp'])
 def test_a_transcribed_voice_note_leaves_after_a_week_and_its_words_stay(archive,monkeypatch,platform):
-    _,s,_,_=archive;disk(monkeypatch,free=60*GIB)
+    # A WhatsApp note may not come back, so it leaves only for space, and then after a day (ANYM-1017).
+    telegram=platform=='telegram'
+    _,s,_,_=archive;disk(monkeypatch,free=(60 if telegram else 5)*GIB)
     fid,blob=original(archive,'audio/ogg',platform=platform,transcript='Synthetic harbour words')
-    recent,kept=original(archive,'audio/ogg',platform=platform,mid='recent',days=6,transcript='Synthetic recent words')
+    recent,kept=original(archive,'audio/ogg',platform=platform,mid='recent',days=6 if telegram else 0,transcript='Synthetic recent words')
     report=retain(s)
     assert report['evicted']==1 and not (s.files/blob.digest).exists() and (s.files/kept.digest).exists()
     key=s.issue_key('retention-reader',['retention-'+platform])
