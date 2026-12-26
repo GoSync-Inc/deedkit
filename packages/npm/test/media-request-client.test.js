@@ -24,6 +24,18 @@ test('invalid original retrieval arguments are rejected before fetch',async()=>{
   }
 });
 
+// spec: ANYM-1017
+test('a file is kept, released or given up through the same request',async()=>{
+  const seen=[];
+  const client=new AnyMsgClient({baseUrl:'https://archive.example',token:'synthetic',fetch:async(_,request)=>{
+    seen.push(JSON.parse(request.body).retention);
+    return Response.json({retention:{state:'keep'}});
+  }});
+  for (const retention of ['keep','normal','discard']) await client.requestFileDownload({attachment_id:'file_synthetic',retention});
+  assert.deepEqual(seen,['keep','normal','discard']);
+  for (const retention of ['forever',null,true]) await assert.rejects(client.requestFileDownload({attachment_id:'file_synthetic',retention}),TypeError);
+});
+
 test('bounded-demand limit is preserved safely with no automatic retry',async()=>{
   let count=0;
   const client=new AnyMsgClient({baseUrl:'https://archive.example',token:'synthetic',fetch:async()=>{

@@ -1814,3 +1814,54 @@ def test_whatsapp_tombstoned_message_replay_supplies_no_new_identity_fence(archi
         assert c.execute("SELECT count(*) AS n FROM whatsapp_identity_observations WHERE lid<>%s",(LID,)).fetchone()['n']==0
         assert same_sender(c,'archive-wa',PN,LID)
     assert sender_rows(s,mid)[:2]==(PN,1)
+
+
+# A repeated observation that changes nothing writes no new row version; one that adds something still does.
+REREAD_ORIGIN = {'kind': 'channel', 'chat_id': '-100200', 'provider_message_id': '7', 'basis': 'telegram_fwd_from'}
+REREAD_METADATA = {'chat_type': 'group', 'message_kind': 'text', 'reply_to_provider_id': None, 'forwarded': True,
+    'buttons': {'rows': [[{'text': 'Open', 'kind': 'callback'}]]}, 'forward_origin': REREAD_ORIGIN}
+
+
+def physical_rows(s, mid):
+    """The physical version (xmin, ctid) and the content of the message and its metadata."""
+    with s.pool.connection() as c:
+        return {table: c.execute(f"""SELECT xmin::text||ctid::text AS version,to_jsonb(t)-'observed_at' AS content
+            FROM {table} t WHERE {key}=%s""", (mid,)).fetchone() for table, key in (('messages', 'id'), ('message_metadata', 'message'))}
+
+
+def rewritten(before, after):
+    return {table for table in before if before[table]['version'] != after[table]['version']}
+
+
+# spec: ANYM-796
+def test_rereading_a_stored_message_writes_no_row_version(archive):
+    ar, s, *_ = archive
+    mid = ar.ingest(event(metadata=REREAD_METADATA))['message']
+    before = physical_rows(s, mid)
+    assert ar.ingest(event(metadata=REREAD_METADATA, origin='reconcile'))['outcome'] == 'unchanged'
+    # A sparser reading of the same message adds nothing either.
+    sparse = {'chat_type': 'group', 'message_kind': 'text', 'forwarded': True, 'forward_origin': {'kind': 'channel', 'chat_id': '-100200',
+        'basis': 'telegram_fwd_from'}}
+    assert ar.ingest(event(metadata=sparse, origin='backfill'))['outcome'] == 'unchanged'
+    assert physical_rows(s, mid) == before
+
+
+# spec: ANYM-796
+@pytest.mark.parametrize('change,expected', [
+    ({'updated_at': '2026-10-01T12:05:00+00:00'}, {'messages'}),
+    ({'metadata': {**REREAD_METADATA, 'mentions_owner': True}}, {'message_metadata'}),
+    ({'metadata': {**REREAD_METADATA, 'forward_origin': {**REREAD_ORIGIN, 'chat_id': '-100300'}}}, {'message_metadata'}),
+])
+def test_an_observation_that_adds_something_is_still_stored(archive, change, expected):
+    ar, s, *_ = archive
+    mid = ar.ingest(event(metadata=REREAD_METADATA))['message']
+    before = physical_rows(s, mid)
+    assert ar.ingest(event(**{'metadata': REREAD_METADATA, 'origin': 'reconcile', **change}))['outcome'] == 'unchanged'
+    after = physical_rows(s, mid)
+    assert rewritten(before, after) == expected
+    if 'updated_at' in change:
+        assert after['messages']['content']['provider_updated_at'] == '2026-10-01T12:05:00+00:00'
+    else:
+        for name, value in change['metadata'].items():
+            if value is not None:
+                assert after['message_metadata']['content']['metadata'][name] == value

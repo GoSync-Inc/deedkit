@@ -91,7 +91,16 @@ def provider_demand(c,key_digest):
         (key_digest,)).fetchone()
 
 
-def request(store,c,p,attachment_id):
+def request(store,c,p,attachment_id,retention=None):
+    if retention is not None:
+        from .file_keeping import CHOICES,choose
+        if retention not in CHOICES:raise APIError('invalid_parameters')
+        if not isinstance(attachment_id,str) or not 1<=len(attachment_id)<=256:raise APIError('not_found',404)
+        chosen=choose(store,c,p,attachment_id,retention)
+        # Only a file to keep is fetched again; the other choices ask for no download and refresh no clock.
+        if retention!='keep' or chosen['state']=='limit_reached':
+            return serial({'attachment_id':attachment_id,'changes_provider_state':False,'request_status':'not_requested','retention':chosen})
+        return {**request(store,c,p,attachment_id),'retention':serial(chosen)}
     result=_request(store,c,p,attachment_id)
     # A managed answer that queued nothing must not say the provider is fetching.
     if result.get('rehydration_source')=='provider' and result['request_status'] not in ('queued','coalesced','processing'):

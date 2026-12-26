@@ -1059,10 +1059,10 @@ class Store:
         with self.authorized(token,'record_review') as (c,p):
             return serial(record(c,p,message_id,revision,result_ref,request_id,evidence))
 
-    def request_file_download(self, token, attachment_id):
+    def request_file_download(self, token, attachment_id, retention=None):
         from .media_requests import request
         with self.authorized(token,'request_file_download') as (c,p):
-            return request(self,c,p,attachment_id)
+            return request(self,c,p,attachment_id,retention)
 
     def get_attachment(self, token, attachment_id):
         with self.authorized(token,'get_attachment') as (c, p):
@@ -1085,6 +1085,7 @@ class Store:
                 raise APIError('not_found', 404)
             from .file_lifecycle import _available,_absent
             from .attachment_metadata import attachment_fields,processing_phases
+            from .file_keeping import kept_mark
             from .file_lifecycle import lifecycle_lock,touch_original
             lifecycle_lock(c)
             row.update(processing_phases(c,row))
@@ -1097,7 +1098,7 @@ class Store:
                     job=occurrence(c,p,row['id'])
                     if job:row['download_eligibility']=job['download_eligibility']
                 targets(p,[row['id']])
-                return serial({**attachment_fields(row,original_present=False),
+                return serial({**attachment_fields(row,original_present=False),**kept_mark(c,row['digest']),
                     'status':'unavailable',**self.dataset(c,p)})
             touch_original(c,row['digest'],row['bytes'])
             grant = secrets.token_urlsafe(32)
@@ -1108,7 +1109,7 @@ class Store:
             fields=attachment_fields(row,original_present=True)
             # Policy inputs (ANYM-805), not fields: attachment_fields has turned them into the reason it shows.
             row.pop('recognition_withheld',None);row.pop('recognition_reason',None);row.pop('description_reason',None)
-            return {**serial(row),**serial(fields), 'status': 'ready', 'message_id':row['message'],
+            return {**serial(row),**serial(fields),**kept_mark(c,row['digest']), 'status': 'ready', 'message_id':row['message'],
                     **self.dataset(c,p),
                     'download_url': f'{self.public_url}/v1/download/{grant}',
                     'download_expires_in': 120,

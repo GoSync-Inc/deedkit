@@ -7,7 +7,7 @@ a disk that is kept from filling (local_retention.py). No cloud, no external arc
 
   personal_background.py            set up and start what is missing
   personal_background.py --roles    only re-apply the role SQL of every role this database has (the updater's step)
-  personal_background.py --status   disk, files and how far the work is; changes nothing
+  personal_background.py --status   accounts, keys, disk, files, services and the last update; changes nothing
 
 DEEDKIT_BACKGROUND=off in private/personal-update.env keeps the updater from running it. A service the owner set up by hand (its DSN or
 its enrichment config already exists) keeps the owner's file.
@@ -238,7 +238,8 @@ def setup():
     for service in SERVICES:
         login(service)
     enable(first)
-    compose('up', '-d', '--build', *first)
+    for service in first:  # the cleanup first, and alone: nothing else may keep it from starting
+        compose('up', '-d', '--build', service)
     running = compose('ps', '--services', '--status', 'running').split()
     changed = adopt_disk_limits([s for s in running if s == 'telegram' or s.startswith('whatsapp')])
     if changed:
@@ -266,15 +267,67 @@ def setup():
     return f'running {", ".join([*done, "enricher-local"])}'
 
 
+def ago(seconds):
+    if seconds is None:
+        return 'never'
+    for size, name in ((86400, 'day'), (3600, 'hour'), (60, 'minute')):
+        if seconds >= size:
+            return f'{int(seconds//size)} {name}(s) ago'
+    return 'just now'
+
+
+def connections():
+    """One line per messenger account, then the access keys that ended or end soon."""
+    lines = []
+    # sql() splits its output on whitespace: join the document again before reading it.
+    accounts, keys = (json.loads(' '.join(sql(f"SELECT coalesce(json_agg(x),'[]') FROM ({query}) x;"))) for query in (
+        """SELECT a.id, h.status, h.detail_code AS reason, coalesce(l.expires_at>now(),false) AS live,
+            coalesce(c.waiting_since IS NOT NULL AND c.released_at IS NULL,false) AS waiting,
+            extract(epoch FROM now()-s.last_ingest_at) AS quiet
+            FROM accounts a JOIN account_policies p ON p.account=a.id LEFT JOIN collector_health h ON h.account=a.id
+            LEFT JOIN collector_leases l ON l.account=a.id LEFT JOIN session_claims c ON c.account=a.id
+            LEFT JOIN source_status s ON s.account=a.id WHERE p.enabled AND NOT a.synthetic ORDER BY a.id""",
+        f"""SELECT principal, id, floor(extract(epoch FROM expires_at-now())/86400) AS days FROM api_keys
+            WHERE NOT revoked AND expires_at BETWEEN now()-interval '{KEY_RENEW_DAYS} days' AND now()+interval '{KEY_RENEW_DAYS} days'
+            ORDER BY expires_at"""))
+    for account in accounts:
+        if account['live'] and account['status'] == 'receiving':
+            state = 'receiving'
+        elif account['waiting']:
+            state = 'NOT RECEIVING: the session is still claimed by another server or an earlier start of this one (COLLECTORS.md, Single host)'
+        elif account['status'] == 'receiving':  # the last word of a collector whose lease has run out
+            state = 'NOT RECEIVING: its collector is not running'
+        else:
+            state = f"NOT RECEIVING ({account['reason'] or 'never started'})"
+        lines.append(f"{account['id']}: {state}; last new data {ago(account['quiet'])}")
+    for key in keys:
+        if key['days'] < 0:
+            lines.append(f"Access key of {key['principal']} HAS ENDED; if it is still used, issue a new one (ACCESS.md)")
+        else:
+            lines.append(f"Access key of {key['principal']} ends in {key['days']} day(s); renew it with operator extend-key --key-id {key['id']} --days {KEY_DAYS}")
+    return lines
+
+
+def last_update():
+    path = Path(os.environ.get('DEEDKIT_UPDATE_LOG', '/var/log/deedkit-update.log'))
+    try:
+        return [f'Last update: {path.read_text().splitlines()[-1]}']
+    except (OSError, IndexError):
+        return ['Last update: no record; see docs/personal-install.md, section 8']
+
+
 def status():
-    raw = compose('exec', '-T', 'file-lifecycle', 'python', '-m', 'messaging_service.file_lifecycle', '--dsn-file',
-        '/run/secrets/database_url', '--local-only', '--status')
-    report = json.loads(raw)
     running = compose('ps', '--services', '--status', 'running').split()
     def gib(value): return f'{value/1024**3:.1f} GiB'
+    services = [f'{service}: '+('running' if service in running else 'NOT RUNNING') for service in SERVICES]
+    if 'file-lifecycle' not in running:
+        usage = shutil.disk_usage(HERE)
+        return '\n'.join([*connections(), f'Disk: {gib(usage.free)} free of {gib(usage.total)}; the cleanup is not running', *services, *last_update()])
+    report = json.loads(compose('exec', '-T', 'file-lifecycle', 'python', '-m', 'messaging_service.file_lifecycle', '--dsn-file',
+        '/run/secrets/database_url', '--local-only', '--status'))
     disk, files = report['disk'], report['originals']
     lines = [f"Disk: {gib(disk['free'])} free of {gib(disk['total'])}; originals are cleared below {gib(disk['target_free'])}"]
-    for state, label in (('resident', 'on this server'), ('evicted', 'cleared, words kept')):
+    for state, label in (('resident', 'on this server'), ('evicted', 'cleared from the disk')):
         if state in files:
             lines.append(f"Files {label}: {files[state]['files']} ({gib(files[state]['bytes'])})")
     for kind, label in (('speech', 'Speech'), ('text', 'Documents and pictures')):
@@ -282,8 +335,7 @@ def status():
         if work:
             days = f", about {max(1, round(work['waiting']/work['ready_last_day']))} day(s) at this pace" if work['waiting'] and work['ready_last_day'] else ''
             lines.append(f"{label}: {work['ready']} ready, {work['waiting']} waiting, {work['ready_last_day']} in the last day{days}")
-    lines += [f'{service}: '+('running' if service in running else 'NOT RUNNING') for service in SERVICES]
-    return '\n'.join(lines)
+    return '\n'.join([*connections(), *lines, *services, *last_update()])
 
 
 def main():
