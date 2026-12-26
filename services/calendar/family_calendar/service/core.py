@@ -108,6 +108,14 @@ class FamilyService(ProjectionMixin):
             raise CalendarError("not_found_or_forbidden")
         return dict(p, role=m["role"], member_version=m["version"])
 
+    def key_expired(self, key):
+        """Whether a refused key is valid in every way but its expiry: only its holder may learn that."""
+        return self.store.one(
+            "SELECT 1 AS expired FROM principals p JOIN memberships m USING(group_id,person_id) "
+            "WHERE p.key_hash=%s AND p.enabled AND m.enabled AND p.expires_at<=now()",
+            (hashlib.sha256(key.encode()).hexdigest(),),
+        ) is not None
+
     def authorize(self, key, calendar_ref, scope, *, principal_id=None):
         p, calendars = self._authorize_calendars(key, [calendar_ref], scope, principal_id=principal_id)
         return p, calendars[calendar_ref]

@@ -356,7 +356,9 @@ cache); and an access event pruned from the module journal would end the entitle
 fixed operation/outcome/error codes and at most 100 IDs of resources that were already allowed.
 It has no message body, search query, credentials, download grant,
 URL, unknown submitted ID or traceback. Rejected requests have an empty
-resource list. Operator mutations are marked separately.
+resource list. A key that is valid in every way but its expiry is refused with 401 `key_expired` and
+`next_action: ask_operator_to_issue_a_new_key`; an unknown, revoked or disabled key gets the same plain
+`unauthorized` whether or not it has expired. Operator mutations are marked separately.
 
 A successful ACK change/link issue and its audit are committed atomically. If writing the
 audit fails, the operation returns an error and rolls back. A rejected operation

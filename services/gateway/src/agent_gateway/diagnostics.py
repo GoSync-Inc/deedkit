@@ -155,7 +155,10 @@ def module_conditions(allowed, states, capabilities):
         try:
             caps = capabilities.get(module) or {}
             if states.get(module) != "ready":
-                unavailable.append({"module": module, "state": "unavailable", "reason": "backend_unavailable",
+                expired = caps.get("refusal") == "backend_key_expired"
+                unavailable.append({"module": module, "state": "unavailable",
+                                    "reason": "backend_key_expired" if expired else "backend_unavailable",
+                                    **({"next_action": BACKEND_KEY_STEP} if expired else {}),
                                     "module_manifest": None, "module_build": None, "required_by": sorted(by_module[module])})
                 continue
             builds[module] = build_summary(caps)
@@ -221,6 +224,17 @@ def module_health(modules, unavailable, capabilities):
         if words:
             result[module] = words
     return result
+
+
+# An expired backend key cannot be extended: the operator issues a new one and binds it in the gateway policy.
+BACKEND_KEY_STEP = "ask_operator_to_replace_backend_key"
+
+
+def backend_key_expired(module, value, header_request_id=None):
+    """The backend refused this principal's own key as expired; the caller's gateway key is valid (it was admitted)."""
+    request_id = failure_details(401, value, header_request_id).get("request_id")
+    return {"error": "backend_key_expired", "module": module, **({"request_id": request_id} if request_id else {}),
+            "retryable": False, "next_action": BACKEND_KEY_STEP}
 
 
 def failure_details(status, value, header_request_id=None):

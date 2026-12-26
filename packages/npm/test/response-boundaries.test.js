@@ -82,3 +82,9 @@ test('only a JSON object is a response: primitives and null are invalid', async 
     await assert.rejects(client.capabilities(), {code: 'invalid_response'}, body);
   }
 });
+
+// spec: ANYM-470
+test('an expired key reaches the caller by its own code', async () => {
+  const client = new AnyMsgClient({...options, fetch: async () => Response.json({error: 'key_expired'}, {status: 401})});
+  await assert.rejects(client.capabilities(), {code: 'key_expired', status: 401});
+});

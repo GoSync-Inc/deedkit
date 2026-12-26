@@ -286,3 +286,35 @@ def test_library_log_redaction_covers_lazy_loggers_and_exception_traces(caplog):
         assert record.levelno==logging.ERROR and record.exc_info is None and record.stack_info is None
         assert 'RuntimeError' in record.getMessage()
     assert 'PRIVATE_' not in caplog.text
+
+
+# spec: ANYM-470
+def test_only_the_holder_of_an_otherwise_valid_key_learns_that_it_expired(seeded):
+    store, _, _ = seeded
+    token = store.issue_key('expiring-agent', ['telegram-demo'])
+    key = store.capabilities(token)['credential_id']
+    grant = store.get_attachment(token, 'demo-file-1')['download_url'].rsplit('/', 1)[-1]
+    def change(statement):
+        with store.pool.connection() as c: c.execute(statement, (key,))
+    change("UPDATE api_keys SET expires_at=clock_timestamp()-interval '1 second' WHERE id=%s")
+    with TestClient(create_app(store, ['testserver'])) as client:
+        def ask(bearer):
+            answer = client.post('/v1/search', json={'query': ''}, headers={'Authorization': 'Bearer ' + bearer})
+            assert answer.status_code == 401 and answer.headers['WWW-Authenticate'].startswith('Bearer')
+            return {k: v for k, v in answer.json().items() if k != 'request_id'}
+        assert ask(token) == {'error': 'key_expired', 'retryable': False,
+                              'next_action': 'ask_operator_to_issue_a_new_key'}
+        plain = ask('x' * 43)
+        assert plain == {'error': 'unauthorized', 'retryable': False, 'next_action': 'check_parameters'}
+        # A download link of the expired key stays a plain not_found, and the refusal is audited by its own code.
+        with pytest.raises(APIError, match='^not_found$'): store.download(grant)
+        assert store.audit_tail('expiring-agent', 2)[0]['error_code'] in ('key_expired', 'not_found')
+        with store.pool.connection() as c:
+            assert c.execute("SELECT 1 FROM audit_log WHERE error_code='key_expired' LIMIT 1").fetchone()
+        # Expired and disabled, or expired and revoked: the same body as an unknown key.
+        store.set_access('expiring-agent', enabled=False)
+        assert ask(token) == plain
+        store.set_access('expiring-agent', enabled=True)
+        assert ask(token)['error'] == 'key_expired'
+        change('UPDATE api_keys SET revoked=true WHERE id=%s')
+        assert ask(token) == plain

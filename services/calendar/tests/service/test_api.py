@@ -44,6 +44,25 @@ def test_agent_cannot_change_roles_or_create_credentials(household):
             assert c.post(route, json={}, headers={"Authorization": "Bearer " + key}).status_code == 404
 
 
+# spec: ANYM-423
+def test_only_the_holder_of_an_otherwise_valid_key_learns_that_it_expired(household):
+    c, key = client(household)
+    with c:
+        def ask(bearer):
+            answer = c.post("/v1/calendars", json={}, headers={"Authorization": "Bearer " + bearer})
+            return answer.status_code, answer.json()
+
+        assert ask(key)[0] == 200
+        household.query("UPDATE principals SET expires_at=now()-interval '1 second' WHERE id='agent'")
+        assert ask(key) == (401, {"error": "key_expired", "next_action": "ask_operator_to_issue_a_new_key"})
+        assert ask("unknown-key") == (401, {"error": "unauthorized"})
+        household.query("UPDATE memberships SET enabled=false WHERE person_id='adult-a'")
+        assert ask(key) == (401, {"error": "unauthorized"})
+        household.query("UPDATE memberships SET enabled=true WHERE person_id='adult-a'")
+        household.query("UPDATE principals SET enabled=false WHERE id='agent'")
+        assert ask(key) == (401, {"error": "unauthorized"})
+
+
 def test_missing_auth_and_foreign_origin_are_rejected(household):
     c, key = client(household)
     with c:
