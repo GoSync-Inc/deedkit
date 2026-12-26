@@ -9,6 +9,7 @@ from messaging_service.message_queries import search
 from messaging_service.search_query import compile_query
 
 
+# spec: ANYM-665
 @pytest.mark.parametrize('mode', ['all', 'phrase'])
 @pytest.mark.parametrize('name,text,found', [
     ('scan.pdf', 'the harbour contract is signed', True),
@@ -17,7 +18,6 @@ from messaging_service.search_query import compile_query
     ('harbour.pdf', 'only the contract is in the text', False),  # one word from each: not a text match
     ('Договоры гавани.pdf', 'договор гавань', False),            # stems count as the words they come from
 ])
-# spec: ANYM-665
 def test_text_recheck_is_skipped_only_when_the_header_holds_no_query_word(database, mode, name, text, found):
     query = 'договорами гавани' if 'гавани' in name else 'harbour contract'
     plan = compile_query(query, mode, 'auto')
