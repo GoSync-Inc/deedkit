@@ -136,6 +136,45 @@ def test_a_telegram_file_that_can_no_longer_be_requested_is_an_only_copy(archive
 
 
 # spec: ANYM-1016
+@pytest.mark.parametrize('chat,kind,kept',[('100','channel',True),('','user',True),('','channel',False),('200','user',False)])
+def test_a_deletion_recorded_but_not_applied_makes_a_telegram_file_an_only_copy(archive,monkeypatch,chat,kind,kept):
+    _,s,_,_=archive;disk(monkeypatch,free=5*GIB)
+    _,blob=original(archive,'video/mp4',text='')
+    with s.pool.connection() as c:
+        c.execute("INSERT INTO collector_chats(account,provider_chat,peer_kind) VALUES('retention-telegram','100',%s)",(kind,))
+        c.execute("INSERT INTO provider_tombstones VALUES('retention-telegram',%s,'one',now())",(chat,))
+    assert retain(s)['reasons']==({'only_copy':1} if kept else {}) and (s.files/blob.digest).exists() is kept
+
+
+# spec: ANYM-1016
+def test_a_voice_note_that_failed_under_an_older_speech_profile_waits_for_the_new_one(archive,monkeypatch):
+    _,s,_,_=archive;disk(monkeypatch,free=10*GIB)
+    old,_=original(archive,'audio/ogg',failed=3)
+    new,_=original(archive,'audio/ogg',mid='done',days=0,transcript='Synthetic words')
+    with s.pool.connection() as c:
+        c.execute("UPDATE attachment_enrichment SET profile_hash=repeat('a',64) WHERE attachment=%s",(old,))
+        c.execute("UPDATE attachment_enrichment SET profile_hash=repeat('b',64),indexed_at=now() WHERE attachment=%s",(new,))
+    assert retain(s)['reasons']=={'processing_pending':1}
+    with s.pool.connection() as c:c.execute("UPDATE attachment_enrichment SET profile_hash=repeat('b',64)")
+    assert retain(s)['evicted']==1
+
+
+# spec: ANYM-1016
+def test_a_worker_that_starts_during_a_pass_ends_the_emergency(archive,monkeypatch):
+    from messaging_service.local_retention import LocalRetention
+    _,s,_,_=archive;disk(monkeypatch,free=5*GIB)
+    first,_=original(archive,'image/jpeg');original(archive,'image/jpeg',mid='two')
+    waiting=lambda:LocalRetention(s).status()['work']['text']['waiting']
+    before=waiting();mark=LocalRetention._mark_evicted
+    def started(c,row):
+        mark(c,row);c.execute('UPDATE attachment_text SET indexed_at=clock_timestamp() WHERE attachment=%s',(first,))
+    monkeypatch.setattr(LocalRetention,'_mark_evicted',staticmethod(started))
+    report=retain(s)
+    assert report['evicted']==1 and report['reasons']=={'processing_pending':1}
+    assert waiting()==before-1  # the evicted one is not work a worker can do
+
+
+# spec: ANYM-1016
 def test_the_same_bytes_in_whatsapp_and_telegram_are_kept(archive,monkeypatch):
     _,s,_,_=archive;disk(monkeypatch,free=5*GIB)
     original(archive,'video/mp4',text='',payload=b'Synthetic shared')

@@ -102,6 +102,30 @@ def test_discarding_never_loses_the_only_copy_or_an_unprocessed_file(archive, ag
 
 
 # spec: ANYM-1017
+def test_a_key_cannot_undo_a_keep_for_a_chat_it_cannot_read(archive, agent):
+    s, key = agent
+    mine, blob = original(archive, 'audio/ogg', transcript='Synthetic words', payload=b'Synthetic shared')
+    theirs, _ = original(archive, 'audio/ogg', platform='whatsapp', transcript='Synthetic words', payload=b'Synthetic shared')
+    assert s.request_file_download(key(), mine, 'keep')['retention']['state'] == 'keep'
+    for choice in ('discard', 'normal'):
+        assert s.request_file_download(key('whatsapp'), theirs, choice)['retention']['state'] == 'shared'
+    assert residency(s, blob.digest)['pinned'] is True and retain(s)['evicted'] == 0
+    both = s.issue_key('keeping-both', ['retention-telegram', 'retention-whatsapp'], permissions=['read', 'download'], key_permissions=['read', 'download'])
+    assert s.request_file_download(both, theirs, 'normal')['retention']['state'] == 'normal'
+    assert residency(s, blob.digest)['pinned'] is False
+
+
+# spec: ANYM-1017
+def test_normal_after_discard_gives_the_file_its_full_time_again(archive, agent, monkeypatch):
+    s, key = agent
+    disk(monkeypatch, free=60*GIB)
+    photo, blob = original(archive, 'image/jpeg', days=0, text='Synthetic sign')
+    s.request_file_download(key(), photo, 'discard')
+    s.request_file_download(key(), photo, 'normal')
+    assert retain(s)['evicted'] == 0 and (s.files/blob.digest).exists()
+
+
+# spec: ANYM-1017
 def test_reading_a_discarded_file_cancels_the_discard(archive, agent):
     s, key = agent
     fid, blob = original(archive, 'application/pdf', text='Synthetic contract')

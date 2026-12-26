@@ -48,7 +48,8 @@ evicted one is fetched now, and one never downloaded answers `after_download` (r
 `normal` takes the pin off, an operator's too. `discard` makes the original due at the next pass; every other
 protection still decides, and the next read cancels it. `normal` and `discard` start no download. Kept files share
 a tenth of the disk that holds the originals; past it the answer is `limit_reached`, nothing changes, and
-`kept_files` lists the 20 largest ones the key may read. `get_attachment` shows `kept: true`. Until the current
+`kept_files` lists the 20 largest ones the key may read. When the same bytes are also in a chat the key cannot read,
+`normal` and `discard` change nothing and answer `shared`. `get_attachment` shows `kept: true`. Until the current
 `gateway_role.sql` is applied the answer is `unavailable`.
 
 Residency belongs to shared SHA-256 bytes, while descriptions and source links

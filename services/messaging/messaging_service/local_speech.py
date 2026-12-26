@@ -13,18 +13,18 @@ THREADS=2
 
 
 def russian_segments(engine,path,directory):
-    """Segments of a Russian recording, or None when Whisper hears another language."""
+    """(segments, decoded seconds) of a Russian recording; None for the segments when Whisper hears another language."""
     from faster_whisper import decode_audio
     audio=decode_audio(str(path),sampling_rate=SAMPLE_RATE)
-    if engine.detect_language(audio[:LANGUAGE_SECONDS*SAMPLE_RATE])[0]!='ru':return None
+    seconds=len(audio)/SAMPLE_RATE
+    if engine.detect_language(audio[:LANGUAGE_SECONDS*SAMPLE_RATE])[0]!='ru':return None,seconds
     import onnx_asr
     import onnxruntime
     options=onnxruntime.SessionOptions()
     options.intra_op_num_threads=THREADS;options.inter_op_num_threads=1
     settings={'providers':['CPUExecutionProvider'],'sess_options':options}
     model=onnx_asr.load_model('gigaam-v3-e2e-rnnt',path=directory,quantization='int8',**settings)
-    seconds=len(audio)/SAMPLE_RATE
     if seconds<=VAD_ABOVE_SECONDS:
-        return [SimpleNamespace(start=0.0,end=seconds,text=str(model.recognize(audio,sample_rate=SAMPLE_RATE)))]
+        return [SimpleNamespace(start=0.0,end=seconds,text=str(model.recognize(audio,sample_rate=SAMPLE_RATE)))],seconds
     vad=onnx_asr.load_vad('silero',path=directory,**settings)
-    return model.with_vad(vad).recognize(audio,sample_rate=SAMPLE_RATE)
+    return model.with_vad(vad).recognize(audio,sample_rate=SAMPLE_RATE),seconds

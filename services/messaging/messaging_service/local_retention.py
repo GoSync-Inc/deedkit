@@ -14,7 +14,8 @@ target everything the rule allows leaves after a day, until the target is met. W
 
 A disk that filled up before processing ever ran would wait for itself: processing needs room to start, and unprocessed
 files do not leave. So below STUCK_FREE_BYTES a kind of file whose worker finished nothing for a day also leaves
-unprocessed, but only what Telegram can send again.
+unprocessed, but only what Telegram can send again. A deletion the collector has recorded but not applied yet makes a
+Telegram file an only copy.
 """
 import shutil
 
@@ -26,12 +27,12 @@ from .media_retry import MEDIA_MAX_ATTEMPTS
 
 IDLE_DAYS=7
 SHORT_IDLE_DAYS=1
-STUCK_FREE_BYTES=7*1024**3  # above BUILD_FREE_BYTES of deploy/personal_background.py, so that processing can then start
+STUCK_FREE_BYTES=6*1024**3  # BUILD_FREE_BYTES of deploy/personal_background.py: from here on processing can start
 
 AUDIO=audio_mime('a.mime')
 # Work the indexer or the speech worker will still do by itself; a failure they no longer retry does not wait.
 PENDING='(CASE WHEN '+AUDIO+""" THEN (coalesce(e.state,'unconfigured') IN ('unconfigured','queued','leased')
-        OR e.state='failed' AND e.attempts<3 AND coalesce(e.error_code,'')<>ALL(%(final)s))
+        OR e.state='failed' AND (e.attempts<3 OR %(profile)s::text IS NOT NULL AND e.profile_hash IS DISTINCT FROM %(profile)s) AND coalesce(e.error_code,'')<>ALL(%(final)s))
         AND NOT """+DESCRIPTION_SKIPPED+"""
     ELSE coalesce(f.state,'queued') IN ('queued','leased') END AND NOT """+RECOGNITION_WITHHELD+')'
 TRANSCRIBED='('+AUDIO+""" AND coalesce(e.state='ready' AND e.kind='audio' AND e.source_digest=a.digest
@@ -45,11 +46,32 @@ EXTRACTED='(NOT '+AUDIO+""" AND left(a.mime,6) NOT IN ('image/','video/') AND co
 REFETCHABLE="""EXISTS(SELECT FROM media_jobs j JOIN accounts ac ON ac.id=m.account JOIN account_policies p ON p.account=m.account
     JOIN chats ch ON ch.id=m.chat WHERE j.id=a.id AND j.state='ready' AND j.attempts<%(attempts)s
     AND ac.platform='telegram' AND p.enabled AND NOT ch.provider_chat=ANY(p.exclude_chats)
-    AND (p.discover_chats OR ch.provider_chat=ANY(p.include_chats)))"""
+    AND (p.discover_chats OR ch.provider_chat=ANY(p.include_chats))
+    AND NOT EXISTS(SELECT FROM provider_tombstones t WHERE t.account=m.account AND t.provider_id=m.provider_id
+        AND (t.provider_chat=ch.provider_chat OR t.provider_chat='' AND EXISTS(SELECT FROM collector_chats cc
+            WHERE cc.account=t.account AND cc.provider_chat=ch.provider_chat AND cc.peer_kind IN ('user','chat')))))"""
 
 
 class LocalRetention(LifecycleWorker):
-    idle_workers={'audio_idle':False,'text_idle':False}
+    @staticmethod
+    def _chat_policy(c,digest):
+        return False  # the rule of a cold archive; skipping it saves a scan of the chats for every file
+
+    profile=None
+
+    @staticmethod
+    def _profile(c):
+        """The speech profile now in use: the worker tries a file again that failed under another one."""
+        row=c.execute('''SELECT profile_hash FROM attachment_enrichment WHERE kind='audio' AND state='ready' AND profile_hash IS NOT NULL
+            ORDER BY indexed_at DESC NULLS LAST LIMIT 1''').fetchone()
+        return row and row['profile_hash']
+
+    @staticmethod
+    def _idle(c):
+        """Which workers finished nothing for a day; asked again for every file, one may have started meanwhile."""
+        return dict(c.execute('''SELECT
+            NOT EXISTS(SELECT FROM attachment_enrichment WHERE indexed_at>now()-interval '1 day') AS audio_idle,
+            NOT EXISTS(SELECT FROM attachment_text WHERE indexed_at>now()-interval '1 day') AS text_idle''').fetchone())
 
     def _disk(self):
         usage=shutil.disk_usage(self.store.files)
@@ -70,14 +92,14 @@ class LocalRetention(LifecycleWorker):
         return None if old else 'recently_requested'
 
     def _retained(self,c,row,rows,chat):
-        disk=self._disk();stuck=disk['free']<min(STUCK_FREE_BYTES,disk['target_free'])
+        idle=self._idle(c) if self._disk()['free']<STUCK_FREE_BYTES else {'audio_idle':False,'text_idle':False}
         state=c.execute('SELECT bool_or('+PENDING+' AND NOT CASE WHEN '+AUDIO+' THEN %(audio_idle)s ELSE %(text_idle)s END) AS pending,bool_and(('+TRANSCRIBED+' OR '+EXTRACTED+') AND '+REFETCHABLE+') AS worded,'
             +'bool_and('+TRANSCRIBED+' OR '+REFETCHABLE+''') AS spare
             FROM attachments a JOIN messages m ON m.id=a.message
             LEFT JOIN attachment_text f ON f.attachment=a.id LEFT JOIN attachment_enrichment e ON e.attachment=a.id
             WHERE a.digest=%(digest)s AND a.active AND NOT m.deleted''',
             {'digest':row['digest'],'final':list(FINAL_LIMIT_CODES),'attempts':MEDIA_MAX_ATTEMPTS,
-             **{kind:stuck and idle for kind,idle in self.idle_workers.items()}}).fetchone()
+             'profile':self.profile,**idle}).fetchone()
         if state['pending']:return 'processing_pending'
         if not state['spare']:return 'only_copy'
         if state['worded'] or self._short():return None
@@ -85,10 +107,7 @@ class LocalRetention(LifecycleWorker):
         return None if discarded else 'space_available'
 
     def run_once(self,**options):
-        with self.store.pool.connection() as c:
-            self.idle_workers=dict(c.execute('''SELECT
-                NOT EXISTS(SELECT FROM attachment_enrichment WHERE indexed_at>now()-interval '1 day') AS audio_idle,
-                NOT EXISTS(SELECT FROM attachment_text WHERE indexed_at>now()-interval '1 day') AS text_idle''').fetchone())
+        with self.store.pool.connection() as c:self.profile=self._profile(c)
         return {**super().run_once(**options),'cold_copy_required':False,'disk':self._disk()}
 
     def status(self):
@@ -98,11 +117,12 @@ class LocalRetention(LifecycleWorker):
             originals={r['state']:{'files':r['files'],'bytes':int(r['bytes'])} for r in c.execute(
                 'SELECT state,count(*) AS files,sum(bytes) AS bytes FROM attachment_residency GROUP BY state').fetchall()}
             work=c.execute('SELECT CASE WHEN '+AUDIO+''' THEN 'speech' ELSE 'text' END AS kind,
-                count(*) FILTER(WHERE '''+PENDING+''') AS waiting,
+                count(*) FILTER(WHERE '''+PENDING+''' AND coalesce(r.state,'resident')<>'evicted') AS waiting,
                 count(*) FILTER(WHERE CASE WHEN '''+AUDIO+''' THEN e.state='ready' ELSE f.state='ready' END) AS ready,
                 count(*) FILTER(WHERE CASE WHEN '''+AUDIO+''' THEN e.state='ready' AND e.indexed_at>now()-interval '1 day'
                     ELSE f.state='ready' AND f.indexed_at>now()-interval '1 day' END) AS ready_last_day
                 FROM attachments a JOIN messages m ON m.id=a.message
                 LEFT JOIN attachment_text f ON f.attachment=a.id LEFT JOIN attachment_enrichment e ON e.attachment=a.id
-                WHERE a.active AND NOT m.deleted GROUP BY 1''',{'final':list(FINAL_LIMIT_CODES)}).fetchall()
+                LEFT JOIN attachment_residency r ON r.digest=a.digest
+                WHERE a.active AND NOT m.deleted GROUP BY 1''',{'final':list(FINAL_LIMIT_CODES),'profile':self._profile(c)}).fetchall()
         return {'disk':self._disk(),'originals':originals,'work':{r.pop('kind'):r for r in map(dict,work)}}

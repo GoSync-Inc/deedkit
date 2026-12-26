@@ -238,7 +238,8 @@ def setup():
     for service in SERVICES:
         login(service)
     enable(first)
-    compose('up', '-d', '--build', *first)
+    for service in first:  # the cleanup first, and alone: nothing else may keep it from starting
+        compose('up', '-d', '--build', service)
     running = compose('ps', '--services', '--status', 'running').split()
     changed = adopt_disk_limits([s for s in running if s == 'telegram' or s.startswith('whatsapp')])
     if changed:
@@ -300,8 +301,10 @@ def connections():
             state = f"NOT RECEIVING ({account['reason'] or 'never started'})"
         lines.append(f"{account['id']}: {state}; last new data {ago(account['quiet'])}")
     for key in keys:
-        when = 'HAS ENDED' if key['days'] < 0 else f"ends in {key['days']} day(s)"
-        lines.append(f"Access key of {key['principal']} {when}; renew it with operator extend-key --key-id {key['id']} --days {KEY_DAYS}")
+        if key['days'] < 0:
+            lines.append(f"Access key of {key['principal']} HAS ENDED; if it is still used, issue a new one (ACCESS.md)")
+        else:
+            lines.append(f"Access key of {key['principal']} ends in {key['days']} day(s); renew it with operator extend-key --key-id {key['id']} --days {KEY_DAYS}")
     return lines
 
 
@@ -314,14 +317,17 @@ def last_update():
 
 
 def status():
-    raw = compose('exec', '-T', 'file-lifecycle', 'python', '-m', 'messaging_service.file_lifecycle', '--dsn-file',
-        '/run/secrets/database_url', '--local-only', '--status')
-    report = json.loads(raw)
     running = compose('ps', '--services', '--status', 'running').split()
     def gib(value): return f'{value/1024**3:.1f} GiB'
+    services = [f'{service}: '+('running' if service in running else 'NOT RUNNING') for service in SERVICES]
+    if 'file-lifecycle' not in running:
+        usage = shutil.disk_usage(HERE)
+        return '\n'.join([*connections(), f'Disk: {gib(usage.free)} free of {gib(usage.total)}; the cleanup is not running', *services, *last_update()])
+    report = json.loads(compose('exec', '-T', 'file-lifecycle', 'python', '-m', 'messaging_service.file_lifecycle', '--dsn-file',
+        '/run/secrets/database_url', '--local-only', '--status'))
     disk, files = report['disk'], report['originals']
     lines = [f"Disk: {gib(disk['free'])} free of {gib(disk['total'])}; originals are cleared below {gib(disk['target_free'])}"]
-    for state, label in (('resident', 'on this server'), ('evicted', 'cleared, words kept')):
+    for state, label in (('resident', 'on this server'), ('evicted', 'cleared from the disk')):
         if state in files:
             lines.append(f"Files {label}: {files[state]['files']} ({gib(files[state]['bytes'])})")
     for kind, label in (('speech', 'Speech'), ('text', 'Documents and pictures')):
@@ -329,8 +335,7 @@ def status():
         if work:
             days = f", about {max(1, round(work['waiting']/work['ready_last_day']))} day(s) at this pace" if work['waiting'] and work['ready_last_day'] else ''
             lines.append(f"{label}: {work['ready']} ready, {work['waiting']} waiting, {work['ready_last_day']} in the last day{days}")
-    lines += [f'{service}: '+('running' if service in running else 'NOT RUNNING') for service in SERVICES]
-    return '\n'.join([*connections(), *lines, *last_update()])
+    return '\n'.join([*connections(), *lines, *services, *last_update()])
 
 
 def main():

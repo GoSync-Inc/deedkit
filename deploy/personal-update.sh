@@ -12,7 +12,8 @@
 #   1 refuse a modified checkout (tracked files)   2 fetch, pick target, require a fast-forward
 #   3 local pg_dump of each database (the only "backup" of this lite path: a cheap rollback for a bad migration).
 #     One dump per database is pinned (dump/<name>/pinned/): the one taken before the last successful update, or
-#     before the very first run; it never rotates. The other dumps rotate, newest KEEP kept.
+#     before the very first run; it never rotates. The other dumps rotate, newest KEEP kept. The dump taken before a
+#     migration also stays in dump/<name>/unfinished/ until an update succeeds, however many attempts that takes.
 #     A target SHA whose update failed is skipped (no retry, no new dump) until a newer one appears, or for
 #     DEEDKIT_RETRY_DAYS (default 7); delete <dumpdir>/failed-sha to retry at once.
 #   4 check out the target   5 build images   6 migrate + re-apply role SQL   7 docker compose up -d
@@ -49,6 +50,7 @@ main() {
   for tool in git docker flock curl python3; do command -v "$tool" >/dev/null || { say failed "missing $tool"; return 1; }; done
   exec 9>"$DUMPS/.lock" || { say failed "cannot write $DUMPS"; return 1; }
   flock -n 9 || { say skipped "another update is running"; return 0; }
+  rm -f "$DUMPS"/messaging/*.partial "$DUMPS"/calendar/*.partial   # of a run that was killed; this one holds the lock
   cd "$repo" || { say failed "no checkout at $repo"; return 1; }
 
   # 1. clean checkout (untracked files such as deploy/private and .env are fine)
@@ -82,6 +84,7 @@ main() {
   fi
   : > "$ERR" 2>/dev/null
   cd "$repo/deploy" || return 1
+  resume   # an earlier run may have stopped while it replaced containers: a missing service must not be forgotten below
   local msg gw cal
   msg=$(docker compose ps -aq db 2>/dev/null); gw=$(docker compose -f compose.gateway.yaml ps -aq gateway 2>/dev/null)
   cal=$(docker compose -f compose.calendar.yaml ps -aq calendar-api 2>/dev/null)
@@ -94,7 +97,7 @@ main() {
   done
   free=$(df -Pm "$DUMPS" | awk 'NR==2{print $4}')
   # The disk cleanup is part of the background work: without it a full disk would refuse every later update too.
-  [ "${free:-0}" -ge "$need" ] || { background; say failed "less than ${need} MB free in $DUMPS$BACKGROUND"; return 1; }
+  [ "${free:-0}" -ge "$need" ] || { background; say failed "less than ${need} MB free in $DUMPS (now ${free:-0})$BACKGROUND"; return 1; }
 
   # 3. local dumps
   if [ -n "$msg" ]; then dump messaging "" db probe_owner messaging_probe || return 1; fi
@@ -108,18 +111,20 @@ main() {
 
   # 6. migrations and roles run on the new image while the old containers still serve
   # A failure up to here reverts the checkout to the old commit and marks the target as failed (see the header).
+  hold_dumps || { revert; say failed "cannot keep the dumps for a rollback; old containers untouched"; return 1; }
   if [ -n "$msg" ]; then migrate_messaging || { revert; return 1; }; fi
   if [ -n "$cal" ]; then migrate_calendar || { revert; return 1; }; fi
 
   # 7-8. replace containers, then wait for health (collectors restart: their provider sessions reconnect)
   # Only services that are running now are brought up: a calendar worker you never started, or a collector you stopped on purpose, stays off.
+  remember messaging; remember gateway -f compose.gateway.yaml; remember calendar -f compose.calendar.yaml
   [ -z "$msg" ] || up_existing messaging || return 1
   [ -z "$cal" ] || up_existing calendar -f compose.calendar.yaml || return 1
   [ -z "$gw" ] || up_existing gateway -f compose.gateway.yaml || return 1
   [ -z "$msg" ] || wait_healthy messaging || return 1
   [ -z "$cal" ] || wait_healthy calendar -f compose.calendar.yaml || return 1
   [ -z "$gw" ] || wait_healthy gateway -f compose.gateway.yaml || return 1
-  pin_success; rm -f "$DUMPS/failed-sha"
+  pin_success; rm -f "$DUMPS/failed-sha" "$DUMPS"/services-*
   free_own
   background
   say ok "updated$BACKGROUND"
@@ -128,14 +133,35 @@ main() {
 revert() { git checkout --quiet --detach "$FROM"; }
 
 uptodate_check() {  # uptodate_check <reason> [result]: nothing to update; still report a stack that is not running healthy
-  local reason=$1 result=${2:-uptodate} WAIT=30
   cd "$REPO/deploy" || return 1
+  resume || { say failed "a service of an unfinished update does not start; details in $ERR"; return 1; }
+  local reason=$1 result=${2:-uptodate} WAIT=30
   free_own
   background
   if [ -n "$(docker compose ps -aq db 2>/dev/null)" ]; then wait_healthy messaging || return 1; fi
   if [ -n "$(docker compose -f compose.calendar.yaml ps -aq calendar-api 2>/dev/null)" ]; then wait_healthy calendar -f compose.calendar.yaml || return 1; fi
   if [ -n "$(docker compose -f compose.gateway.yaml ps -aq gateway 2>/dev/null)" ]; then wait_healthy gateway -f compose.gateway.yaml || return 1; fi
+  rm -f "$DUMPS"/services-*
   say "$result" "$reason$BACKGROUND"
+}
+
+remember() {  # remember <stack> [compose args]: what runs before containers are replaced, until the update has succeeded
+  local file=$DUMPS/services-$1; shift
+  { docker compose "$@" ps --services; cat "$file"; } 2>/dev/null | sort -u > "$file.new"
+  if [ -s "$file.new" ]; then mv "$file.new" "$file"; else rm -f "$file.new"; fi
+}
+
+resume() {  # start what remember() noted and an interrupted replacement took away
+  local stack file services rc=0
+  for stack in messaging calendar gateway; do
+    file=$DUMPS/services-$stack
+    [ -s "$file" ] || continue
+    services=$(tr '\n' ' ' < "$file")
+    case $stack in messaging) set -- ;; *) set -- -f "compose.$stack.yaml" ;; esac
+    # shellcheck disable=SC2086
+    docker compose "$@" up -d $services >>"$ERR" 2>&1 || rc=1
+  done
+  return $rc
 }
 
 background() {  # sets BACKGROUND, the summary's last words; roles are re-applied even with background work off
@@ -185,13 +211,16 @@ sys.exit(0 if ok else 1)'
 }
 
 dump() {  # dump <name> "<compose -f args>" <service> <user> <db>
-  local name=$1 args=$2 svc=$3 user=$4 db=$5 dir out
+  local name=$1 args=$2 svc=$3 user=$4 db=$5 dir out room
   dir=$DUMPS/$name; mkdir -p -m 700 "$dir"
   out=$dir/$name-$(date -u +%Y%m%dT%H%M%SZ)-${FROM:0:12}.dump
+  room=$(( $(df -Pm "$dir" | awk 'NR==2{print $4}') - MIN_MB ))   # the first dump's size is unknown: it stops at the reserve
+  [ "$room" -gt 0 ] || room=1
   # shellcheck disable=SC2086
-  if ! (umask 077; docker compose $args exec -T "$svc" pg_dump -U "$user" -d "$db" -Fc > "$out.partial" 2>/dev/null) || [ ! -s "$out.partial" ] \
+  if ! (umask 077; docker compose $args exec -T "$svc" pg_dump -U "$user" -d "$db" -Fc 2>/dev/null | head -c "${room}M" > "$out.partial") || [ ! -s "$out.partial" ] \
+     || [ "$(wc -c < "$out.partial")" -ge $((room * 1048576)) ] \
      || ! docker compose $args exec -T "$svc" pg_restore --list < "$out.partial" >/dev/null 2>&1; then
-    rm -f "$out.partial"; say failed "pg_dump of $name failed; nothing changed"; return 1
+    rm -f "$out.partial"; background; say failed "pg_dump of $name failed or needs more than ${room} MB; nothing changed$BACKGROUND"; return 1
   fi
   mv "$out.partial" "$out"; DUMPED=$dir; DUMPFILES+=("$name:$out")
   # the first dump ever is the pinned one until an update succeeds
@@ -204,11 +233,20 @@ rotate() {  # newest $KEEP stay (a pinned dump is a hard link, so it survives ro
   ls -1t "$1"/*.dump 2>/dev/null | tail -n +"$((KEEP + 1))" | while read -r old; do rm -f "$old"; done
 }
 
+hold_dumps() {  # the first dump of an update that has not succeeded yet: later attempts must not rotate it away
+  local e name dir
+  for e in "${DUMPFILES[@]}"; do
+    name=${e%%:*}; dir=$DUMPS/$name/unfinished
+    mkdir -p -m 700 "$dir" || return 1
+    [ -n "$(find "$dir" -name '*.dump' | head -n 1)" ] || pin_file "${e#*:}" "$dir" || return 1
+  done
+}
+
 pin_success() {  # after a successful update the dumps taken before it become the pinned ones
   local e name out dir
   for e in "${DUMPFILES[@]}"; do
     name=${e%%:*}; out=${e#*:}; dir=$DUMPS/$name/pinned
-    pin_file "$out" "$dir"
+    pin_file "$out" "$dir" && rm -rf "$DUMPS/$name/unfinished"
   done
 }
 
