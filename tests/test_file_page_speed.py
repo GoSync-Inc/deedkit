@@ -55,3 +55,24 @@ def test_common_caption_word_does_not_collect_the_messages_without_a_file(seeded
     found, plans = page(s, key, query='quarterly', order='desc', limit=5)
     assert [i['attachment_id'] for i in found['items']] == ['att-' + str(n) for n in range(20, 15, -1)]
     assert sum(visited(plan, {'messages'}) for plan in plans) < 600, [scans(plan) for plan in plans]
+
+
+# spec: ANYM-579
+def test_word_in_many_files_picks_passages_for_its_page_only(seeded, monkeypatch):
+    from messaging_service import file_index
+    monkeypatch.setattr(file_index, '_retained_readable', lambda *_: True)
+    s, _, key = seeded
+    stored_files(s, files=400)
+    with s.pool.connection() as c:
+        c.execute("UPDATE attachment_text SET state='ready',text_content='quarterly figures' WHERE attachment LIKE 'att-%'")
+        c.execute("UPDATE attachment_text_chunks SET text_content='quarterly figures',end_offset=17 WHERE attachment LIKE 'att-%'")
+        for table in ('attachment_text', 'attachment_text_chunks'):
+            c.execute('ANALYZE ' + table)
+    after, seen = '', []
+    for _ in range(3):
+        found, plans = page(s, key, query='figures', order='desc', limit=5, after=after)
+        assert max(visited(plan, {'attachment_text_chunks'}) for plan in plans) < 600, [scans(plan) for plan in plans]
+        after = found['next_cursor']
+        seen += [i['attachment_id'] for i in found['items']]
+    assert seen == ['att-' + str(n) for n in range(400, 385, -1)]
+    assert page(s, key, query='figures', order='relevance', limit=5)[0]['items']

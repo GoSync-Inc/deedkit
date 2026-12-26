@@ -332,35 +332,12 @@ def _annotate(c, p, plan, items, query, visible=()):
             item.pop('excerpt_source')
 
 
-def caption_search(condition):
-    """The CTEs and candidate queries for the files whose message matches `condition`; it is used, with its parameters, twice."""
-    # A common word matches tens of thousands of messages without a file. Collect matches only until there is one for
-    # every eighth stored file; past that, reading the messages of the files is the smaller side. The planner cannot
-    # choose: it does not know the word. The first CTE is read lazily, so the limit also bounds its heap reads.
-    ctes = ['caption_matches AS MATERIALIZED (SELECT m.id FROM messages m CROSS JOIN search_query q WHERE NOT m.deleted AND ' + condition + ')',
-        "caption_limit AS MATERIALIZED (SELECT greatest(reltuples/8,200)::bigint AS n FROM pg_class WHERE oid='attachments'::regclass)",
-        'caption_candidates AS MATERIALIZED (SELECT id FROM caption_matches LIMIT (SELECT n+1 FROM caption_limit))']
-    # A join, not message=ANY(ARRAY(...)): an array from a subquery is compared linearly per row (ANYM-579).
-    return ctes, ['SELECT ca.id AS attachment FROM attachments ca JOIN caption_candidates cc ON cc.id=ca.message WHERE ca.active',
-        'SELECT ca.id FROM attachments ca JOIN messages m ON m.id=ca.message CROSS JOIN search_query q WHERE '
-        '(SELECT count(*) FROM caption_candidates)>(SELECT n FROM caption_limit) AND ca.active AND NOT m.deleted AND ' + condition]
-
-
-def date_page(conditions, ordering):
-    """The page of a list without filters, picked by date first instead of reading the message of every stored file and sorting.
-
-    The text row is a lateral probe because its six equal columns make the planner expect one file in all. Not for a
-    narrowed list: with few matching files the date walk could cross the whole archive."""
-    return ('page AS MATERIALIZED (SELECT a.id FROM messages m JOIN attachments a ON a.message=m.id '
-        'CROSS JOIN LATERAL (SELECT FROM attachment_text f WHERE f.attachment=a.id AND ' + CURRENT + ' OFFSET 0) f '
-        'WHERE a.active AND NOT m.deleted AND ' + ' AND '.join(conditions) + ' ORDER BY ' + ordering + ' LIMIT %s)')
-
-
 def search_files(store, c, p, query='', account='', chat='', sender='', from_time='',
                  to_time='', after='', limit=20, *, accounts=None, chats=None, senders=None,
                  query_mode='all', order='asc', before='', direction='', filename='',
                  search_language='auto',include_coverage=True, media_kind=None, ready=None):
     """Search file indexes and the current parent caption under message ACL."""
+    from .file_pages import MATCHING_FILE, caption_search, page_first
     from .store import APIError, bounded, date_bound, serial
     bounded(limit)
     if type(include_coverage) is not bool:raise APIError('invalid_filter')
@@ -438,7 +415,7 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
         # An InitPlan evaluates the candidate IDs before a passage lookup. A
         # plain inner join can still choose every attachment as its outer side,
         # even when the indexed candidate relation is empty.
-        clauses.append('a.id=ANY(ARRAY(SELECT attachment FROM file_candidates))')
+        clauses.append(MATCHING_FILE)
         # Both branches are authorized before selecting a best passage. Current
         # source keys fence stale/deleted/revised derivatives within this query.
         _, passage_scope_args = scope_filter(p, 'm')
@@ -524,11 +501,9 @@ def search_files(store, c, p, query='', account='', chat='', sender='', from_tim
             else '(' + ' OR '.join(READY_SQL[v] for v in readiness) + ')')
     sort = 'DESC' if order in ('desc', 'relevance') else 'ASC'
     ordering = ('rank DESC,' if order == 'relevance' else '') + 'm.sent_at ' + sort + ',m.id ' + sort + ',a.id ' + sort
-    page_args = []
-    if not any((query, filename, classes, readiness, account, chat, sender, direction, p['chat_ids'])) and accounts is chats is senders is None:
-        search_ctes.append(date_page(clauses[1:], ordering))
-        page_args = [*args, limit + 1]
-        clauses.append('a.id=ANY(ARRAY(SELECT id FROM page))')
+    plain = not any((query, filename, classes, readiness, account, chat, sender, direction, p['chat_ids'])) and accounts is chats is senders is None
+    page_ctes, clauses, page_args = page_first(clauses, args, search_join, passage_args, limit, sort, plain=plain, ranked=order == 'relevance')
+    search_ctes.extend(page_ctes)
     rows = c.execute('WITH ' + ','.join(search_ctes) + ' SELECT ' + COLUMNS + ',' + MEDIA_CLASS + ' AS media_class,' + ENRICH_COLUMNS + ',' + rank + ' AS rank,' + match +
         ' AS match_type,left(' + plan.snippet(snippet_text) + ',800) AS excerpt,' + extra_columns + ' ' + search_join +
         ' WHERE ' + ' AND '.join(clauses) + ' ORDER BY ' + ordering + ' LIMIT %s',
