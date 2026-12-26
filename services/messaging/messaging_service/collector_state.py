@@ -688,10 +688,20 @@ class CollectorState:
 
     def apply_tombstones(self,limit=100):
         with self.archive.store.pool.connection() as c:
-            # Provider IDs repeat across channels. Reject other chats before reading the
-            # current revision. Unmapped legacy chats still use the snapshot check.
+            # Provider IDs repeat across channels, so a deletion that names its chat probes that chat's
+            # unique key and only a deletion without a chat probes the ID in every chat. An unmapped legacy
+            # chat brings its own messages; the snapshot check below decides on them.
             # OFFSET 0 keeps each indexed probe correlated even under LIMIT.
             rows=c.execute('''WITH candidates AS MATERIALIZED (
+                SELECT m.id,m.revision,t.account,t.provider_chat,t.observed_at
+                FROM provider_tombstones t
+                JOIN chats ch ON ch.account=t.account AND ch.provider_chat=t.provider_chat
+                CROSS JOIN LATERAL (
+                    SELECT id,revision FROM messages
+                    WHERE account=t.account AND chat=ch.id AND provider_id=t.provider_id AND NOT deleted OFFSET 0
+                ) m
+                WHERE t.account=%(account)s
+                UNION ALL
                 SELECT m.id,m.revision,t.account,t.provider_chat,t.observed_at
                 FROM provider_tombstones t
                 CROSS JOIN LATERAL (
@@ -699,17 +709,25 @@ class CollectorState:
                     WHERE account=t.account AND provider_id=t.provider_id AND NOT deleted OFFSET 0
                 ) m
                 JOIN chats ch ON ch.account=t.account AND ch.id=m.chat
-                LEFT JOIN collector_chats cc ON cc.account=t.account AND cc.provider_chat=ch.provider_chat
-                WHERE t.account=%s AND (ch.provider_chat IS NULL OR t.provider_chat=ch.provider_chat
-                    OR (t.provider_chat='' AND cc.peer_kind IN ('user','chat')))
+                JOIN collector_chats cc ON cc.account=t.account AND cc.provider_chat=ch.provider_chat
+                WHERE t.account=%(account)s AND t.provider_chat='' AND cc.peer_kind IN ('user','chat')
+                UNION ALL
+                SELECT m.id,m.revision,t.account,t.provider_chat,t.observed_at
+                FROM chats ch
+                JOIN messages m ON m.account=ch.account AND m.chat=ch.id AND NOT m.deleted
+                JOIN provider_tombstones t ON t.account=ch.account AND t.provider_id=m.provider_id
+                WHERE ch.account=%(account)s AND ch.provider_chat IS NULL
             )
             SELECT r.snapshot,max(m.observed_at) AS deleted_at FROM candidates m
             CROSS JOIN LATERAL (
                 SELECT snapshot FROM message_revisions WHERE message=m.id AND revision=m.revision OFFSET 0
             ) r
-            JOIN collector_chats cc ON cc.account=m.account AND cc.provider_chat=r.snapshot->>'provider_chat'
+            CROSS JOIN LATERAL (
+                SELECT provider_chat,peer_kind FROM collector_chats
+                WHERE account=m.account AND provider_chat=r.snapshot->>'provider_chat' OFFSET 0
+            ) cc
             WHERE m.provider_chat=cc.provider_chat OR (m.provider_chat='' AND cc.peer_kind IN ('user','chat'))
-            GROUP BY m.id,r.snapshot LIMIT %s''', (self.account,limit)).fetchall()
+            GROUP BY m.id,r.snapshot LIMIT %(limit)s''', {'account':self.account,'limit':limit}).fetchall()
         self.tombstones_page_full=len(rows)>=limit # Read, not applied: the drain loops' next sweep (ANYM-789).
         applied=0
         for row in rows:
