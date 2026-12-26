@@ -94,7 +94,7 @@ def claimed_tool(prefix):
 OMITTED_WHEN_NONE = {'create_subscription':('chat_ids','sources','wake_rules','reply_to_send','delivery','feedback','module_sources','text_any','text_predicate'),
     'configure_subscription_delivery':('delivery_policy','endpoint_id'),
     'register_delivery_endpoint':('headers',),'update_delivery_endpoint':('new_secret','headers'),
-    'search_files':('media_kind','ready'),
+    'search_files':('media_kind','ready'),'request_file_download':('retention',),
     'search':('body_format',),'get_messages':('body_format',),'get_context':('body_format',),
     'list_delivery_attempts':('before',),
     'register_wake_target':('hourly_budget',),'update_wake_target':('thread','subscription_ids'),

@@ -21,10 +21,11 @@ def disk_plan(total_bytes):
     """Media limits for a server of this size: what "auto" means in a collector config and what local retention frees up to.
 
     A tenth of the disk (3 to 10 GiB) stays free of originals; retention starts at twice that, so downloads do not
-    reach their own floor. One day of prefetch per 10 GiB of disk, 3 to 30 days."""
+    reach their own floor. One day of prefetch per 10 GiB of disk, 3 to 30 days.
+    Files an agent marked to keep may take a tenth of the disk (file_keeping.py)."""
     gib=1024**3
     reserve=min(MEDIA_RESERVE_BYTES,max(3*gib,total_bytes//10))
-    return {'reserve':reserve,'live_reserve':reserve//2,'target_free':2*reserve,
+    return {'reserve':reserve,'live_reserve':reserve//2,'target_free':2*reserve,'keep_limit':total_bytes//10,
         'prefetch_days':min(30,max(3,total_bytes//(10*gib)))}
 
 
