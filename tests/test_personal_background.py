@@ -174,7 +174,7 @@ def updater(tmp_path):
     git('remote', 'add', 'origin', str(repo))
     stub = tmp_path/'bin'
     stub.mkdir()
-    (stub/'docker').write_text('#!/bin/sh\ncase "$*" in\n  *gateway*|*calendar*) ;;\n  "compose ps -aq"*) echo c1;;\n  inspect*) echo "running healthy";;\nesac\n')
+    (stub/'docker').write_text('#!/bin/sh\necho "$*" >> "$HOME/docker-calls"\ncase "$*" in\n  *gateway*|*calendar*) ;;\n  "compose ps -aq"*) echo c1;;\n  inspect*) echo "running healthy";;\nesac\n')
     (stub/'docker').chmod(0o755)
 
     def run(says, code, **settings):
@@ -182,7 +182,27 @@ def updater(tmp_path):
             'PATH': f"{stub}:{os.environ['PATH']}", 'HOME': str(tmp_path), 'DEEDKIT_TRACK': 'tag', 'DEEDKIT_DUMP_DIR': str(tmp_path/'dumps'),
             'DEEDKIT_UPDATE_LOG': str(tmp_path/'update.log'), 'STUB_SAYS': says, 'STUB_EXIT': str(code), **settings})
         return done.returncode, (tmp_path/'update.log').read_text().splitlines()[-1]
+    run.git = git
     return run
+
+
+# spec: ANYM-1016
+@pytest.mark.parametrize('newer', [False, True])
+def test_a_full_disk_is_freed_even_when_the_update_itself_has_no_room(updater, tmp_path, newer):
+    dumps = tmp_path/'dumps/messaging'
+    (dumps/'pinned').mkdir(parents=True)
+    for number, path in enumerate([dumps/'pinned/a.dump', dumps/'a.dump', dumps/'b.dump', dumps/'c.dump']):
+        path.write_text('synthetic')
+        os.utime(path, (number, number))
+    if newer:
+        updater.git('commit', '-q', '--allow-empty', '-m', 'newer')
+        updater.git('tag', 'v0.0.2')
+        updater.git('checkout', '-q', 'v0.0.1')
+    status, line = updater('running file-lifecycle', 0, DEEDKIT_DUMP_KEEP='1', DEEDKIT_MIN_FREE_MB='999999999')
+    assert (status, 'result=failed' in line, 'less than 1000000000 MB free' in line) == ((1, True, True) if newer else (0, False, False))
+    assert line.endswith('background: running file-lifecycle')
+    assert sorted(str(p.relative_to(dumps)) for p in dumps.rglob('*.dump')) == ['c.dump', 'pinned/a.dump']
+    assert 'image prune --force --filter label=com.docker.compose.project=' in (tmp_path/'docker-calls').read_text()
 
 
 # spec: ANYM-1016

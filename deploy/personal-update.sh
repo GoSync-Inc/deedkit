@@ -16,7 +16,7 @@
 #     A target SHA whose update failed is skipped (no retry, no new dump) until a newer one appears, or for
 #     DEEDKIT_RETRY_DAYS (default 7); delete <dumpdir>/failed-sha to retry at once.
 #   4 check out the target   5 build images   6 migrate + re-apply role SQL   7 docker compose up -d
-#   8 wait for health   9 remove this install's own replaced images   10 background work (personal_background.py:
+#   8 wait for health   9 remove this install's own replaced images and surplus dumps (also before step 3)   10 background work (personal_background.py:
 #     file processing, disk cleanup, key renewal; also when there is nothing to update). A failed step 10 is named in the
 #     summary and never fails the update.  Exactly one summary line per run goes to the log.
 #
@@ -81,20 +81,20 @@ main() {
     uptodate_check "target ${TO:0:12} failed on an earlier run (details in $ERR); skipped until a newer one appears, or ${RETRY} days, or delete $DUMPS/failed-sha" skipped; return $?
   fi
   : > "$ERR" 2>/dev/null
-  local free need=$MIN_MB name last
-  for name in messaging calendar; do   # the next dump is about as large as the last one
-    rotate "$DUMPS/$name"
-    last=$(ls -1t "$DUMPS/$name"/*.dump 2>/dev/null | head -n 1)
-    [ -z "$last" ] || need=$((need + $(du -m "$last" | cut -f1)))
-  done
-  free=$(df -Pm "$DUMPS" | awk 'NR==2{print $4}')
-  [ "${free:-0}" -ge "$need" ] || { say failed "less than ${need} MB free in $DUMPS"; return 1; }
-
   cd "$repo/deploy" || return 1
   local msg gw cal
   msg=$(docker compose ps -aq db 2>/dev/null); gw=$(docker compose -f compose.gateway.yaml ps -aq gateway 2>/dev/null)
   cal=$(docker compose -f compose.calendar.yaml ps -aq calendar-api 2>/dev/null)
   [ -n "$msg$gw$cal" ] || { say failed "no DeedKit containers found in $repo/deploy"; return 1; }
+  local free need=$MIN_MB name last
+  free_own
+  for name in messaging calendar; do   # the next dump is about as large as the last one
+    last=$(ls -1t "$DUMPS/$name"/*.dump 2>/dev/null | head -n 1)
+    [ -z "$last" ] || need=$((need + $(du -m "$last" | cut -f1)))
+  done
+  free=$(df -Pm "$DUMPS" | awk 'NR==2{print $4}')
+  # The disk cleanup is part of the background work: without it a full disk would refuse every later update too.
+  [ "${free:-0}" -ge "$need" ] || { background; say failed "less than ${need} MB free in $DUMPS$BACKGROUND"; return 1; }
 
   # 3. local dumps
   if [ -n "$msg" ]; then dump messaging "" db probe_owner messaging_probe || return 1; fi
@@ -120,7 +120,7 @@ main() {
   [ -z "$cal" ] || wait_healthy calendar -f compose.calendar.yaml || return 1
   [ -z "$gw" ] || wait_healthy gateway -f compose.gateway.yaml || return 1
   pin_success; rm -f "$DUMPS/failed-sha"
-  prune_own "$msg" "$cal" "$gw"
+  free_own
   background
   say ok "updated$BACKGROUND"
 }
@@ -130,6 +130,7 @@ revert() { git checkout --quiet --detach "$FROM"; }
 uptodate_check() {  # uptodate_check <reason> [result]: nothing to update; still report a stack that is not running healthy
   local reason=$1 result=${2:-uptodate} WAIT=30
   cd "$REPO/deploy" || return 1
+  free_own
   background
   if [ -n "$(docker compose ps -aq db 2>/dev/null)" ]; then wait_healthy messaging || return 1; fi
   if [ -n "$(docker compose -f compose.calendar.yaml ps -aq calendar-api 2>/dev/null)" ]; then wait_healthy calendar -f compose.calendar.yaml || return 1; fi
@@ -147,9 +148,11 @@ background() {  # sets BACKGROUND, the summary's last words; roles are re-applie
   if [ "$rc" -ne 0 ]; then BACKGROUND="; background FAILED: $out"; elif [ -n "$out" ]; then BACKGROUND="; background: $out"; fi
 }
 
-prune_own() {  # prune_own <container ids>: untagged images that builds of these Compose projects left behind
+free_own() {  # dumps beyond KEEP, and untagged images that builds of this install's Compose projects left behind
   local id project
-  for id in "$@"; do
+  rotate "$DUMPS/messaging"; rotate "$DUMPS/calendar"
+  for id in "$(docker compose ps -aq db 2>/dev/null)" "$(docker compose -f compose.calendar.yaml ps -aq calendar-api 2>/dev/null)" \
+      "$(docker compose -f compose.gateway.yaml ps -aq gateway 2>/dev/null)"; do
     [ -n "$id" ] || continue
     project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$id" 2>/dev/null)
     [ -z "$project" ] || docker image prune --force --filter "label=com.docker.compose.project=$project" >/dev/null 2>&1

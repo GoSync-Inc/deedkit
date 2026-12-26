@@ -9,6 +9,10 @@ when its processing is finished and it is not the only copy of its content:
 
 With enough free disk only files whose words are kept (transcripts, extracted documents) leave, after a week without a
 request. Below media_policy.disk_plan's target everything the rule allows leaves after a day, until the target is met.
+
+A disk that filled up before processing ever ran would wait for itself: processing needs room to start, and unprocessed
+files do not leave. So below STUCK_FREE_BYTES a kind of file whose worker finished nothing for a day also leaves
+unprocessed, but only what Telegram can send again.
 """
 import shutil
 
@@ -19,6 +23,7 @@ from .media_retry import MEDIA_MAX_ATTEMPTS
 
 IDLE_DAYS=7
 SHORT_IDLE_DAYS=1
+STUCK_FREE_BYTES=7*1024**3  # above BUILD_FREE_BYTES of deploy/personal_background.py, so that processing can then start
 
 AUDIO=audio_mime('a.mime')
 # Work the indexer or the speech worker will still do by itself; a failure they no longer retry does not wait.
@@ -41,6 +46,8 @@ REFETCHABLE="""EXISTS(SELECT FROM media_jobs j JOIN accounts ac ON ac.id=m.accou
 
 
 class LocalRetention(LifecycleWorker):
+    idle_workers={'audio_idle':False,'text_idle':False}
+
     def _disk(self):
         usage=shutil.disk_usage(self.store.files)
         return {'total':usage.total,'free':usage.free,'target_free':disk_plan(usage.total)['target_free']}
@@ -60,18 +67,24 @@ class LocalRetention(LifecycleWorker):
         return None if old else 'recently_requested'
 
     def _retained(self,c,row,rows,chat):
-        state=c.execute('SELECT bool_or('+PENDING+') AS pending,bool_and('+TRANSCRIBED+' OR '+EXTRACTED+') AS worded,'
+        disk=self._disk();stuck=disk['free']<min(STUCK_FREE_BYTES,disk['target_free'])
+        state=c.execute('SELECT bool_or('+PENDING+' AND NOT CASE WHEN '+AUDIO+' THEN %(audio_idle)s ELSE %(text_idle)s END) AS pending,bool_and('+TRANSCRIBED+' OR '+EXTRACTED+') AS worded,'
             +'bool_and('+TRANSCRIBED+' OR '+REFETCHABLE+''') AS spare
             FROM attachments a JOIN messages m ON m.id=a.message
             LEFT JOIN attachment_text f ON f.attachment=a.id LEFT JOIN attachment_enrichment e ON e.attachment=a.id
             WHERE a.digest=%(digest)s AND a.active AND NOT m.deleted''',
-            {'digest':row['digest'],'final':list(FINAL_LIMIT_CODES),'attempts':MEDIA_MAX_ATTEMPTS}).fetchone()
+            {'digest':row['digest'],'final':list(FINAL_LIMIT_CODES),'attempts':MEDIA_MAX_ATTEMPTS,
+             **{kind:stuck and idle for kind,idle in self.idle_workers.items()}}).fetchone()
         if state['pending']:return 'processing_pending'
         if not state['spare']:return 'only_copy'
         if not state['worded'] and not self._short():return 'space_available'
         return None
 
     def run_once(self,**options):
+        with self.store.pool.connection() as c:
+            self.idle_workers=dict(c.execute('''SELECT
+                NOT EXISTS(SELECT FROM attachment_enrichment WHERE indexed_at>now()-interval '1 day') AS audio_idle,
+                NOT EXISTS(SELECT FROM attachment_text WHERE indexed_at>now()-interval '1 day') AS text_idle''').fetchone())
         return {**super().run_once(**options),'cold_copy_required':False,'disk':self._disk()}
 
     def status(self):

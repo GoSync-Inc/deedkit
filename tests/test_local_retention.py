@@ -65,7 +65,7 @@ def test_a_transcribed_voice_note_leaves_after_a_week_and_its_words_stay(archive
 
 # spec: ANYM-1016
 @pytest.mark.parametrize('mime,platform,done,free_reason,short_reason',[
-    # Not processed yet: it waits for the worker however full the disk is.
+    # Not processed yet: it waits for the worker.
     ('audio/ogg','telegram',{},'processing_pending','processing_pending'),
     ('audio/ogg','telegram',{'failed':1},'processing_pending','processing_pending'),
     ('image/jpeg','telegram',{},'processing_pending','processing_pending'),
@@ -82,12 +82,28 @@ def test_a_transcribed_voice_note_leaves_after_a_week_and_its_words_stay(archive
     ('audio/ogg','whatsapp',{'transcript':' '},'only_copy','only_copy')])
 @pytest.mark.parametrize('short',[False,True])
 def test_what_leaves_depends_on_processing_the_messenger_and_free_disk(archive,monkeypatch,mime,platform,done,free_reason,short_reason,short):
-    _,s,_,_=archive;disk(monkeypatch,free=(5 if short else 60)*GIB)
+    _,s,_,_=archive;disk(monkeypatch,free=(10 if short else 60)*GIB)
     _,blob=original(archive,mime,platform=platform,**done)
     reason=short_reason if short else free_reason
     report=retain(s)
     assert report['reasons']==({reason:1} if reason else {}) and report['evicted']==(0 if reason else 1)
     assert (s.files/blob.digest).exists() is bool(reason)
+
+
+# spec: ANYM-1016
+@pytest.mark.parametrize('mime',['audio/ogg','image/jpeg','video/mp4'])
+def test_a_disk_that_filled_up_before_processing_started_frees_room_for_it(archive,monkeypatch,mime):
+    _,s,_,_=archive;disk(monkeypatch,free=5*GIB)
+    _,again=original(archive,mime);_,only=original(archive,mime,platform='whatsapp')
+    # A worker of this kind that finished something within a day needs no such help: the file waits for its words.
+    done,_=original(archive,mime,mid='done',days=0,**({'transcript':'Synthetic words'} if mime=='audio/ogg' else {'text':'Synthetic words'}))
+    table='attachment_enrichment' if mime=='audio/ogg' else 'attachment_text'
+    with s.pool.connection() as c:c.execute(f'UPDATE {table} SET indexed_at=clock_timestamp() WHERE attachment=%s',(done,))
+    assert retain(s)['evicted']==0
+    with s.pool.connection() as c:c.execute(f"UPDATE {table} SET indexed_at=clock_timestamp()-interval '2 days'")
+    disk(monkeypatch,free=8*GIB);assert retain(s)['evicted']==0
+    disk(monkeypatch,free=5*GIB);assert retain(s)['evicted']==1
+    assert not (s.files/again.digest).exists() and (s.files/only.digest).exists()
 
 
 # spec: ANYM-1016
@@ -147,7 +163,7 @@ def test_an_evicted_telegram_file_is_requested_again(archive,monkeypatch):
 # spec: ANYM-1016
 def test_the_restricted_role_can_run_it_and_status_counts_the_work(archive,monkeypatch):
     from psycopg import sql
-    _,s,_,_=archive;disk(monkeypatch,free=5*GIB)
+    _,s,_,_=archive;disk(monkeypatch,free=10*GIB)
     original(archive,'video/mp4',text='');original(archive,'audio/ogg',mid='waiting')
     role='lifecycle_'+uuid4().hex
     class RestrictedPool:
