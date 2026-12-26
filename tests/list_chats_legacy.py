@@ -348,7 +348,7 @@ def legacy_list_chats(store,c,p,after='',limit=25,*,accounts=None,query='',chat_
       LEFT JOIN chat_read_observations ro ON ro.account=c.account AND ro.chat=c.id
       LEFT JOIN reply_dismissals d ON d.key_id=%s AND d.chat=c.id
       LEFT JOIN LATERAL ({attention_lookup}) attention ON true
-      LEFT JOIN sender_profiles sp ON sp.account=c.account AND sp.chat=c.id AND sp.sender=attention.sender WHERE '''
+      LEFT JOIN LATERAL (SELECT * FROM sender_profiles WHERE account=c.account AND chat=c.id AND sender=attention.sender OFFSET 0) sp ON true WHERE '''
     base=base_for(attention_lookup)
     base_args=[score_at,owner_senders(c,p),Jsonb(aliases),p['key_id']]
     ranked_base_args=[*base_args,*(ranked_args or [])]
