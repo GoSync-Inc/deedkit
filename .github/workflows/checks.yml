@@ -681,6 +681,8 @@ jobs:
         if: ${{ !cancelled() && steps.source.outcome == 'success' }}
         working-directory: services/calls
         run: |
+          # Its gateway tests start services/gateway/.venv, which the other services job has on its own runner.
+          (cd ../gateway && uv sync --locked --group dev)
           uv sync --locked --group dev
           uv run pytest -q -o junit_family=xunit1 --junitxml="$RUNNER_TEMP/ci-evidence/calls.xml"
       - name: Calls frontend tests and build

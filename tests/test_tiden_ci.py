@@ -2555,10 +2555,11 @@ def test_load_gate_runs_in_its_own_parallel_job_and_every_test_job_gates_the_evi
         recorded = next(step for step in services["steps"] if step.get("name") == "Record the service outcomes")
         assert recorded["if"] == "${{ always() }}" and dict(re.findall(r'"(\w+)":"\$\{\{ steps\.(\w+)\.outcome \}\}"',
                                                                        recorded["env"]["MODULE_OUTCOMES"])) == {name: name for name in FRAGMENTS[job][0]}
-    # Verify's calendar suite still runs the gateway's locked environment, which the gateway step no longer creates there.
-    calendar = [line.strip() for line in next(step for step in jobs["verify"]["steps"] if step.get("id") == "calendar")["run"].splitlines()]
-    assert calendar.index("(cd ../gateway && uv sync --locked --group dev)") < next(
-        index for index, line in enumerate(calendar) if line.startswith("uv run pytest"))
+    # Verify's calendar suite and the calls suite start the gateway's locked environment, which the gateway step creates on another runner.
+    for job, module in (("verify", "calendar"), ("services-2", "calls")):
+        lines = [line.strip() for line in next(step for step in jobs[job]["steps"] if step.get("id") == module)["run"].splitlines()]
+        assert lines.index("(cd ../gateway && uv sync --locked --group dev)") < next(
+            index for index, line in enumerate(lines) if line.startswith("uv run pytest"))
     assert set(CHECKS) <= {step.get("id") for step in jobs["verify"]["steps"]}
     uploads = {job: next(step for step in jobs[job]["steps"] if step.get("uses", "").startswith("actions/upload-artifact")
                          and step["with"]["name"].startswith("ci-evidence")) for job in ("verify", "load", "services", "services-2")}
