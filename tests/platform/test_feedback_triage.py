@@ -396,7 +396,8 @@ def stubs(tmp_path):
     replies = {
         ('tiden', 'spec', 'list', '--branch', 'main', '--include-sources', '--all', '--page-size', '50', '--timeout',
          '60s', '--format', 'json'): json.dumps(MAIN),
-        ('tiden', 'spec', 'list', '--branch', 'proposal/x', '--timeout', '60s', '--format', 'json'): json.dumps(PROPOSAL),
+        ('tiden', 'spec', 'list', '--branch', 'proposal/x', '--all', '--page-size', '100', '--timeout',
+         '60s', '--format', 'json'): json.dumps(PROPOSAL),
         ('tiden', 'branch', 'list', '--format', 'json'): json.dumps(BRANCHES),
         (*ssh, shlex.join(['docker', 'inspect', '--format', '{{.Image}}', triage.API_CONTAINER])): IMAGE + '\n',
         (*ssh, shlex.join(export)): json.dumps(created([item(P1, 1, PROMPT)]))}
