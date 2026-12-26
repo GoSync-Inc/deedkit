@@ -491,7 +491,7 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
     head='SELECT m.id,m.sent_at,m.revision,'+(numeric_order_sql('m') if conversation else '0::bigint')+' AS source_order,'+score+' AS score FROM '
     base_sql=head+'messages m '+extra_join+' CROSS JOIN search_query q WHERE '+\
         ' AND '.join(clauses)+' AND '+condition
-    ctes=[plan.cte];match_args=args
+    ctes=[plan.cte];match_args=args;source='matches';page_args=[]
     if fuzzy_used:
         ctes.append('matches AS MATERIALIZED ('+base_sql+' ORDER BY score DESC,m.sent_at DESC,m.id DESC LIMIT 200)')
     elif plan.query:
@@ -514,6 +514,12 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
     cursor_clause='';cursor_args=[]
     snapshot=None
     snapshot_ctes=list(ctes)
+    if chat and not plan.query:
+        # The scope lists every account of the key, so message_chat_date (account,chat,sent_at,id) gave no date order and the
+        # last page of a quiet chat walked the whole archive by date. Naming the chat's one account lets that index serve
+        # the page. Not in `matches`: there the second condition halves the row estimate of the fingerprint's join.
+        source='chat_page';page_args=[*args,chat]
+        ctes.append('chat_page AS NOT MATERIALIZED ('+base_sql+' AND m.account=(SELECT account FROM chats WHERE id=%s))')
     # ANYM-273: a query search returns forwarded copies once; a chat listing keeps every copy.
     collapsing=bool(plan.query) and collapse_forwards
     if collapsing:ctes.extend(collapse_ctes('score DESC,sent_at DESC,id DESC' if order=='relevance' else
@@ -564,7 +570,7 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
         # Aggregate and page share one statement snapshot. A late backfill
         # cannot slip between reading this page and creating its continuation.
         ctes.append("view_snapshot AS MATERIALIZED (SELECT count(*) AS n,coalesce(sum(hashtextextended(id||'|'||sent_at::text||'|'||revision::text||'|'||source_order::text,0)::numeric),0)::text AS checksum FROM matches)")
-    ctes.append('page AS MATERIALIZED (SELECT * FROM '+('results ' if collapsing else 'matches ')+cursor_clause+' ORDER BY '+sort+' LIMIT %s)')
+    ctes.append('page AS MATERIALIZED (SELECT * FROM '+('results' if collapsing else source)+' '+cursor_clause+' ORDER BY '+sort+' LIMIT %s)')
     if collapsing:ctes.append(LISTED_CTE)
     final_sort='page.score DESC,m.sent_at DESC,m.id DESC' if order=='relevance' else ('m.sent_at '+order.upper()+(',page.source_order '+order.upper() if conversation else '')+',m.id '+order.upper())
     if collapsing:final_sort=re.sub(r'\bm\.','page.',final_sort)
@@ -579,7 +585,7 @@ def search(store,c,p,query='',account='',chat='',sender='',from_time='',to_time=
         flag_args=[digits,digits,digits]
     rows=run('WITH '+','.join(ctes)+' SELECT '+projection+','+META+','+page_score+','+match_type+
         ' AS match_type,'+snippet+' AS snippet,page.source_order'+flag_sql+(',page.gkey,page.copies_total,page.latest_copy_at,page.id AS position_id,page.sent_at AS position_at,page.revision AS position_revision,listed.copy_ids,listed.copy_chats,listed.copy_senders,listed.copy_times' if collapsing else '')+(',view_snapshot.n AS snapshot_count,view_snapshot.checksum AS snapshot_checksum' if conversation else '')+' FROM page JOIN messages m ON m.id='+('coalesce(page.shown,page.id) ' if collapsing else 'page.id ')+JOINS+(' LEFT JOIN listed ON listed.gkey=page.gkey' if collapsing else '')+
-        ' CROSS JOIN search_query q'+(' CROSS JOIN view_snapshot' if conversation else '')+' ORDER BY '+final_sort,[*plan.params,*media_params,*match_args,*cursor_args,limit+1,*flag_args]).fetchall()
+        ' CROSS JOIN search_query q'+(' CROSS JOIN view_snapshot' if conversation else '')+' ORDER BY '+final_sort,[*plan.params,*media_params,*match_args,*page_args,*cursor_args,limit+1,*flag_args]).fetchall()
     if conversation and rows:
         current_snapshot=fingerprint({'n':rows[0]['snapshot_count'],'checksum':rows[0]['snapshot_checksum']})
         if snapshot is not None and snapshot!=current_snapshot:raise APIError('cursor_changed',409)

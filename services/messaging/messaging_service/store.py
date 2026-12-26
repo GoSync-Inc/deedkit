@@ -921,6 +921,7 @@ class Store:
             bounded(limit,50)
             cap=output_options(compact,body_chars,include_coverage)
             explicit,before_count,after_count=self._context_counts(before_count,after_count)
+            seen=c.execute('SELECT pg_current_snapshot()::text AS s').fetchone()['s'] if conversation else ''
             anchor,snapshot=self._context_anchor(c,p,message_id,conversation,include_system,body_format)
             scans=self._context_scans(c,anchor,conversation,include_system,explicit,limit,before_count,after_count)
             rows,older,newer=self._context_rows(c,p,anchor,scans,conversation,include_system,explicit,limit,compact,cap,body_format)
@@ -937,7 +938,9 @@ class Store:
                 'attachments':files,'pending_attachments':jobs,'reviews':reviews,
                 **extra,'chat_sync':chat_statuses(c,p,[anchor['chat']])[anchor['chat']] if include_coverage else None,
                 **coverage(self,c,p,include_coverage)})
-            if conversation and history_snapshot(c,p,anchor['chat'],include_system=include_system)!=snapshot:
+            # The same database snapshot has the same chat: only a transaction that ended meanwhile needs the second full read.
+            if (conversation and c.execute('SELECT pg_current_snapshot()::text AS s').fetchone()['s']!=seen
+                    and history_snapshot(c,p,anchor['chat'],include_system=include_system)!=snapshot):
                 raise APIError('cursor_changed',409)
             return result
 

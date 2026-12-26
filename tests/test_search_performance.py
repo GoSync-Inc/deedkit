@@ -863,7 +863,7 @@ def test_both_context_snapshots_bound_account_lookups_and_skip_compilation(seede
     monkeypatch.setattr(psycopg.Connection, 'execute', inspect)
     page = store.get_context(key, 'history-1000', view='conversation', before_count=2, after_count=2)
     assert [r['id'] for r in page['context']] == ['history-' + str(i) for i in range(998, 1003)]
-    assert len(snapshots) == 2
+    assert 1 <= len(snapshots) <= 2  # the closing one is skipped when no transaction ended meanwhile
     for setting, plan in snapshots:
         assert visited(plan, {'accounts'}) < 100, scans(plan)
         assert setting == 'off'
