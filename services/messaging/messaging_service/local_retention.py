@@ -7,12 +7,15 @@ when its processing is finished and it is not the only copy of its content:
 - anything the messenger can send again: Telegram, in a chat that is still collected. WhatsApp cannot be relied on for
   that (PROVIDER_MEDIA_RETENTION_DAYS), so its photos, videos and documents stay.
 
-With enough free disk only files whose words are kept (transcripts, extracted documents) leave, after a week without a
-request. Below media_policy.disk_plan's target everything the rule allows leaves after a day, until the target is met.
+With enough free disk only Telegram files whose words are kept (transcripts, extracted documents) leave, after a week
+without a request; so a WhatsApp voice note can still be played while there is room. Below media_policy.disk_plan's
+target everything the rule allows leaves after a day, until the target is met. What an agent marked comes first
+(file_keeping.py): a kept original never leaves, a discarded one leaves at the next pass if the rule allows it at all.
 """
 import shutil
 
 from .enrichment import FINAL_LIMIT_CODES
+from .file_keeping import DISCARDED
 from .file_lifecycle import LifecycleWorker
 from .media_policy import DESCRIPTION_SKIPPED, RECOGNITION_WITHHELD, audio_mime, disk_plan
 from .media_retry import MEDIA_MAX_ATTEMPTS
@@ -60,7 +63,7 @@ class LocalRetention(LifecycleWorker):
         return None if old else 'recently_requested'
 
     def _retained(self,c,row,rows,chat):
-        state=c.execute('SELECT bool_or('+PENDING+') AS pending,bool_and('+TRANSCRIBED+' OR '+EXTRACTED+') AS worded,'
+        state=c.execute('SELECT bool_or('+PENDING+') AS pending,bool_and(('+TRANSCRIBED+' OR '+EXTRACTED+') AND '+REFETCHABLE+') AS worded,'
             +'bool_and('+TRANSCRIBED+' OR '+REFETCHABLE+''') AS spare
             FROM attachments a JOIN messages m ON m.id=a.message
             LEFT JOIN attachment_text f ON f.attachment=a.id LEFT JOIN attachment_enrichment e ON e.attachment=a.id
@@ -68,8 +71,9 @@ class LocalRetention(LifecycleWorker):
             {'digest':row['digest'],'final':list(FINAL_LIMIT_CODES),'attempts':MEDIA_MAX_ATTEMPTS}).fetchone()
         if state['pending']:return 'processing_pending'
         if not state['spare']:return 'only_copy'
-        if not state['worded'] and not self._short():return 'space_available'
-        return None
+        if state['worded'] or self._short():return None
+        discarded=c.execute('SELECT %s::timestamptz='+DISCARDED+' AS yes',(row['last_accessed_at'],)).fetchone()['yes']
+        return None if discarded else 'space_available'
 
     def run_once(self,**options):
         return {**super().run_once(**options),'cold_copy_required':False,'disk':self._disk()}

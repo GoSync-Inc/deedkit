@@ -289,12 +289,21 @@ def register_archive_tools(mcp, call, async_call, read):
     @mcp.tool(structured_output=True, annotations=ToolAnnotations(readOnlyHint=False,
         destructiveHint=False, idempotentHint=True, openWorldHint=False))
     def request_file_download(ctx: Context,
-            attachment_id: Annotated[StrictStr, Field(min_length=1,max_length=256)]) -> dict[str, Any]:
+            attachment_id: Annotated[StrictStr, Field(min_length=1,max_length=256)],
+            retention: Annotated[Literal['keep','normal','discard'] | None,Field(json_schema_extra=no_schema_default)]=None) -> dict[str, Any]:
         """Prioritize an existing permitted original through its current collector; requires download.
 
         Schedules bounded retrieval only: no waiting, sending or provider read marks.
         Repeated requests coalesce without extending the one-hour demand window.
         Inspect request_status/download_status and retry hints; poll get_attachment passively.
         Disk floors, source availability, account/chat policy and provider backoff still apply.
+
+        Processed originals leave the server's disk by themselves; text and transcripts stay, and this call fetches
+        one again (WhatsApp keeps files for about 30 days). retention decides for one file:
+        keep: important (a passport, a contract): it never leaves, and is fetched now if it is not here.
+        normal: take that mark off. discard: not needed any more, may leave at once. Neither one downloads.
+        retention.state: keep, normal, discard; after_download: repeat keep once the file is ready; limit_reached:
+        kept files may take a tenth of the disk, so free some of kept_files first (ask the user which).
         """
-        return call(ctx,'request_file_download',attachment_id=attachment_id)
+        arguments={} if retention is None else {'retention':retention}
+        return call(ctx,'request_file_download',attachment_id=attachment_id,**arguments)

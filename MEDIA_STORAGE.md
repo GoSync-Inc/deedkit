@@ -42,6 +42,15 @@ without one is reported `cold_copy_missing` and stays on disk.
 personal install ([what leaves and what stays](docs/personal-install.md#7-what-runs-by-itself),
 `local_retention.py`). It never applies to an install that has the cold archive.
 
+**An agent's choice for one file (ANYM-1017, `file_keeping.py`).** `request_file_download` takes an optional
+`retention` under the same `download` permission. `keep` is the operator pin: no rule removes the original, an
+evicted one is fetched now, and one never downloaded answers `after_download` (repeat the call once it is ready).
+`normal` takes the pin off, an operator's too. `discard` makes the original due at the next pass; every other
+protection still decides, and the next read cancels it. `normal` and `discard` start no download. Kept files share
+a tenth of the disk that holds the originals; past it the answer is `limit_reached`, nothing changes, and
+`kept_files` lists the 20 largest ones the key may read. `get_attachment` shows `kept: true`. Until the current
+`gateway_role.sql` is applied the answer is `unavailable`.
+
 Residency belongs to shared SHA-256 bytes, while descriptions and source links
 belong to individual occurrences. An operator pin protects all occurrences of
 the same bytes. Eviction retains messages, filenames, titles, summaries,

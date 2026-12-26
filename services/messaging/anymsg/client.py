@@ -454,7 +454,8 @@ class Client:
                 parameters={name:value for name,value in parameters.items() if name!='wait_s'}
         if operation in _UPLOAD_FIELDS:
             _upload_parameters(operation,parameters)
-        if operation == 'request_file_download' and (parameters.keys() != {'attachment_id'}
+        if operation == 'request_file_download' and (parameters.keys()-{'retention'} != {'attachment_id'}
+                or parameters.get('retention','keep') not in ('keep','normal','discard')
                 or type(parameters.get('attachment_id')) is not str
                 or not 1 <= len(parameters['attachment_id']) <= 256):
             raise ValueError('invalid_parameters')
@@ -498,13 +499,16 @@ class Client:
             parameters["sections"] = list(sections)
         return self.call("capabilities", parameters)
 
-    def request_file_download(self, *, attachment_id):
+    def request_file_download(self, *, attachment_id, retention=None):
         """Prioritize one existing original; poll get_attachment without requesting again.
 
         Requires download permission. Retrieval remains asynchronous, bounded by
         collector policy, source availability and disk floor. Never sends or marks read.
+        retention: 'keep' holds the original on the server for good, 'normal' takes that off,
+        'discard' lets it leave at once; the last two download nothing.
         """
-        return self.call('request_file_download', {'attachment_id': attachment_id})
+        return self.call('request_file_download', {'attachment_id': attachment_id,
+            **({} if retention is None else {'retention': retention})})
 
     def prepare_file_upload(self, *, account, chat_id, filename, mime, bytes, sha256, request_id):
         """Stage scoped metadata only. Preserve request_id after an uncertain response."""
