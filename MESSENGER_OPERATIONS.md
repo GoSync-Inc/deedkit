@@ -819,9 +819,11 @@ states and refusals are in SENDING.md "Listing and cancelling scheduled sends". 
 ## Finding a Telegram contact by name (ANYM-673)
 
 `list_contacts` on a Telegram account takes an optional `query` besides `limit` and `offset`
-(`contacts-read`, full-account key; WhatsApp does not accept it). One call reads the account's
-contact book once from Telegram (one `GetContactsRequest`; FloodWait handling is unchanged: the
-governor pauses the whole account; read-only, never retried when uncertain); the query then filters it in the service:
+(`contacts-read`, full-account key; WhatsApp does not accept it). The account's contact book is read
+from Telegram (one `GetContactsRequest`) and kept in memory for 10 minutes, so paging or several queries in a row
+cost one request; adding or deleting a contact here drops the kept list, a change made on the phone can show up to
+10 minutes later. Telegram's wait on this read stops only `list_contacts` and `get_contact` (`rate_limited` with
+`retry_after`), never sends; read-only, never retried when uncertain. The query then filters the list in the service:
 
 - 1-64 characters after trimming, not blank (`@` alone is blank), no control characters (tab and newline included); a bad value is refused before any
   provider call with a `field_errors` entry for `query`.

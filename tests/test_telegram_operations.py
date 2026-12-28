@@ -474,6 +474,48 @@ def test_invalid_operations_are_rejected_without_provider_calls(operation, param
     assert client.calls == []
 
 
+# spec: ANYM-673
+def test_a_burst_of_contact_reads_costs_one_telegram_request_until_a_contact_changes():
+    client = Client()
+    client.responses[functions.contacts.GetContactsRequest] = NS(
+        contacts=[NS(user_id=200)], users=[types.User(id=200, first_name='Synthetic')])
+
+    def asked():
+        return sum(isinstance(c, functions.contacts.GetContactsRequest) for c in client.calls)
+    for _ in range(13):
+        assert run(client, 'list_contacts')['data']['reported_count'] == 1
+    assert run(client, 'get_contact', {'user_id': '200'})['data']['found'] is True
+    assert asked() == 1
+    run(client, 'delete_contact', {'user_id': '200'})
+    run(client, 'list_contacts')
+    assert asked() == 2
+
+
+# spec: ANYM-877
+def test_a_long_wait_on_the_contact_list_does_not_pause_the_account():
+    from messaging_service.commands import CommandRejected
+    from messaging_service.telegram_governor import RequestGovernor
+    from test_telegram_governor import Clock, State
+    clock = Clock()
+    state = State(clock)
+    governor = RequestGovernor(state, clock=clock, sleep=clock.sleep)
+
+    class Limited(Client):
+        async def __call__(self, request):
+            self.calls.append(request)
+            raise errors.FloodWaitError(None, capture=9928)
+    client = Limited()
+
+    async def scenario():
+        for _ in range(2):
+            with pytest.raises(CommandRejected, match='rate_limited') as refused:
+                await execute(client, job('list_contacts'), governor=governor)
+            assert refused.value.retry_after > 9900
+        assert await governor.account_remaining() == 0  # sends go on
+    asyncio.run(scenario())
+    assert len(client.calls) == 1  # the second read never reached Telegram
+
+
 def test_account_lists_use_contact_membership_and_bounded_provider_pages():
     client = Client()
     client.responses[functions.contacts.GetContactsRequest] = NS(
@@ -532,7 +574,7 @@ def test_list_contacts_query_pages_the_filtered_list_with_one_provider_call():
     assert first['reported_count'] == 5 and first['next_offset'] == 2 and first['page_limit'] == 2
     last = run(client, 'list_contacts', {'query': 'иван', 'limit': 2, 'offset': 4})['data']
     assert [u['id'] for u in last['contacts']] == ['304'] and last['next_offset'] is None
-    assert sum(isinstance(c, functions.contacts.GetContactsRequest) for c in client.calls) == 2
+    assert sum(isinstance(c, functions.contacts.GetContactsRequest) for c in client.calls) == 1  # the second page reads the kept answer
 
 
 # spec: ANYM-673

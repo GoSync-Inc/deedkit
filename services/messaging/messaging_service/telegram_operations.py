@@ -27,6 +27,7 @@ from .name_variants import contact_matcher
 from .scheduled_manage import HANDLERS as SCHEDULED_HANDLERS
 from .messenger_operations import (HISTORY, INSPECT_BUTTONS, LIVE_SEARCH, live_cursor_binding, platform_parameters,
                                    validate_operation)
+from .telegram_contacts import contact_list, forget_contacts
 from .telegram_stories import STORY_HANDLERS  # ANYM-932: the story operations, beside this module
 
 log = logging.getLogger('anymsg.live_search')
@@ -447,7 +448,7 @@ async def read_profile(op):
         user_id = number_id(parameters.get('user_id'))
         if not allowed_provider_id(user_id):
             return {'outcome': 'confirmed', 'contact': None, 'found': False}
-        response = await invoke(functions.contacts.GetContactsRequest(0))
+        response = await contact_list(op)
         contact_ids = {u.user_id for u in getattr(response, 'contacts', [])}
         user = next((u for u in getattr(response, 'users', [])
                      if isinstance(u, types.User) and u.id == user_id and u.id in contact_ids), None)
@@ -470,7 +471,7 @@ async def read_contacts(op):
         op.operation, op.parameters, op.invoke, op.allowed_provider_id, op.collection_policy)
     limit, offset = min(parameters.get('limit', 50), MAX_PROFILE_PAGE), parameters.get('offset', 0)
     if operation == 'list_contacts':
-        response = await invoke(functions.contacts.GetContactsRequest(0))
+        response = await contact_list(op)
         contact_ids = {u.user_id for u in getattr(response, 'contacts', [])}
         candidates = [profile(u) for u in getattr(response, 'users', [])
                       if isinstance(u, types.User) and u.id in contact_ids and allowed_provider_id(u.id)]
@@ -509,6 +510,7 @@ async def write_add_contact(op):
         reject('invalid_parameters')
     contact = types.InputPhoneContact(secrets.randbits(63), parameters['phone'],
         parameters['first_name'], parameters.get('last_name', ''))
+    forget_contacts(op.client)
     response = await invoke(functions.contacts.ImportContactsRequest([contact]), mutation=True)
     imported = [p for p in getattr(response, 'imported', []) if getattr(p, 'client_id', None) == contact.client_id]
     if len(imported) == 1 and type(imported[0].user_id) is int:
@@ -526,6 +528,7 @@ async def write_contact_change(op):
     if not isinstance(target, types.InputPeerUser):
         reject('invalid_parameters')
     if operation == 'delete_contact':
+        forget_contacts(op.client)
         request = functions.contacts.DeleteContactsRequest([utils.get_input_user(target)])
     else:
         fn = functions.contacts.BlockRequest if operation == 'block_contact' else functions.contacts.UnblockRequest
