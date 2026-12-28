@@ -220,3 +220,16 @@ def test_the_python_client_and_both_transports_carry_the_choice():
         with pytest.raises(ValueError):
             client.request_file_download(attachment_id='file_synthetic', retention='forever')
     assert seen == [b'{"attachment_id":"file_synthetic","retention":"discard"}']
+
+
+# spec: ANYM-1017
+def test_the_role_grants_for_keeping_files_are_appended_so_a_deploy_applies_them_itself():
+    # A grant put in the middle of a role file reads `manual` and stops autodeploy (2026-12-28).
+    from pathlib import Path
+    import messaging_service
+    from messaging_service.migration_rollout import role_class
+    source = Path(messaging_service.__file__).parent
+    for name, marker in [('gateway_role.sql', '-- ANYM-1017:'), ('file_lifecycle_role.sql', '-- Local retention (local_retention.py)')]:
+        text = (source/name).read_text()
+        base, grant = text[:text.index(marker)], text[text.index(marker):]
+        assert 'GRANT ' in grant and role_class(base, base+grant, {}) == 'additive', name
