@@ -806,8 +806,8 @@ The same browser and session serve both lanes. Browser/provider outages can stil
 affect both, and this is not a guarantee of provider delivery latency. Cancellation
 or protocol corruption stops that owned client; uncertain sends remain `unknown`.
 Account cooldowns and fresh authorization checks still apply to sending.
-An account can accept at most 60 new actions per minute; idempotent receipt reads
-do not count as new actions. Ambiguous attempts are **not retried** by the outbox.
+An account can accept at most 60 new actions per minute; idempotent receipt reads and
+reads of stored data (`list_contacts`, `get_contact`, `list_birthdays`) do not count. Ambiguous attempts are **not retried** by the outbox.
 Telegram's client may retry one RPC using its existing random ID; that is different
 from submitting a new application action. WhatsApp does not get an application retry.
 

@@ -38,6 +38,8 @@ LIVE_FOREGROUND_RESERVE = 1.0
 # Preflight, governor waits and the request end this long after the claim; the rest is the receipt's.
 LIVE_EXECUTION_TIMEOUT = 8
 PHONE_LOOKUPS_PER_HOUR = 10
+# Answered from stored data, no provider request (Telegram: contact_book, contact_birthdays; WhatsApp: its local store).
+STORED_READS = ('list_contacts','get_contact','list_birthdays')
 # ANYM-932: a story refused before anything was posted; their data (retry_after_s, provider_code) is the receipt's.
 STORY_REFUSALS = ('stories_limit_reached','story_flood_wait','premium_required','media_rejected','caption_too_long')
 # ANYM-643: Telegram username lookups, preview and send recheck alike.
@@ -574,8 +576,9 @@ def enqueue(store,c,p,account,operation,chat_id='',message_id='',expected_revisi
         from . import button_press
         pressed=payload['parameters']
         button_press.guard(c,account,message_id,pressed['row'],pressed['column'],pressed.get('acknowledge_uncertain'))
-    count=c.execute("SELECT count(*) AS n FROM messenger_commands WHERE account=%s AND created_at>clock_timestamp()-interval '1 minute'",
-                    (account,)).fetchone()['n']
+    # Reads of stored data never reach the messenger: they neither meet nor use up the account's pace.
+    count=0 if operation in STORED_READS else c.execute("""SELECT count(*) AS n FROM messenger_commands WHERE account=%s
+        AND created_at>clock_timestamp()-interval '1 minute' AND NOT operation=ANY(%s)""",(account,list(STORED_READS))).fetchone()['n']
     if count>=60:raise APIError('rate_limited',429)
     row=c.execute('''INSERT INTO messenger_commands(principal,key_id,scope_version,key_permission_version,
         request_id,request_hash,account,chat,message,expected_revision,operation,permission,mutation,payload,preview_digest)
@@ -607,8 +610,9 @@ def status(store,c,p,operation_id):
 
 
 class CommandWorker:
-    def __init__(self,state,execute,gate=None):
-        self.state,self.execute,self.gate=state,execute,gate
+    def __init__(self,state,execute,gate=None,stored=()):
+        # `stored`: operations answered from the database, so they also run while the provider makes the account wait.
+        self.state,self.execute,self.gate,self.stored=state,execute,gate,list(stored)
         self.settling,self.unsettled=set(),None
 
     def _settled(self,task):
@@ -625,7 +629,7 @@ class CommandWorker:
         p['permissions']=effective_permissions(p['permissions'],p['key_permissions'])
         return p
 
-    def claim(self):
+    def claim(self,only=None):
         st=self.state;store=st.archive.store
         with store.pool.connection() as c:
             st.archive.fence(c,st.account,st.lease)
@@ -635,7 +639,8 @@ class CommandWorker:
                 AND status='dispatching' AND (lease_epoch IS DISTINCT FROM %s OR expires_at<=clock_timestamp())
                 FOR UPDATE SKIP LOCKED)""",(st.account,st.lease[1]))
             row=c.execute("""SELECT * FROM messenger_commands WHERE account=%s AND status='queued'
-                ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",(st.account,)).fetchone()
+                AND (%s::text[] IS NULL OR operation=ANY(%s)) ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",
+                (st.account,only,only)).fetchone()
             if not row:return None
             try:
                 now=c.execute('SELECT clock_timestamp() AS now').fetchone()['now']
@@ -837,13 +842,14 @@ class CommandWorker:
 
     async def once(self):
         if self.unsettled is not None:raise self.unsettled
-        if await asyncio.to_thread(self.state.cooldown_remaining)>0:return False
+        if await asyncio.to_thread(self.state.cooldown_remaining)>0:
+            return await self._once(self.stored) if self.stored else False
         if self.gate is not None:
             async with self.gate:return await self._once()
         return await self._once()
 
-    async def _once(self):
-        job=await asyncio.to_thread(self.claim)
+    async def _once(self,only=None):
+        job=await asyncio.to_thread(self.claim,*((only,) if only else ()))
         if not job:return False
         if job.get('cancelled'):return True
         phases=[]
@@ -899,7 +905,7 @@ class CommandWorker:
                 'rate_limited','provider_timeout','invalid_phone','identity_changed','sending_disabled','invite_invalid','invite_expired','chat_full',
                 'join_not_allowed','already_member','invalid_cursor','invalid_anchor','username_not_found',
                 'recipient_not_user','message_changed','password_required','press_uncertain',
-                'button_kind_unsupported','not_admin','missing_admin_right','poll_secret_unavailable','target_protected','unsupported_chat_type',
+                'button_kind_unsupported','contacts_not_synced','not_admin','missing_admin_right','poll_secret_unavailable','target_protected','unsupported_chat_type',
                 'schedule_at_out_of_range',*STORY_REFUSALS) else 'operation_rejected'
             # Nothing was sent, so a lookup that ran out of time is a retryable read.
             result={'data':{'code':code,'retry':True}} if code=='provider_timeout' else {'data':{'code':code,**exc.data}} if code in ('not_admin','missing_admin_right','target_protected',*STORY_REFUSALS) and isinstance(exc.data,dict) else None

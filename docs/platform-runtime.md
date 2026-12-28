@@ -104,8 +104,9 @@ process-local; a messaging restart ends those transfers anyway. Failure aborts t
 stream, including a stalled client.
 
 Every agent behind one gateway reaches messaging from the same address, so
-messaging charges authenticated requests to their principal, per minute: 180
-general calls, 600 `capabilities` reads (the gateway's pre-check before each call)
+messaging charges authenticated requests to their principal, per minute: 3,000
+general calls and 3,000 `capabilities` reads (the gateway's pre-check before each call),
+which only stop a runaway loop,
 and 256 upload chunks (two 32 MiB uploads, across REST and MCP). Only
 unauthenticated work counts per peer address: download grant requests and missing
 or rejected credentials, 600 per minute, checked before any database access. A peer

@@ -1969,3 +1969,16 @@ def test_the_preview_lists_the_earlier_uncertain_press_of_another_key_without_it
     with pytest.raises(APIError, match='forbidden|not_found'):  # the other key cannot read the receipt itself
         s.get_messenger_operation(other, first['operation_id'])
     assert digest == s.preview_messenger_operation(other, **press_args(mid))['preview_digest']  # not bound
+
+
+# spec: ANYM-673
+def test_stored_reads_neither_meet_nor_use_up_the_accounts_minute_pace(operator):
+    s,_,key,_=operator
+    s.set_messenger_operations('command-fixture',['list_contacts','list_blocked'])
+    def ask(operation,n):
+        return s.execute_messenger_operation(key,account='command-fixture',operation=operation,parameters={},
+                                             request_id=f'synthetic-{operation}-{n:04d}')
+    for n in range(61):assert ask('list_contacts',n)['status']=='queued'
+    for n in range(60):ask('list_blocked',n)
+    with pytest.raises(APIError,match='rate_limited'):ask('list_blocked',60)
+    assert ask('list_contacts',61)['status']=='queued'

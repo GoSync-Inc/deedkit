@@ -81,3 +81,6 @@ GRANT SELECT,INSERT,UPDATE,DELETE ON contact_birthdays TO messaging_collector;
 -- scheduled-list ID and time, a move or app edit, a cancellation reason and its one overdue check. Nothing else.
 GRANT UPDATE(schedule_at,scheduled_message_id,cancel_reason,edited_in_app,schedule_checked_at)
     ON outgoing_messages,messenger_commands TO messaging_collector;
+-- Schema 100 (ANYM-673): the contact pass replaces the account's stored contact list; list_contacts and get_contact read
+-- it. Its own account's rows only (the table's row-level security).
+GRANT SELECT,INSERT,UPDATE,DELETE ON contact_book TO messaging_collector;
