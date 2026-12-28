@@ -68,6 +68,9 @@ def test_slow_start_is_one_explicit_refusal_without_deferred_work(sender, monkey
     store, _, key, _, state = sender
     state.phase('connection', 'connecting', 'collector_starting')
     monkeypatch.setattr(send_admission, 'STARTUP_WAIT_S', 0.04)
+    monkeypatch.setattr(send_admission, 'POLL_S', .001)
+    monkeypatch.setattr(send_admission, 'still_starting',  # the login turns out to be gone: only the owner can help
+                        lambda *args: state.phase('connection', 'blocked', 'provider_auth_failed'))
     with TestClient(create_app(store, ['testserver'])) as client:
         refusal = send(client, key)
         assert refusal['error'] == 'sender_not_ready' and refusal['state'] == 'not_queued'
@@ -102,8 +105,9 @@ def test_startup_releases_locks_and_rechecks_before_insert(sender, monkeypatch, 
         elif change == 'disable':
             archive.set_sending('send-fixture', False)
         elif change == 'disconnect':
-            state.phase('connection', 'retry_wait', 'provider_disconnected')
+            state.phase('connection', 'blocked', 'provider_auth_failed')
         elif change == 'lease':
+            state.phase('connection', 'blocked', 'provider_auth_failed')
             archive.release(state.account, *state.lease)
         return original(*args)
 
@@ -164,7 +168,7 @@ def test_late_poll_cannot_admit_a_command_after_the_startup_deadline(sender, mon
 
     def late(*args):
         sleep(.1)
-        state.phase('connection', 'connected', 'provider_ready')
+        state.phase('connection', 'blocked', 'provider_auth_failed')
         return False
 
     monkeypatch.setattr(send_admission, 'still_starting', late)

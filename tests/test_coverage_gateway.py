@@ -142,6 +142,9 @@ def _invalidate_enqueue_gate(store, state, gate):
 def test_new_send_requires_current_collection_target_and_ready_owner(sender, gate, code):
     store, _, token, _, state = sender
     _invalidate_enqueue_gate(store, state, gate)
+    if code == 'sender_not_ready':  # ANYM-159: only an account that waits for its owner refuses a send
+        with store.pool.connection() as connection:
+            connection.execute("""UPDATE collector_health SET operations=jsonb_set(operations,'{connection,state}','"blocked"') WHERE account=%s""", (state.account,))
     with pytest.raises(APIError, match='^'+code+'$'):
         submit(store, token)
     with store.pool.connection() as connection:

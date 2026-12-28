@@ -22,7 +22,7 @@ from .error_codes import CODES
 from .policy import audit, effective_permissions, lock_principal, targets
 from .store import APIError, serial
 from .outgoing import finish_durably
-from . import send_queue
+from . import send_admission, send_queue
 from .open_chat_policy import (  # noqa: F401  (the moved names stay importable from here)
     _link_check, _join_guard, _phone_policy, _username_policy, _other_account_chat,
     other_account_chats, _open_chat_refusal, phone_next_step, _open_chat_next, _check_saved)
@@ -166,8 +166,8 @@ def _policy(c,account,operation,provider_chats=(),*,ready=False,live=False):
         connected=c.execute('''SELECT l.expires_at>clock_timestamp() AS active,h.operations
             FROM collector_leases l JOIN collector_health h USING(account) WHERE l.account=%s''',
             (account,)).fetchone()
-        if (not connected or not connected['active'] or
-            connected['operations'].get('connection',{}).get('state')!='connected'):
+        if ((not connected or not connected['active'] or connected['operations'].get('connection',{}).get('state')!='connected')
+                and not (operation in send_queue.HELD_OPERATIONS and send_admission.comes_back(c,account))):
             # ANYM-475: a live read is refused at once instead of waiting in the queue.
             raise APIError('session_unavailable' if live else 'sender_not_ready',409)
 

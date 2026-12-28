@@ -97,9 +97,14 @@ The service releases database locks while waiting and checks access, the chat
 guard, readiness and the original request ID again before queueing. An existing
 receipt returns without waiting, including an `unknown` outcome.
 
-A `sender_not_ready` refusal with `state=not_queued` means this call did not
-queue a message. Check the account's outbound status in `get_sync_status`.
-There is no background send. A transport timeout gives no such assurance.
+An account that reconnects by itself (a release, a network fault) takes the send
+anyway: it returns `queued` and leaves after the reconnect, within its waiting
+window (ANYM-159, below). The same holds for a file, forward, poll, contact or
+location. A `sender_not_ready` refusal with `state=not_queued` means this call did
+not queue a message, because the account never ran or waits for its owner (a lost
+login); check its outbound status in `get_sync_status`. Phone and username lookups
+and every other operation need a connected account. A transport timeout gives no
+assurance either way.
 This startup check is separate from the optional receipt wait below.
 
 ### Optional bounded status wait
@@ -373,8 +378,8 @@ above itself. It needs `send` (and `read` for its preview); files need what
    phone send) under its own child key (`agent-child:…`, which the caller
    routes refuse). States: `running` (repeat with `next`), `succeeded`,
    `failed` with `resumable: true` (repeat with `resume: true`: only failed and
-   unsent steps go, under new child keys; `account_offline` when the account was
-   not connected) and `unknown` (a step may have been delivered: check the chat
+   unsent steps go, under new child keys; `account_offline` when the account
+   needs its owner, or a phone or username step found it disconnected) and `unknown` (a step may have been delivered: check the chat
    history, never resend). `wait_s` (0–25) waits for the receipts in the call.
 
 After a lost composite response, use the read-only `get_send_status` (gateway
@@ -756,9 +761,9 @@ them: they will not be sent) and, when something needs saying, `reason_code`, `r
 `next_action`, `retry_at` and `cooldown_remaining_s`. It holds counts and ages only, no
 text, chat, request ID or principal.
 
-`not_ready` is the same check that rejects a new send (`sending_disabled` from the
-account policy, then a live collector lease and a connected provider session,
-`sender_not_ready`). `cooling_down` is a connected sender whose provider cooldown has
+`not_ready` means nothing leaves now: `sending_disabled` from the account policy (a new
+send is refused), or no live collector lease or connected provider session (a new send waits
+in the queue unless the account needs its owner, `sender_not_ready`). `cooling_down` is a connected sender whose provider cooldown has
 not ended: the send worker pauses, and queued sends that would expire before it ends
 are never sent. The alert `outbound_queue_stalled` appears when the oldest queued send
 has waited more than 120 seconds with the sender ready and no send left in the last 120

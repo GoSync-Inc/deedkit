@@ -3,8 +3,8 @@ import pytest
 
 from messaging_service import sync_status
 from messaging_service.presentation import render
-from messaging_service.send_admission import require_ready
-from messaging_service.store import APIError
+from messaging_service.outgoing import connection_blocks
+from messaging_service.send_admission import connection as admission_connection, require_ready
 from test_status_outbound import out as out
 
 
@@ -38,12 +38,8 @@ def test_status_tracks_the_same_reader_as_sender_admission(out, monkeypatch, acc
         result = out.status()
         ready = transition == 'recover'
         with out.store.pool.connection() as c:
-            if ready:
-                require_ready(c, account)
-            else:
-                with pytest.raises(APIError) as refusal:
-                    require_ready(c, account)
-                assert refusal.value.code == 'sender_not_ready'
+            require_ready(c, account)  # ANYM-159: all three come back by themselves, so a send may wait
+            assert connection_blocks(admission_connection(c, account)) is not ready
         for view in (result, render('get_sync_status', result, 'compact')):
             source = next(item for item in view['sources'] if item['account'] == account)
             assert not source.keys() & {"queue", "status_at", "has_policy", "send_enabled"}

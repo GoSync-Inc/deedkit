@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 from telethon import errors, functions, types
 
-from messaging_service import send_queue
+from messaging_service import send_admission, send_queue
 from messaging_service.commands import CommandWorker
 from messaging_service.envelope import stable_id
 from messaging_service.outgoing import OutgoingWorker
@@ -190,3 +190,37 @@ def test_a_forward_waits_out_the_account_pause_and_other_operations_keep_ten_min
     with store.pool.connection() as c: c.execute('UPDATE collector_health SET cooldown_until=NULL')
     assert run(worker) is True
     assert rows(store, 'messenger_commands')[0]['status'] == 'succeeded' and attempts[0] is None and attempts[1]
+
+
+# spec: ANYM-159
+@pytest.mark.parametrize('outage', ['retry_wait', 'connecting', 'reader_gone'])
+def test_a_send_made_while_the_account_reconnects_waits_and_leaves_once(sender, outage):
+    store, archive, key, _, state = sender
+    if outage == 'reader_gone': archive.release(state.account, *state.lease)
+    else: state.phase('connection', outage, 'provider_disconnected')
+    queued = asyncio.run(send_admission.enqueue_chat(store, key, dict(account='send-fixture',
+        chat_id=stable_id('chat', 'send-fixture', '100'), text='During an outage', request_id='synthetic-outage-0001')))
+    assert queued['status'] == 'queued'
+    if outage == 'reader_gone': state.lease = (state.lease[0], archive.acquire(state.account, state.lease[0]))
+    state.phase('connection', 'connected', 'provider_ready')
+    provider = AsyncMock(return_value={'provider_message_id': '78'})
+    worker = OutgoingWorker(state, provider)
+    assert run(worker) is True and run(worker) is False and provider.await_count == 1
+    assert store.get_send_status(key, queued['send_id'])['status'] == 'sent'
+
+
+# spec: ANYM-159
+def test_a_file_like_send_queues_during_an_outage_but_not_once_the_owner_must_act(operator):
+    store, _, key, state = operator
+    call = {'account': 'command-fixture', 'operation': 'forward_message',
+            'chat_id': stable_id('chat', 'command-fixture', '200'), 'parameters': {
+                'source_message_id': stable_id('msg', 'command-fixture', '100', '1'), 'source_revision': 1}}
+    digest = store.preview_messenger_operation(key, **call)['preview_digest']
+    state.phase('connection', 'retry_wait', 'provider_disconnected')
+    assert store.execute_messenger_operation(key, **call, preview_digest=digest,
+                                             request_id='synthetic-forward-02')['status'] == 'queued'
+    with pytest.raises(APIError, match='sender_not_ready'):
+        store.execute_messenger_operation(key, **operation_args(operation='get_message_info'), request_id='synthetic-info-0002')
+    state.phase('connection', 'blocked', 'provider_auth_failed')
+    with pytest.raises(APIError, match='sender_not_ready'):
+        store.execute_messenger_operation(key, **call, preview_digest=digest, request_id='synthetic-forward-03')

@@ -309,7 +309,7 @@ def test_crash_between_files_continues_from_the_record(world):
 
 # spec: ANYM-546
 def test_offline_account_is_failed_account_offline_and_resumable(world):
-    world.state.phase('connection', 'retry_wait', 'provider_temporarily_unavailable')
+    world.state.phase('connection', 'blocked', 'provider_auth_failed')  # ANYM-159: a passing outage queues instead
     result = world.drive(to=CHAT, text='Synthetic', request_id='synthetic-offline-0001')
     assert result['state'] == 'failed' and result['reason'] == 'account_offline' and result['resumable'] is True
     assert result['next']['arguments'] == {'request_id': 'synthetic-offline-0001', 'resume': True}

@@ -34,6 +34,15 @@ def starting(row):
     return phase.get('state') == 'connecting' and phase.get('reason_code') == 'collector_starting'
 
 
+def comes_back(c, account):
+    """Whether a disconnected account reconnects by itself, so a new send can wait for it in the queue (ANYM-159).
+
+    Not one that never ran, nor one blocked until the owner acts (a lost login, another account's identity)."""
+    row = c.execute('SELECT operations FROM collector_health WHERE account=%s', (account,)).fetchone()
+    state = row['operations'].get('connection', {}).get('state') if row else None
+    return state not in (None, 'blocked')
+
+
 def require_ready(c, account):
     from .outgoing import connection_blocks
     from .store import APIError
@@ -46,6 +55,7 @@ def require_ready(c, account):
     elif grace and not grace.deferred and starting(row):
         grace.deferred = True
         raise CollectorStarting
+    if comes_back(c, account): return
     error = APIError('sender_not_ready', 409)
     if grace:
         error.state = 'not_queued'
