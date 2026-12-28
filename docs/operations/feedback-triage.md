@@ -212,7 +212,9 @@ and 60 s. Save this outside Git as `~/.deedkit/automations/feedback-follow.sh`:
 ```bash
 #!/usr/bin/env bash
 { timeout 120 git fetch -q origin main && git merge --ff-only origin/main >/dev/null; } || echo "git pull failed (exit $?) at $(date -u +%FT%TZ); this run syncs the current code" >&2
-{ changes=$(git status --porcelain) && test -z "$changes" && test ! -e "$(git rev-parse --git-path index.lock)"; } || { echo "the checkout is not clean at $(date -u +%FT%TZ); no sync" >&2; exit 1; }
+{ changes=$(git status --porcelain) && test -z "$changes" &&
+  lock=$(git rev-parse --git-path index.lock) && test -n "$lock" && test ! -e "$lock"
+} 2>/dev/null || { echo "the checkout is not clean at $(date -u +%FT%TZ); no sync" >&2; exit 1; }
 out=$(uv run --no-project --python 3.13 python scripts/feedback_sync.py auto --apply 2>&1) || { code=$?; printf '%s\n' "$out" | tail -5; exit "$code"; }
 ```
 
@@ -487,11 +489,26 @@ al() { uv run --no-project --python 3.13 python scripts/autoloop.py "$@" 2>&1; }
 failed=0
 note() { printf '%s\n' "$*"; failed=1; }
 msg=$(al fence) || note "fence: $msg"
-if { timeout 120 git fetch -q origin main && git merge --ff-only -q origin/main; } 2>/dev/null \
-   && [ -z "$(git status --porcelain)" ] && [ ! -e "$(git rev-parse --git-path index.lock)" ]; then
+update_tick_checkout() {
+  local changes lock
+  stage=fetch
+  timeout 120 git fetch -q origin main || return
+  stage=ff-only
+  git merge --ff-only -q origin/main || return
+  stage=status
+  changes=$(git status --porcelain) || return
+  stage=dirty
+  test -z "$changes" || return
+  stage=lock-path
+  lock=$(git rev-parse --git-path index.lock) || return
+  test -n "$lock" || return
+  stage=index.lock
+  test ! -e "$lock"
+}
+if update_tick_checkout >/dev/null 2>&1; then
   msg=$(al tick) || note "tick: $msg"
 else
-  note "the checkout is not a clean, current main; no tick"
+  note "checkout $stage (exit $?); no tick"
 fi
 msg=$(al status) || note "status: $msg"
 exit $failed
@@ -504,6 +521,10 @@ bb automation create --project proj_nfixav7q2f --name deedkit-autoloop --cron '2
   --env-json '{"PATH":"<HOME>/.local/bin:/usr/local/bin:/usr/bin:/bin","GIT_TERMINAL_PROMPT":"0"}'
 bb automation list --project proj_nfixav7q2f                      # the automation ID
 ```
+
+On checkout failure the tick wrapper prints the failed step and exit code. A failed status read or an
+unresolved lock path stops the tick. Git diagnostics and filenames stay out of the automation output.
+The two wrappers are stored outside the checkout. Updating the checkout alone does not update either script.
 
 `autoloop.py fence` runs first from the installed revision: with `PAUSE` it fences (as the tick does), without it
 reads and writes nothing; a failed pull then skips only the tick, never the fence. The run is silent when the

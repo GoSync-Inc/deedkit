@@ -1421,7 +1421,8 @@ def launch_agent(tmp_path, checkout=None, **exits):
     stubs = {'uv': f'echo "uv $*" >> {log}; exit 7', 'timeout': f'echo "timeout $1" >> {log}; shift; exec "$@"'}
     if checkout is None:
         cases = ' '.join(f'{name}) code={code};;' for name, code in exits.items())
-        stubs['git'] = f'echo "git $*" >> {log}; code=0; case "$1" in {cases} esac; exit $code'
+        stubs['git'] = (f'echo "git $*" >> {log}; code=0; case "$1" in {cases} esac; '
+                        'if [ "$1" = rev-parse ]; then echo .git/index.lock; fi; exit $code')
     for name, body in stubs.items():
         (bin_ / name).write_text(f'#!/bin/sh\n{body}\n')
         (bin_ / name).chmod(0o755)
