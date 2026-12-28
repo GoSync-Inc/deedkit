@@ -432,8 +432,10 @@ adds `is_bot: true` (a person gets `is_bot: false`), so the owner sees it is a b
 before confirming; a channel or group gets `recipient_not_user`; a name nobody holds,
 an invalid one or a deleted account gets `username_not_found`; a resolved user ID in
 `exclude_chats` gets `chat_not_collected`. These refusals have spent a lookup but
-write no chat. Each account allows at most 20 resolves per rolling hour, counted like
-the phone lookups above (previews and send rechecks alike); over it, `rate_limited`
+write no chat. DeedKit allows 40 provider lookups per Telegram account per rolling
+hour, shared by username and contact card. A fresh preview and the send recheck each
+use one. A local answer or sending by archived `chat_id` uses none. As with the phone
+lookups above, exceeding the quota returns `rate_limited`
 with `result.data.resets_in_seconds` and no request. The resolve has its own governor
 scope, so a Telegram flood wait of up to an hour pauses only username lookups, never
 sends (`rate_limited` with `retry_after`). The username, user ID and name go to

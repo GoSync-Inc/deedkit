@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 
 from .envelope import canonical, stable_id
 from .error_codes import CODES
+from .messenger_operations import USERNAME_LOOKUPS_PER_HOUR
 from .policy import audit, effective_permissions, lock_principal, targets
 from .store import APIError, serial
 from .outgoing import finish_durably
@@ -41,7 +42,6 @@ PHONE_LOOKUPS_PER_HOUR = 10
 # ANYM-932: a story refused before anything was posted; their data (retry_after_s, provider_code) is the receipt's.
 STORY_REFUSALS = ('stories_limit_reached','story_flood_wait','premium_required','media_rejected','caption_too_long')
 # ANYM-643: Telegram username lookups, preview and send recheck alike.
-USERNAME_LOOKUPS_PER_HOUR = 20
 LOOKUP_BUDGETS = {'open_chat_by_phone':PHONE_LOOKUPS_PER_HOUR,'open_chat_by_username':USERNAME_LOOKUPS_PER_HOUR}
 # ANYM-532, ANYM-643: server-set fields of a phone or username preview lookup or a send's chat step, never
 # caller parameters.

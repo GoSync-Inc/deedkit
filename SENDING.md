@@ -284,7 +284,7 @@ using its own cached peer or the source peer and provider message ID. Telegram c
 this contextual lookup. In that case the caller gets `identity_unresolved`. A phone number
 or display name alone cannot identify the peer. No address-book import occurs. The lookup
 uses the existing full-account `open_chat_by_username` opt-in, gateway grant and shared
-20/hour quota. The source revision and resolved peer bind the preview. Chat creation and
+40/hour quota. The source revision and resolved peer bind the preview. Chat creation and
 ordinary outbox delivery follow confirmation. [Telegram peers](https://core.telegram.org/api/peers)
 and [contextual user reference](https://core.telegram.org/constructor/inputUserFromMessage).
 
@@ -317,9 +317,12 @@ has no chat with them (ANYM-643), with `username` instead of `chat_id`:
 
 Username recipients need what `open_chat_by_username` needs (the `send` permission, a
 full-account key, the account opt-in, `discover_chats` and, through the gateway, the
-action grant; a preview also `read`). Each account allows 20 username resolves per
-rolling hour, previews and send rechecks alike, so a cold send costs two; `rate_limited`
-carries `resets_in_seconds`, or `retry_after_s` after a Telegram flood wait.
+action grant; a preview also `read`). DeedKit allows 40 provider lookups per Telegram account per
+rolling hour, shared across keys and contact cards. A fresh preview and a send recheck
+cost two, so the budget covers 20 such pairs if there are no other lookups. Reusing a
+valid preview or sending directly by archived `chat_id` costs no lookup. Telegram can
+still impose a shorter or longer wait. A local `rate_limited` response
+carries `resets_in_seconds`. A Telegram flood wait gives `retry_after_s`.
 `messages_send(to="@name")` with no archived private chat previews and sends through
 the same steps when exactly one Telegram account of the key may open it; through the
 gateway that needs its `open_chat_by_username` grant (`allow_open_username`).

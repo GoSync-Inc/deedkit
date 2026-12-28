@@ -19,9 +19,12 @@ CATALOG_VERSION = 1
 PHONE_LIMITATION = ('Native WhatsApp (whatsmeow) accounts only. One number per call: create=false checks it and '
     'writes nothing; create=true after the owner confirms returns the chat_id for send_message. At most 10 provider '
     'lookups per account per rolling hour; requires discover_chats. Sends still need exact owner confirmation.')
+# ANYM-643: a first send normally needs a preview and an identity recheck.
+USERNAME_LOOKUPS_PER_HOUR = 40
 USERNAME_LIMITATION = ('Telegram only. One @username per call, a person or a bot (no channel or group): '
     'create=false resolves it at Telegram and writes nothing; create=true after the owner confirms returns the '
-    'chat_id. At most 20 provider lookups per account per rolling hour; requires discover_chats. Sends still need '
+    f'chat_id. At most {USERNAME_LOOKUPS_PER_HOUR} provider lookups per account per rolling hour, shared with contact cards. '
+    'A new preview and send recheck cost two. Sending by chat_id costs none. Requires discover_chats. Sends still need '
     'exact owner confirmation.')
 # A phone-shaped chat reference: the not_found hint names open_chat_by_phone from the
 # input's shape alone, never from what the archive holds.
