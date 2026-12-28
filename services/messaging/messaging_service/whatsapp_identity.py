@@ -213,32 +213,36 @@ def chat_links(c,p,accounts=None,*,lid_chats=None,chats=None,paired_only=False,p
         " AND messenger_whatsapp_personal_id(sp.sender)=messenger_whatsapp_personal_id(wi.identity_id))" if profiled else '')
     extra=' AND c.account=ANY(%s)' if accounts is not None else ''
     page=' AND l.id=ANY(%s)' if lid_chats is not None else ''
-    lid_side=('''SELECT DISTINCT l.id AS lid_chat,l.account,wi.pn,wi.lid FROM private_chats l
+    lid_side=('''SELECT DISTINCT l.id AS lid_chat,l.account,wi.pn,wi.lid,l.single FROM private_chats l
         JOIN whatsapp_identity_observations wi ON wi.account=l.account AND wi.lid=l.normalized_id
         WHERE right(l.normalized_id,4)='@lid\''''+(' AND l.id=ANY(%s)' if chats is not None else page))
     # A page's PN chat reaches its LID chat through the PN index; no other identity is read.
-    pn_side=''' UNION SELECT l.id,l.account,wi.pn,wi.lid FROM private_chats pc
+    pn_side=''' UNION SELECT l.id,l.account,wi.pn,wi.lid,l.single FROM private_chats pc
         JOIN whatsapp_identity_observations wi ON wi.account=pc.account AND wi.pn=pc.normalized_id
         JOIN private_chats l ON l.account=wi.account AND l.normalized_id=wi.lid
         WHERE pc.id=ANY(%s) AND right(pc.normalized_id,5)='@c.us\'''' if chats is not None else ''
+    # The PN chat is found by one sort over both sides, not a join: the planner expects one row from these
+    # sets and compared every pair (1.4 s for 2,000 chats).
     return c.execute('''WITH private_chats AS MATERIALIZED (
+        SELECT id,account,normalized_id,count(*) OVER (PARTITION BY account,normalized_id)=1 AS single FROM (
         SELECT c.id,c.account,messenger_whatsapp_personal_id(c.provider_chat) AS normalized_id
         FROM chats c JOIN accounts a ON a.id=c.account
         WHERE a.platform='whatsapp' AND c.chat_type='private' AND (right(c.provider_chat,4)='@lid' OR
-            right(c.provider_chat,5)='@c.us') AND '''+chat_where+extra+'''
-        ), unique_chats AS MATERIALIZED (
-        SELECT account,normalized_id,min(id) AS id FROM private_chats WHERE normalized_id IS NOT NULL
-        GROUP BY account,normalized_id HAVING count(*)=1
+            right(c.provider_chat,5)='@c.us') AND '''+chat_where+extra+''') private
         ), candidate AS MATERIALIZED ('''+lid_side+pn_side+'''
+        ), paired AS MATERIALIZED (
+        SELECT lid_chat,account,pn,lid,CASE WHEN single THEN own_chat END AS pn_chat FROM (
+            SELECT *,max(chat) OVER (PARTITION BY account,pn) AS own_chat FROM (
+                SELECT lid_chat,account,pn,lid,single,NULL AS chat FROM candidate
+                UNION ALL SELECT NULL,account,normalized_id,NULL,NULL,id FROM private_chats
+                WHERE single AND normalized_id IS NOT NULL) side) both_sides WHERE lid_chat IS NOT NULL
         ), verified AS MATERIALIZED (
-        SELECT pair.*,CASE WHEN lu.id IS NOT NULL THEN pc.id END AS pn_chat FROM candidate pair
-        LEFT JOIN unique_chats lu ON lu.id=pair.lid_chat
-        LEFT JOIN unique_chats pc ON pc.account=pair.account AND pc.normalized_id=pair.pn
+        SELECT pair.* FROM paired pair
         WHERE NOT EXISTS(SELECT 1 FROM whatsapp_identity_observations other
             WHERE other.account=pair.account AND other.pn=pair.pn AND other.lid<>pair.lid)
           AND NOT EXISTS(SELECT 1 FROM whatsapp_identity_observations other
             WHERE other.account=pair.account AND other.lid=pair.lid AND other.pn<>pair.pn)'''+(
-            ' AND lu.id IS NOT NULL AND pc.id IS NOT NULL' if paired_only else '')+'''
+            ' AND pair.pn_chat IS NOT NULL' if paired_only else '')+'''
         ), sourced AS MATERIALIZED (
         SELECT v.*,(SELECT wi.provenance FROM whatsapp_identity_observations wi
             JOIN messages m ON m.id=wi.source_message JOIN chats ic ON ic.id=m.chat
