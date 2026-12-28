@@ -31,8 +31,12 @@ def search_people(store,c,p,query='',*,accounts=None,chats=None,after='',limit=2
     match='(sp.search_text LIKE q.pattern OR identity.search_text LIKE q.pattern)'
     # ANYM-663: the class [её] already contains the typed letter, so it replaces the LIKE test in the filter.
     folded='(sp.search_text ~ q.fold OR identity.search_text ~ q.fold)'
+    # A link reads "<digits>@c.us <digits>@lid": without a query, or with any other character in it, no link decides
+    # who is found, so the people are found first and only their links are read.
+    names_only=not query or re.search('[^0-9@.cuslid ]',query) is not None
     if query:
         condition=folded if fold is not None else match
+        if names_only:condition='sp.search_text ~ q.fold' if fold is not None else 'sp.search_text LIKE q.pattern'
         if transliterate:condition+=' OR messenger_transliterate(sp.search_text) LIKE ANY(q.variants)'
         clauses.append('('+condition+')')
     # Rank independently of the provider/account and archive-generated profile
@@ -59,15 +63,17 @@ def search_people(store,c,p,query='',*,accounts=None,chats=None,after='',limit=2
     rank="0" if not query else "CASE"+("" if fold is None else " WHEN NOT coalesce("+match+",false) AND "+folded+" THEN 7")+branches
     # The rank a pre-ANYM-663 cursor holds: its anchor may have moved to rank 7, and it still continues from there.
     legacy="CASE"+branches if fold is not None else ""
-    identity_cte,identity_args=visible_cte(p)
-    cte='WITH '+identity_cte+''', q AS (SELECT %s::text AS pattern,%s::text[] AS variants,%s::text AS literal,
-        %s::text[] AS terms,%s::text AS prefix,%s::text[] AS prefixes,%s::boolean AS transliterate,%s::text AS fold), observed AS MATERIALIZED (
+    identity_cte,identity_args=visible_cte(p,'named' if names_only else '')
+    people='FROM sender_profiles sp JOIN messages m ON m.id=sp.source_message '
+    where=' CROSS JOIN q WHERE '+' AND '.join(clauses)
+    named=', named AS MATERIALIZED (SELECT sp.* '+people+where+'), '+identity_cte if names_only else ''
+    cte='WITH '+('' if names_only else identity_cte+', ')+'''q AS (SELECT %s::text AS pattern,%s::text[] AS variants,%s::text AS literal,
+        %s::text[] AS terms,%s::text AS prefix,%s::text[] AS prefixes,%s::boolean AS transliterate,%s::text AS fold)'''+named+''', observed AS MATERIALIZED (
         SELECT sp.id,sp.account,sp.chat,sp.sender AS sender_id,sp.display_name,sp.username,
             sp.source_message,sp.source_sent_at,sp.observed_at,identity.metadata AS identity,
             CASE WHEN '''+match+''' THEN 'literal' '''+("" if fold is None else "WHEN "+folded+" THEN 'literal_folded' ")+'''ELSE 'transliteration_candidate' END AS match_type,
             '''+rank+''' AS match_rank'''+(",\n            "+legacy+" AS legacy_rank" if legacy else "")+'''
-        FROM sender_profiles sp JOIN messages m ON m.id=sp.source_message '''+people_join()+''' CROSS JOIN q
-        WHERE '''+' AND '.join(clauses)+') '
+        '''+('FROM named sp '+people_join()+' CROSS JOIN q' if names_only else people+people_join()+where)+') '
     binding=cursor_binding(p,'people',{'query':bound_query,'accounts':accounts,'chats':chats,
         'transliterate':transliterate,'group_by_sender':group_by_sender,'spelling_candidates':2,
         **({'person':person} if members is not None else {})})
@@ -78,8 +84,8 @@ def search_people(store,c,p,query='',*,accounts=None,chats=None,after='',limit=2
             if pos.pop('members',None)!=digest:raise APIError('cursor_changed',409)
         if set(pos)!=keys:raise APIError('invalid_cursor')
         return pos
-    query_args=[*identity_args,pattern,variants,query,terms,pattern[1:],
-        [value[1:] for value in variants],transliterate,fold,*args]
+    query_args=[pattern,variants,query,terms,pattern[1:],[value[1:] for value in variants],transliterate,fold]
+    query_args=[*query_args,*args,*identity_args] if names_only else [*identity_args,*query_args,*args]
     cursor_args=[];cursor_clause='';legacy_column='legacy_rank' if legacy else 'match_rank'
     if group_by_sender:
         # A group of folded-only observations ranks 7 whatever a transliteration-only observation of it scores.
