@@ -37,15 +37,19 @@ async def commit_items(collector,entries,*,check,build,build_errors,put_errors,r
     check(entry) may raise (a page that is not this chat's fails the pass); build(entry) gives the spool item,
     a build_errors exception or a put_errors exception from the spool counts the entry as invalid and moves on
     via record_unstorable(entry); otherwise the item is applied, its spool file discarded (committed directly;
-    draining the same bytes again would only repeat the work) and record(entry) called."""
+    draining the same bytes again would only repeat the work) and record(entry) called.
+    True: every entry was offered to the archive under a policy that admits it."""
+    stored=True
     for entry in entries:
         check(entry)
         try:item=build(entry)
         except build_errors:
-            collector.invalid_messages+=1;record_unstorable(entry);continue
+            collector.invalid_messages+=1;record_unstorable(entry);stored=False;continue
         try:name=await asyncio.to_thread(collector.history_spool.put,item)
         except put_errors:
-            collector.invalid_messages+=1;record_unstorable(entry);continue
-        await asyncio.to_thread(collector.state.apply,item)
+            collector.invalid_messages+=1;record_unstorable(entry);stored=False;continue
+        result=await asyncio.to_thread(collector.state.apply,item)
+        if isinstance(result,dict) and result.get('outcome')=='excluded':stored=False
         await asyncio.to_thread(collector.history_spool.discard,name)
         record(entry)
+    return stored

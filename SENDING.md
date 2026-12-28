@@ -818,7 +818,9 @@ Account cooldowns and fresh authorization checks still apply to sending.
 Telegram has no local per-minute count for new text sends. The sender still
 paces dispatch and observes provider waits. The limit of 60 new sends per
 account per minute applies to WhatsApp only, as indicated by
-`limits.send_per_account_per_minute_applies_to`. Receipt reads do not count. Ambiguous attempts are **not retried** by the outbox.
+`limits.send_per_account_per_minute_applies_to`. Receipt reads and stored reads
+(`list_contacts`, `get_contact`, `list_birthdays`) do not count.
+Ambiguous attempts are **not retried** by the outbox.
 Telegram's client may retry one RPC using its existing random ID; that is different
 from submitting a new application action. WhatsApp does not get an application retry.
 

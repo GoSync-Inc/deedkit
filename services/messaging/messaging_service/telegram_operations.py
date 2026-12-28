@@ -440,6 +440,11 @@ async def read_topics(op):
             'coverage': 'first_provider_page'}
 
 
+def stored_contacts(op):
+    """The contact list the collector read from our database for this job; Telegram is never asked here."""
+    return op.job.get('_contacts') or reject('contacts_not_synced')
+
+
 async def read_profile(op):
     operation, parameters, client, verified_self, rpc, invoke, allowed_provider_id = (
         op.operation, op.parameters, op.client, op.verified_self, op.rpc, op.invoke, op.allowed_provider_id)
@@ -447,11 +452,9 @@ async def read_profile(op):
         user_id = number_id(parameters.get('user_id'))
         if not allowed_provider_id(user_id):
             return {'outcome': 'confirmed', 'contact': None, 'found': False}
-        response = await invoke(functions.contacts.GetContactsRequest(0))
-        contact_ids = {u.user_id for u in getattr(response, 'contacts', [])}
-        user = next((u for u in getattr(response, 'users', [])
-                     if isinstance(u, types.User) and u.id == user_id and u.id in contact_ids), None)
-        return {'outcome': 'confirmed', 'contact': profile(user), 'found': user is not None}
+        book = stored_contacts(op)
+        user = next((r for r in book['rows'] if r['id'] == str(user_id)), None)
+        return {'outcome': 'confirmed', 'contact': user, 'found': user is not None, 'as_of': book['as_of']}
     if not isinstance(verified_self, types.User) or verified_self.is_self is not True:
         reject('provider_identity_unverified')
     user_id = verified_self.id
@@ -470,16 +473,14 @@ async def read_contacts(op):
         op.operation, op.parameters, op.invoke, op.allowed_provider_id, op.collection_policy)
     limit, offset = min(parameters.get('limit', 50), MAX_PROFILE_PAGE), parameters.get('offset', 0)
     if operation == 'list_contacts':
-        response = await invoke(functions.contacts.GetContactsRequest(0))
-        contact_ids = {u.user_id for u in getattr(response, 'contacts', [])}
-        candidates = [profile(u) for u in getattr(response, 'users', [])
-                      if isinstance(u, types.User) and u.id in contact_ids and allowed_provider_id(u.id)]
+        book = stored_contacts(op)
+        candidates = [r for r in book['rows'] if allowed_provider_id(r['id'])]
         if 'query' in parameters:
-            # ANYM-673: display name and username only, never the phone; the filter runs after the one provider call.
+            # ANYM-673: display name and username only, never the phone.
             matches = contact_matcher(parameters['query'])
             candidates = [c for c in candidates if matches(' '.join(filter(None, (c['first_name'], c['last_name']))), c['username'])]
         return {'outcome': 'confirmed', 'contacts': candidates[offset:offset + limit],
-                'reported_count': len(candidates), 'page_limit': limit,
+                'reported_count': len(candidates), 'page_limit': limit, 'as_of': book['as_of'],
                 'next_offset': offset + limit if offset + limit < len(candidates) else None}
     response = await invoke(functions.contacts.GetBlockedRequest(offset, limit))
     entries = [{'peer_id': peer_id(item.peer_id),

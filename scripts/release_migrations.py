@@ -235,6 +235,13 @@ def rehearsal_limit(settings):
     return limit
 
 
+def rehearsing(settings):
+    """`migration.rehearse`: copy the database and rehearse on it first. Off unless set (owner 12-28): only non-critical files
+    run unattended, in one transaction that ends itself after 2 s on a lock or 4 s of work, and the daily backup exists."""
+    section = settings.get("migration")
+    return isinstance(section, dict) and section.get("rehearse") is True
+
+
 def unattended_settings(settings):
     """`migration.unattended` {network, dsn_file, runner_config}: the database's Docker network, the owner DSN file
     the migration container mounts and the backup runner's runner.json; with `migration.rehearsal_limit_ms`."""
@@ -1445,12 +1452,13 @@ def expand_answer(settings, plan, candidate, image, plan_file=None):
     return p.expand_run(name, image, found["network"], found["dsn_file"], plan_file, status=status)
 
 
-def migration_outcome(settings, plan, candidate, image, expected):
+def migration_outcome(settings, plan, candidate, image, expected, answered=None):
     """Once the migration container and its session are confirmed gone: `migrated` when --status shows the target, the
     live ledger the candidate's checksums and the live catalog changed exactly as the rehearsal did; `not-applied`
     when ledger and catalog are still the copy's; `diverged` when the ledger moved but the catalog differs; else
     `uncertain`. `expected` is migration-catalog.json: the digests of the live catalog at the copy and the
-    rehearsal's change between digests."""
+    rehearsal's change between digests. Without a rehearsal it has no `difference`: the ledger decides, and for a
+    role-only range the grants that changed or the container's own answer (`answered`)."""
     name = plan.get("database", AUTO_DATABASE)
     source = p.copy_source(settings, name)[0]
     if not p.migration_settled(source, p.container_name(name, "migrate", candidate)):
@@ -1464,6 +1472,11 @@ def migration_outcome(settings, plan, candidate, image, expected):
         return "uncertain"
     at_target = (answer == {"schema_version": plan["target"]} == {"schema_version": version}
                  and applied == {**plan["ledger"], **plan["pending"]})
+    if "difference" not in expected:
+        applied_here = plan["pending"] or effect != NO_CHANGE or answered == {"schema_version": plan["target"]}
+        if at_target:
+            return "migrated" if applied_here else "not-applied"
+        expected = {**expected, "difference": NO_CHANGE}
     if at_target and effect == expected["difference"]:
         return "migrated"
     if (answer == {"schema_version": plan["base"]} == {"schema_version": version} and applied == plan["ledger"]
@@ -1628,10 +1641,10 @@ def migrate_gate(settings, http, plans, mirror, base, serving, candidate, releas
         producer_reads(settings, mirror, messaging[0]["target"])
     evidence = {}
     for plan in plans:
-        name, copied = plan["database"], copies[plan["database"]]
+        name, copied = plan["database"], copies.get(plan["database"])
         source = p.copy_source(settings, name)[0]
-        if hashlib.sha256("\n".join(p.live_lines(source, step_name(name, "shape"), CATALOG)).encode()).hexdigest() \
-                != copied["catalog_sha256"]:
+        catalog = p.live_lines(source, step_name(name, "shape"), CATALOG)
+        if copied and hashlib.sha256("\n".join(catalog).encode()).hexdigest() != copied["catalog_sha256"]:
             raise refused(name, "the database changed shape since its copy" if name == AUTO_DATABASE
                           else f"the {name} database changed shape since its copy", "final gate")
         # The DSN the migration uses must reach the database that was copied and gated, not another one (Astra r1 F3);
@@ -1651,9 +1664,10 @@ def migrate_gate(settings, http, plans, mirror, base, serving, candidate, releas
         plan_file = evidence_file(release, name, "migrate-plan.json")
         plan_file.write_text(json.dumps(expand_plan(plan, identity)) + "\n")
         plan_file.chmod(0o644)
-        # The recovery evidence first: digests of the live catalog the gate read and the change the rehearsal made.
-        expected = {"before": sorted(([list(key), value] for key, value in digested(catalog_map(copied["catalog"])).items()),
-                                     key=json.dumps), "difference": rehearsals[name]["difference"]}
+        # The recovery evidence first: digests of the live catalog the gate read and the change a rehearsal made.
+        expected = {"before": sorted(([list(key), value] for key, value in digested(catalog_map(
+                        copied["catalog"] if copied else catalog)).items()), key=json.dumps),
+                    **({"difference": rehearsals[name]["difference"]} if copied else {})}
         p.write_record(evidence_file(release, name, "migration-catalog.json"), expected)
         evidence[name] = plan_file, expected
     return evidence
@@ -1662,7 +1676,7 @@ def migrate_gate(settings, http, plans, mirror, base, serving, candidate, releas
 def migrate_expand(settings, plans, candidate, images, copies, rehearsals, evidence, progress):
     """M4: one production `migrate-expand` per database (calendar also db-roles); each outcome is recorded."""
     last = plans[-1]["database"]
-    summary = {"copy": copies[last]["id"], "rehearsal_ms": rehearsals[last]["took_ms"]}
+    summary = {"copy": copies[last]["id"], "rehearsal_ms": rehearsals[last]["took_ms"]} if copies else {}
     for plan in plans:
         name = plan["database"]
         plan_file, expected = evidence[name]
@@ -1670,7 +1684,7 @@ def migrate_expand(settings, plans, candidate, images, copies, rehearsals, evide
         progress.record("planned", **summary)
         try:
             answer = expand_answer(settings, plan, candidate, images[name], plan_file)
-            outcome = migration_outcome(settings, plan, candidate, images[name], expected)
+            outcome = migration_outcome(settings, plan, candidate, images[name], expected, answer)
         except Exception:  # whatever happened, migration.json stays `planned`: the next run reads --status
             raise MigrationRefused(progress.committed(name) + outcome_text(candidate, "uncertain", name=name))
         code = (answer or {}).get("error")

@@ -341,6 +341,21 @@ def test_connect_wait_is_outside_network_deadline():
     asyncio.run(scenario())
 
 
+# spec: ANYM-938
+def test_an_account_pause_does_not_keep_the_collector_from_its_holder():
+    async def scenario():
+        clock=Clock();state=State(clock);state.defer(9928)
+        gate=RequestGovernor(state,clock=clock,sleep=clock.sleep);calls=[]
+        async def connect():calls.append(clock())
+        async def confirm():calls.append('confirmed')
+        collector=TelegramCollector.__new__(TelegramCollector)
+        collector.state=state;collector.connect_timeout=1
+        collector.provider=NS(governor=gate,connect=connect,holder=NS(confirm=confirm))
+        await collector.connect_provider()
+        assert calls==[0,'confirmed'] and state.until==9928  # it listens; requests still wait
+    asyncio.run(scenario())
+
+
 def test_connect_flood_is_persisted_and_retried_without_false_pairing_failure():
     async def scenario():
         clock=Clock();state=State(clock);gate=RequestGovernor(state,clock=clock,sleep=clock.sleep)
