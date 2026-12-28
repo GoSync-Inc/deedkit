@@ -1139,7 +1139,10 @@ def test_activity_grants_add_only_the_new_table_to_each_role(seeded, template, b
                  ('outgoing_messages', 'await_state', 'INSERT'), ('outgoing_messages', 'await_state', 'UPDATE'),
                  ('outgoing_messages', 'await_subscription_id', 'UPDATE'),
                  ('outgoing_messages', 'await_reason', 'UPDATE'),
-                 ('outgoing_messages', 'reply_endpoint_id', 'INSERT')} if base == 'messaging_gateway' else set()
+                 ('outgoing_messages', 'reply_endpoint_id', 'INSERT'),
+                 # ANYM-1017: keeping a file, appended last so a deploy applies it by itself.
+                 *(('attachment_residency', column, 'UPDATE') for column in ('pinned', 'last_accessed_at', 'updated_at')),
+                 } if base == 'messaging_gateway' else set()
         if base == 'messaging_subscriptions':
             with store.pool.connection() as c:
                 oid = c.execute("""SELECT 'public.subscription_transcript_candidate(uuid,bigint)'::regprocedure::oid
