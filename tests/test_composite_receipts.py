@@ -71,7 +71,7 @@ def test_replaced_previews_identify_one_parent_without_confirming_the_old_recipi
 @pytest.mark.parametrize('case', ['offline', 'unknown', 'sent', 'file'])
 def test_recording_a_parent_does_not_prove_queueing_or_delivery(world, case):  # noqa: F811
     if case == 'offline':
-        world.state.phase('connection', 'retry_wait', 'provider_temporarily_unavailable')
+        world.state.phase('connection', 'blocked', 'provider_auth_failed')
     args = {'to': CHAT, 'text': 'Synthetic'}
     if case == 'file':
         args['files'] = [{'upload_id': world.upload(b'Synthetic', f'synthetic-file-{n}')} for n in range(2)]

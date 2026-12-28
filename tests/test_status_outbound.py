@@ -124,11 +124,9 @@ def test_successor_cannot_inherit_an_expired_readers_connection(out, account):
         assert health['receiving_since'] is None
         assert health['operations']['connection']['state'] == 'connecting'
         assert health['operations']['live_capture']['state'] == 'starting'
-        with pytest.raises(APIError) as error:
-            out.send(account)
-        assert error.value.code == 'sender_not_ready'
+        later, = out.send(account)  # ANYM-159: the successor is connecting, so a new send waits for it
         assert out.store.get_send_status(out.key, queued)['status'] == 'queued'
-        assert out.store_send_ids(account) == [queued]
+        assert out.store_send_ids(account) == [queued, later]
         with pytest.raises(RuntimeError, match='collector_lease_lost'):
             old.phase('connection', 'connected', 'provider_ready')
         replacement.phase('connection', 'connected', 'provider_ready')
@@ -192,6 +190,10 @@ def test_outbound_sender_matches_the_admission_check(out, case, code, reason_cod
         out.connection(account, 'retry_wait', 'provider_temporarily_unavailable')
     block = out.outbound(account)
     assert block['sender'] == 'not_ready' and block['reason_code'] == reason_code and block['reason']
+    if case != 'policy':
+        # ANYM-159: an account that reconnects by itself still takes a send; one that waits for the owner refuses it.
+        assert out.store.get_send_status(out.key, out.send(account)[0])['status'] == 'queued'
+        out.sql("""UPDATE collector_health SET operations=jsonb_set(operations,'{connection,state}','"blocked"') WHERE account=%s""", account)
     with pytest.raises(APIError) as error:
         out.send(account)
     assert error.value.code == code
