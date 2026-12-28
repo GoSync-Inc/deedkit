@@ -119,3 +119,65 @@ def test_whatsapp_attach_before_provider_start_needs_the_provider_event(tmp_path
     monkeypatch.setattr(p, "holder_log", lambda *args: events("attached", generation=0) + events("provider_connected"))
     p.rollback(host.settings, SHAS[1])
     assert HOLDER not in host.stopped()
+
+
+def unfinished_rollback(tmp_path, monkeypatch):
+    """A Telegram reader release that failed its attach wait, and its rollback that ran out of the same wait."""
+    host = transition(tmp_path, monkeypatch)
+    install_calls(tmp_path, monkeypatch, host)
+    p.apply(host.settings, host.main)
+    host.files["services/messaging/messaging_service/app.py"] = ("100644", "READER = 2\n")
+    monkeypatch.setattr(p, "holder_log", lambda *args: [])
+    with pytest.raises(p.Refused, match="rollback --sha"):
+        released(host, SHAS[2], wita(10, 13))
+    with pytest.raises(p.Refused, match="no collector attached"):
+        p.rollback(host.settings, SHAS[2])
+    release = host.state / SHAS[2]
+    for item in p.read(release / "result.json")["rollback"]["projects"]:  # as on a real host: receipts hold short IDs, inspect full ones
+        for service, identity in item["running"].items():
+            if service in (item.get("kept") or {}):
+                assert identity["container"] == host.containers[service]["Id"]
+                host.containers[service]["Id"] += "f" * 52
+    return host, release
+
+
+# spec: ANYM-896, ANYM-940
+def test_a_late_attach_settles_the_rollback_without_touching_a_container_or_an_earlier_receipt(tmp_path, monkeypatch):
+    host, release = unfinished_rollback(tmp_path, monkeypatch)
+    assert p.unfinished(host.state) == [SHAS[2]]
+    receipts = {path: path.read_bytes() for path in host.state.rglob("*.json")}
+    ids, host.order = host.ids(), []
+    since = p.read(release / "rollback-attempted.json")["started_at"]
+    monkeypatch.setattr(p, "holder_log", lambda container, start: events("detached", "attached") if start == since else [])
+    outcome = p.rollback_settle(host.settings, SHAS[2])
+    assert outcome["status"] == "rolled-back" and outcome["previous_images"] and outcome["settled"]
+    assert p.read(release / "rollback.json") == outcome and p.unfinished(host.state) == []
+    assert host.ids() == ids and host.stopped() == []
+    assert {path: path.read_bytes() for path in receipts} == receipts
+    with pytest.raises(p.Refused, match="no unfinished rollback"):
+        p.rollback_settle(host.settings, SHAS[2])
+
+
+# spec: ANYM-896, ANYM-940
+@pytest.mark.parametrize("case,reason", [
+    ("detached", "no collector attached"), ("stopped", "telegram does not run steadily"),
+    ("other_image", "telegram does not run steadily"), ("not_replaced", "telegram does not run steadily"),
+    ("configuration", "configuration or the current release changed"), ("another", "another apply or rollback")])
+def test_an_unproven_rollback_stays_unfinished(tmp_path, monkeypatch, case, reason):
+    host, release = unfinished_rollback(tmp_path, monkeypatch)
+    monkeypatch.setattr(p, "holder_log", lambda *args: events("attached", *(["detached"] if case == "detached" else [])))
+    reader = host.containers["telegram"]
+    if case == "stopped":
+        reader["State"]["Running"] = False
+    elif case == "other_image":
+        reader["Image"] = p.read(release / "result.json")["images"]["runtime"]
+    elif case == "not_replaced":
+        item, = p.read(release / "result.json")["rollback"]["projects"]
+        reader["Id"] = item["running"]["telegram"]["container"]
+    elif case == "configuration":
+        monkeypatch.setattr(p, "settings_digest", lambda settings: "changed")
+    elif case == "another":
+        p.write(host.state / SHAS[1] / "rollback-attempted.json", {"sha": SHAS[1]})
+    with pytest.raises(p.Refused, match=reason):
+        p.rollback_settle(host.settings, SHAS[2])
+    assert not (release / "rollback.json").exists()
