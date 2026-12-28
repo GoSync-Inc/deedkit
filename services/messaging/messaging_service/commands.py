@@ -23,7 +23,7 @@ from .policy import audit, effective_permissions, lock_principal, targets
 from .store import APIError, serial
 from .outgoing import finish_durably
 from .open_chat_policy import (  # noqa: F401  (the moved names stay importable from here)
-    _link_check, _join_guard, _phone_policy, _username_policy, _lookup_budget, _other_account_chat,
+    _link_check, _join_guard, _phone_policy, _username_policy, _other_account_chat,
     other_account_chats, _open_chat_refusal, phone_next_step, _open_chat_next, _check_saved)
 
 MAX_FILE_BYTES = 32 * 1024**2
@@ -37,14 +37,10 @@ LIVE_SEARCH_TIMEOUT = 15
 LIVE_FOREGROUND_RESERVE = 1.0
 # Preflight, governor waits and the request end this long after the claim; the rest is the receipt's.
 LIVE_EXECUTION_TIMEOUT = 8
-PHONE_LOOKUPS_PER_HOUR = 10
-# Answered from stored data, no provider request (Telegram: contact_book, contact_birthdays; WhatsApp: its local store).
+# Only operations that may reach the provider use the WhatsApp minute budget.
 STORED_READS = ('list_contacts','get_contact','list_birthdays')
 # ANYM-932: a story refused before anything was posted; their data (retry_after_s, provider_code) is the receipt's.
 STORY_REFUSALS = ('stories_limit_reached','story_flood_wait','premium_required','media_rejected','caption_too_long')
-# ANYM-643: Telegram username lookups, preview and send recheck alike.
-USERNAME_LOOKUPS_PER_HOUR = 20
-LOOKUP_BUDGETS = {'open_chat_by_phone':PHONE_LOOKUPS_PER_HOUR,'open_chat_by_username':USERNAME_LOOKUPS_PER_HOUR}
 # ANYM-532, ANYM-643: server-set fields of a phone or username preview lookup or a send's chat step, never
 # caller parameters.
 PHONE_INTERNAL = ('phone_preview','expected_lid','send_request_hash','preview_lookup','verified_name',
@@ -576,10 +572,11 @@ def enqueue(store,c,p,account,operation,chat_id='',message_id='',expected_revisi
         from . import button_press
         pressed=payload['parameters']
         button_press.guard(c,account,message_id,pressed['row'],pressed['column'],pressed.get('acknowledge_uncertain'))
-    # Reads of stored data never reach the messenger: they neither meet nor use up the account's pace.
-    count=0 if operation in STORED_READS else c.execute("""SELECT count(*) AS n FROM messenger_commands WHERE account=%s
-        AND created_at>clock_timestamp()-interval '1 minute' AND NOT operation=ANY(%s)""",(account,list(STORED_READS))).fetchone()['n']
-    if count>=60:raise APIError('rate_limited',429)
+    if payload['platform']!='telegram' and operation not in STORED_READS:
+        count=c.execute("""SELECT count(*) AS n FROM messenger_commands WHERE account=%s
+            AND created_at>clock_timestamp()-interval '1 minute' AND NOT operation=ANY(%s)""",
+            (account,list(STORED_READS))).fetchone()['n']
+        if count>=60:raise APIError('rate_limited',429)
     row=c.execute('''INSERT INTO messenger_commands(principal,key_id,scope_version,key_permission_version,
         request_id,request_hash,account,chat,message,expected_revision,operation,permission,mutation,payload,preview_digest)
         VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
@@ -682,10 +679,10 @@ class CommandWorker:
                 payload['_policy']=dict(policy)
                 if payload['operation']=='open_chat_by_phone':
                     payload['known_chats']=[]
-                    payload['lookup_allowed'],job['_lookup_resets_in']=_lookup_budget(c,st.account,job['id'])
-                if payload['operation']=='open_chat_by_username':
-                    payload['lookup_allowed'],job['_lookup_resets_in']=_lookup_budget(
-                        c,st.account,job['id'],'open_chat_by_username')
+                if payload['operation'] in ('open_chat_by_phone','open_chat_by_username'):
+                    # Authorize one resolution after the saved access and policy checks.
+                    # A send with a verified WhatsApp preview stays local in the adapter.
+                    payload['lookup_allowed']=True
                 if payload['operation'] in ('send_file','post_story'):
                     # Only collectors get a filesystem path; previews/status never do.
                     root=store.files
@@ -916,10 +913,6 @@ class CommandWorker:
             if code=='rate_limited' and exc.retry_after:
                 result={'data':{'code':code,'retry_after':exc.retry_after}}
                 if getattr(exc,'provider_lookup',None) is False:result['data']['provider_lookup']=False
-            # ANYM-643: a Telegram flood wait (retry_after) reached the provider, so it counts as a lookup.
-            if code=='rate_limited' and (job['operation']=='open_chat_by_phone' or
-                                         job['operation']=='open_chat_by_username' and not exc.retry_after):
-                result={'data':{'code':code,'resets_in_seconds':job.get('_lookup_resets_in') or 1,'provider_lookup':False}}
             await settle(job,'expired' if code=='operation_expired' else 'failed',result,code)
         except Exception:
             # A provider that reports no phase stays conservative: any mutation may have run.

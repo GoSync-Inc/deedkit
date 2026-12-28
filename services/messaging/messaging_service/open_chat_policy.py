@@ -53,24 +53,6 @@ def _username_policy(c,account):
     if not row or not row['discover_chats']:raise APIError('chat_not_collected',409)
 
 
-def _lookup_budget(c,account,command,operation='open_chat_by_phone'):
-    """Whether this dispatch may query the provider (WhatsApp by phone, Telegram by username), and when the oldest counted query
-    leaves the window. A dispatched row counts until an hour after it finished
-    (a query runs between claim and finish; an unfinished row counts now), so
-    neither a queue delay, a slow store read nor a restart resets the bound.
-    Dispatch is serial per account (one fenced worker), so two principals cannot
-    both take the last slot. Local answers and bound refusals do not count."""
-    from .commands import LOOKUP_BUDGETS
-    rows=c.execute('''SELECT coalesce(finished_at,clock_timestamp()) AS at FROM messenger_commands
-        WHERE account=%s AND operation=%s AND id<>%s AND started_at IS NOT NULL
-        AND coalesce(finished_at,clock_timestamp())>clock_timestamp()-interval '1 hour'
-        AND coalesce(result->'data'->>'provider_lookup','true')<>'false'
-        ORDER BY 1 DESC LIMIT %s''',(account,operation,command,LOOKUP_BUDGETS[operation])).fetchall()
-    if len(rows)<LOOKUP_BUDGETS[operation]:return True,None
-    return False,c.execute('''SELECT greatest(1,ceil(extract(epoch FROM
-        %s::timestamptz+interval '1 hour'-clock_timestamp())))::int AS s''',(rows[-1]['at'],)).fetchone()['s']
-
-
 def _other_account_chat(c,p,account,phone):
     """ANYM-531: an archived chat of this number on another account the key reads; archive only."""
     return next(other_account_chats(c,p,account,phone),None)
@@ -105,8 +87,6 @@ def _open_chat_refusal(c,p,account,phone,parameters):
         return {'next_action':exc.code}
     try:_phone_policy(c,account,phone)
     except APIError:return {'next_action':'chat_not_collected'}
-    allowed,resets=_lookup_budget(c,account,'')
-    if not allowed:return {'next_action':'rate_limited','resets_in_seconds':resets}
     return None
 
 

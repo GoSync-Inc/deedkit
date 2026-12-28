@@ -500,10 +500,10 @@ def register_send_tools(mcp, call, async_call, read):
         provider (with mentions: one list_participants read) and requires read permission for the account/chat and any reply target,
         with no sending-policy or connected-collector requirement. A phone preview
         contacts the provider: it does one open_chat_by_phone lookup (send key, full
-        account, the operation enabled; shared hourly quota), writes no chat and returns
+        account, the operation enabled), writes no chat and returns
         on_whatsapp, verified_name, chat_existed, chats_on_other_accounts and a digest
         bound to the number and its WhatsApp identity, valid 10 minutes. A username preview
-        likewise does one open_chat_by_username lookup at Telegram (own hourly quota) and returns
+        likewise does one open_chat_by_username lookup at Telegram and returns
         username, user_id, name, is_bot, chat_existed and a digest bound to the resolved user ID, valid
         10 minutes. Returns visible/wire text,
         structured entities, warnings, link destinations, UTF-16 lengths, renderer

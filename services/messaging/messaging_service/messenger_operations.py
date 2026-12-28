@@ -18,11 +18,13 @@ from .name_variants import normalize
 MAX_REGISTERED_FILE_BYTES = 32 * 1024**2
 CATALOG_VERSION = 1
 PHONE_LIMITATION = ('Native WhatsApp (whatsmeow) accounts only. One number per call: create=false checks it and '
-    'writes nothing; create=true after the owner confirms returns the chat_id for send_message. At most 10 provider '
-    'lookups per account per rolling hour; requires discover_chats. Sends still need exact owner confirmation.')
+    'writes nothing; create=true after the owner confirms returns the chat_id for send_message. Requires '
+    'discover_chats. No hourly DeedKit quota for phone lookups. Sends still need exact owner confirmation.')
+# ANYM-643: a first send normally needs a preview and an identity recheck.
 USERNAME_LIMITATION = ('Telegram only. One @username per call, a person or a bot (no channel or group): '
     'create=false resolves it at Telegram and writes nothing; create=true after the owner confirms returns the '
-    'chat_id. At most 20 provider lookups per account per rolling hour; requires discover_chats. Sends still need '
+    'chat_id. Telegram sets the wait (retry_after). DeedKit has no hourly username quota. '
+    'A new preview and send recheck cost two. Sending by chat_id costs none. Requires discover_chats. Sends still need '
     'exact owner confirmation.')
 # A phone-shaped chat reference: the not_found hint names open_chat_by_phone from the
 # input's shape alone, never from what the archive holds.

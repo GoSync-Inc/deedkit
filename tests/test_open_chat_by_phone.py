@@ -325,13 +325,7 @@ def adapter(queries, result=None):
     return execute
 
 
-def refused(receipt):
-    assert receipt['status'] == 'failed' and receipt['error_code'] == 'rate_limited'
-    assert set(receipt['result']['data']) == {'code', 'resets_in_seconds', 'provider_lookup'}
-    assert receipt['result']['data']['provider_lookup'] is False and PHONE not in json.dumps(receipt)
-    return receipt['result']['data']['resets_in_seconds']
-
-
+# Retain the original test IDs. The hourly limits they described were retired.
 # spec: ANYM-430
 def test_ten_lookups_per_rolling_hour_then_rate_limited_before_any_query(native):
     s, archive, state, key = native
@@ -340,18 +334,17 @@ def test_ten_lookups_per_rolling_hour_then_rate_limited_before_any_query(native)
     for n in range(10):
         run(s, key if n % 2 else other, 'phone-bound-%04d' % n,
             adapter(queries, None if n % 3 else CommandRejected('provider_timeout')))
-    # Idempotent replays do not count, and they still answer.
+    # Two principals can start fresh lookups after ten, without changing prior receipts.
     assert s.execute_messenger_operation(other, **args(), request_id='phone-bound-0000')['status'] == 'failed'
-    set_started(s, [3599-n for n in range(10)])
     for n, agent in enumerate((key, other)):
         receipt, jobs = run(s, agent, 'phone-bound-%04d' % (10+n), adapter(queries))
-        assert 1 <= refused(receipt) <= 2 and jobs[0]['lookup_allowed'] is False
-    assert len(queries) == 10
-    # The refusals themselves spend nothing: once the oldest query leaves the hour, one more runs.
-    set_started(s, [3601]+[3500-n for n in range(9)]+[5, 5])
-    receipt, _ = run(s, key, 'phone-bound-0012', adapter(queries))
-    assert receipt['status'] == 'succeeded' and len(queries) == 11
-    assert 99 <= refused(run(s, key, 'phone-bound-0013', adapter(queries))[0]) <= 101  # the 3,500 s old query
+        assert receipt['status'] == 'succeeded' and jobs[0]['lookup_allowed'] is True
+    assert len(queries) == len(set(queries)) == 12
+    # A real refusal with a known duration survives, without a fabricated local reset.
+    receipt, _ = run(s, key, 'phone-bound-0012', adapter(queries, CommandRejected('rate_limited', retry_after=72)))
+    assert receipt['error_code'] == 'rate_limited'
+    assert receipt['result']['data'] == {'code': 'rate_limited', 'retry_after': 72}
+    assert PHONE not in json.dumps(receipt)
 
 
 # spec: ANYM-430
@@ -360,10 +353,10 @@ def test_a_queue_delay_cannot_double_the_hourly_lookups(native):
     queries = []
     for n in range(10):
         run(s, key, 'phone-delay-%04d' % n, adapter(queries))
-    # Enqueued and claimed over an hour ago, finished minutes ago: the queries still count.
+    # Enqueued and claimed over an hour ago, finished minutes ago. No local window.
     set_started(s, [540]*10, created=3700, started=3650)
     receipt, _ = run(s, key, 'phone-delay-0010', adapter(queries))
-    assert 3000 <= refused(receipt) <= 3060 and len(queries) == 10
+    assert receipt['status'] == 'succeeded' and len(queries) == 11
 
 
 # spec: ANYM-430
@@ -374,13 +367,13 @@ def test_a_spent_budget_still_allows_a_local_answer(native):
     for n in range(10):
         run(s, key, 'phone-spent-%04d' % n, adapter(queries))
     async def local(job):
-        assert job['lookup_allowed'] is False and await job['_archived'](LID)
+        assert job['lookup_allowed'] is True and await job['_archived'](LID)
         return answer(lookup=False)  # the session store maps the number to an archived chat
     for create in (False, True):
         receipt, _ = run(s, key, 'phone-spent-local-%d' % create, local, create=create)
         assert receipt['status'] == 'succeeded' and receipt['result']['data']['chat_id'] == stable_id('chat', ACCOUNT, LID)
-    refused(run(s, key, 'phone-spent-remote', adapter(queries))[0])
-    assert len(queries) == 10
+    assert run(s, key, 'phone-spent-remote', adapter(queries))[0]['status'] == 'succeeded'
+    assert len(queries) == 11
 
 
 # spec: ANYM-430
@@ -405,16 +398,16 @@ def test_concurrent_principals_cannot_both_take_the_last_lookup(native):
     async def execute(job): return adapter(queries)(job)
     while asyncio.run(CommandWorker(state, execute).once()): pass
     receipts = [s.get_messenger_operation(agent, q['operation_id']) for agent, q in queued]
-    assert len(queries) == 10 and sorted(r['status'] for r in receipts) == ['failed']*5+['succeeded']
-    assert all(r['error_code'] == 'rate_limited' for r in receipts if r['status'] == 'failed')
-    # A restarted collector (new lease, new worker) reads the same durable bound.
+    assert len(queries) == len(set(queries)) == 15
+    assert all(r['status'] == 'succeeded' for r in receipts)
+    # A new lease still requires connection readiness.
     archive.release(ACCOUNT, 'phone-test', state.lease[1])
     state.lease = ('phone-test', archive.acquire(ACCOUNT, 'phone-test'))
     with pytest.raises(APIError, match='sender_not_ready'):
         s.execute_messenger_operation(key, **args(), request_id='phone-before-connect')
     state.phase('connection', 'connected', 'provider_ready')
-    refused(run(s, key, 'phone-race-restart', adapter(queries))[0])
-    assert len(queries) == 10
+    assert run(s, key, 'phone-race-restart', adapter(queries))[0]['status'] == 'succeeded'
+    assert len(queries) == 16
 
 
 # spec: ANYM-430
@@ -551,3 +544,28 @@ def test_no_phone_number_in_audit_or_errors(native, caplog, monkeypatch):
     with s.pool.connection() as c:
         rows = c.execute('SELECT to_jsonb(a) AS row FROM audit_log a').fetchall()
     assert rows and not any(PHONE in json.dumps(r['row']) for r in rows)
+
+
+# spec: ANYM-166
+def test_whatsapp_command_minute_budget_preserves_existing_receipts(native):
+    store, _, _, key = native
+
+    def enqueue(index):
+        return store.execute_messenger_operation(key, **args(), request_id=f'wa-command-{index:04d}')
+
+    store.set_messenger_operations(ACCOUNT, ['open_chat_by_phone', 'list_contacts'])
+    book = store.issue_key('wa-book-reader', [ACCOUNT], permissions=['read', 'contacts-read'])
+
+    def stored(index):
+        return store.execute_messenger_operation(book, account=ACCOUNT, operation='list_contacts',
+                                                 parameters={}, request_id=f'wa-stored-{index:04d}')
+
+    assert stored(0)['status'] == 'queued'
+    first = enqueue(0)
+    for index in range(1, 60):
+        assert enqueue(index)['status'] == 'queued'
+    with pytest.raises(APIError, match='^rate_limited$') as failure:
+        enqueue(60)
+    assert failure.value.status == 429
+    assert enqueue(0)['operation_id'] == first['operation_id']
+    assert stored(1)['status'] == 'queued'

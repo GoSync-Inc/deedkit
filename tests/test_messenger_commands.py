@@ -1980,5 +1980,5 @@ def test_stored_reads_neither_meet_nor_use_up_the_accounts_minute_pace(operator)
                                              request_id=f'synthetic-{operation}-{n:04d}')
     for n in range(61):assert ask('list_contacts',n)['status']=='queued'
     for n in range(60):ask('list_blocked',n)
-    with pytest.raises(APIError,match='rate_limited'):ask('list_blocked',60)
+    assert ask('list_blocked',60)['status']=='queued'  # Telegram has no local minute cap.
     assert ask('list_contacts',61)['status']=='queued'

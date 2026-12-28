@@ -259,9 +259,8 @@ chat in the same preview and send flow, with `phone` instead of `chat_id`:
 Phone recipients need everything `open_chat_by_phone` needs: the `send`
 permission (a phone preview also `read`, as every preview), a full-account key, the account opt-in and, through the gateway,
 the `open_chat_by_phone` action grant. A not-on-WhatsApp number gets
-`not_on_whatsapp`. The preview lookups share the account's budget of 10 WhatsApp
-lookups per rolling hour (local answers are free); `rate_limited` carries
-`resets_in_seconds`. The separate `open_chat_by_phone` operation (`create=true`
+`not_on_whatsapp`. DeedKit has no hourly phone lookup quota. A provider refusal
+still stops the operation. Use the returned delay when one is available. The separate `open_chat_by_phone` operation (`create=true`
 for a `chat_id`, then `send_message`) still works. A phone-shaped `chat_id` that
 is not found returns the exact `next_call` for each step, or the reason there is
 none. `capabilities.sending.recipients` lists `chat_id` and `phone`; see
@@ -283,8 +282,8 @@ The card must be readable and identify one Telegram user. The collector verifies
 using its own cached peer or the source peer and provider message ID. Telegram can refuse
 this contextual lookup. In that case the caller gets `identity_unresolved`. A phone number
 or display name alone cannot identify the peer. No address-book import occurs. The lookup
-uses the existing full-account `open_chat_by_username` opt-in, gateway grant and shared
-20/hour quota. The source revision and resolved peer bind the preview. Chat creation and
+uses the existing full-account `open_chat_by_username` opt-in, gateway grant and Telegram
+wait handling. The source revision and resolved peer bind the preview. Chat creation and
 ordinary outbox delivery follow confirmation. [Telegram peers](https://core.telegram.org/api/peers)
 and [contextual user reference](https://core.telegram.org/constructor/inputUserFromMessage).
 
@@ -317,9 +316,10 @@ has no chat with them (ANYM-643), with `username` instead of `chat_id`:
 
 Username recipients need what `open_chat_by_username` needs (the `send` permission, a
 full-account key, the account opt-in, `discover_chats` and, through the gateway, the
-action grant; a preview also `read`). Each account allows 20 username resolves per
-rolling hour, previews and send rechecks alike, so a cold send costs two; `rate_limited`
-carries `resets_in_seconds`, or `retry_after_s` after a Telegram flood wait.
+action grant; a preview also `read`). Telegram sets the wait for a username lookup.
+DeedKit imposes no hourly quota. A fresh preview and a send recheck each make one
+lookup. Reusing a valid preview or sending by archived `chat_id` needs none.
+A Telegram flood wait gives `retry_after_s`.
 `messages_send(to="@name")` with no archived private chat previews and sends through
 the same steps when exactly one Telegram account of the key may open it; through the
 gateway that needs its `open_chat_by_username` grant (`allow_open_username`).

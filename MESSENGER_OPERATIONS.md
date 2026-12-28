@@ -356,12 +356,11 @@ a policy that excludes the number or its LID, or `discover_chats` off, gets
 `chat_not_collected` (an unknown LID cannot match `include_chats`). The collector
 first asks the native session store for the number's LID and checks that one chat
 in the archive; if it is archived, the answer is local (`provider_lookup: false`).
-Each account allows at most 10 provider lookups per rolling hour, counted from
-durable operation rows until an hour after each finished; failed and
-negative lookups count, replays of the same request ID, local answers and
-refusals do not. When the budget is spent, a local answer still succeeds and a
-lookup is refused before any query: the operation fails with `rate_limited` and
-`result.data.resets_in_seconds`. The session-store reads and the lookup share a
+DeedKit has no hourly phone lookup quota. An authorized lookup checks one
+number. A provider refusal still stops the operation. Use a reported wait if
+available. A send using a phone preview verifies the stored mapping locally
+and cannot issue another provider lookup.
+The session-store reads and the lookup share a
 10-second deadline; `provider_timeout` is a failed read with
 `result.data.retry: true`, never an unknown send. The number is sent to WhatsApp
 and kept in the operation row and in the session store's PN/LID mapping; it is not logged.
@@ -432,11 +431,13 @@ adds `is_bot: true` (a person gets `is_bot: false`), so the owner sees it is a b
 before confirming; a channel or group gets `recipient_not_user`; a name nobody holds,
 an invalid one or a deleted account gets `username_not_found`; a resolved user ID in
 `exclude_chats` gets `chat_not_collected`. These refusals have spent a lookup but
-write no chat. Each account allows at most 20 resolves per rolling hour, counted like
-the phone lookups above (previews and send rechecks alike); over it, `rate_limited`
-with `result.data.resets_in_seconds` and no request. The resolve has its own governor
-scope, so a Telegram flood wait of up to an hour pauses only username lookups, never
-sends (`rate_limited` with `retry_after`). The username, user ID and name go to
+write no chat. Username and contact-card lookups have no hourly DeedKit quota.
+A fresh preview and the send recheck each make one request. A local answer or
+sending by archived `chat_id` uses none. The resolve has its own governor
+scope. A Telegram FLOOD_WAIT on username resolution or shared contact verification
+pauses only that method for the full reported duration (`rate_limited` with
+`retry_after`). This leaves sends by known chat ID available unless a separate
+account restriction applies. The username, user ID and name go to
 and come from Telegram, are kept in the operation row, Telethon's session file and
 the chat title, and are not logged. `preview_message`, `send_message` and
 `messages_send` with a username run these steps for the caller

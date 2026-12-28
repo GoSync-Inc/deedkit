@@ -12,8 +12,8 @@ logger=logging.getLogger(__name__)
 # ANYM-475: a FloodWait of at most this many seconds on an agent-requested read
 # pauses only that read's method scope; a longer one pauses the whole account.
 SCOPED_FLOOD_MAX_SECONDS=3600
-# Telegram limits the whole-list contacts read by itself: its wait, however long, never stops sends.
-METHOD_ONLY_SCOPES=('contacts',)
+# Keep explicit contact and recipient lookup waits on the method that returned them.
+METHOD_ONLY_SCOPES=('contacts','resolve_username','resolve_contact_card')
 # An unknown 420 answer without its own wait pauses the account this long.
 UNKNOWN_FLOOD_SECONDS=60
 # Per-scope admission: burst, refill seconds per request and requests per UTC day.
