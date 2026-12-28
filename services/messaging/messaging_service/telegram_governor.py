@@ -4,6 +4,7 @@ from collections import deque
 from contextlib import suppress
 import contextvars
 import logging
+import math
 import re
 import time
 
@@ -221,7 +222,7 @@ class RequestGovernor:
         if not task.cancelled() and task.exception() is not None:
             logger.warning('cooldown_ring_failed exception_type=%s',type(task.exception()).__name__)
 
-    async def _write(self,seconds,*,written=None):
+    async def _write(self,seconds,*,written=None,contacts=False):
         """Persist the cooldown in one transaction bounded on the server; never past RECORD_SECONDS.
 
         Not bound to a live read's deadline: the cooldown is recorded even after it. A cancelled caller
@@ -232,7 +233,7 @@ class RequestGovernor:
         from psycopg import Error
         from psycopg_pool import PoolTimeout
         state=self.bound(self._state,time.monotonic()+RECORD_SECONDS) if self.bound else self._state
-        recording=asyncio.ensure_future(asyncio.to_thread(state.defer,seconds))
+        recording=asyncio.ensure_future(asyncio.to_thread(state.contact_wait if contacts else state.defer,seconds))
         loop=asyncio.get_running_loop();end=loop.time()+RECORD_SECONDS+RECORD_GRACE
         cancelled=False
         try:await asyncio.wait({recording},timeout=RECORD_SECONDS+RECORD_GRACE)
@@ -248,9 +249,11 @@ class RequestGovernor:
             logger.warning('cooldown_write_failed exception_type=%s',type(recording.exception()).__name__)
         else:
             recording.result()  # a lost lease still raises
-            if self.unrecorded<=self.clock()+seconds:self.unrecorded=0
+            if not contacts and self.unrecorded<=self.clock()+seconds:self.unrecorded=0
             if written is not None:written()
+            if not cancelled:return True
         if cancelled:raise asyncio.CancelledError
+        return False
 
     async def _admission(self,phase,*,refusal=None,before=None,lane=None):
         while True:
@@ -296,21 +299,32 @@ class RequestGovernor:
             raise limited from None
 
     async def scoped_call(self,operation,phase,scope):
-        """One agent-requested read that never waits out or sets a pause for other work.
+        """One agent-requested read that refuses immediately during a pause.
 
         It refuses (ProviderRateLimited) instead of waiting for an account or scope
-        pause. Its own FloodWait up to SCOPED_FLOOD_MAX_SECONDS pauses only the scope;
-        a longer one or any other 420 answer pauses the account as call() does."""
+        pause. Only a typed contacts.getContacts wait has a durable method deadline
+        even above SCOPED_FLOOD_MAX_SECONDS. Other long or ambiguous waits stay global."""
         from telethon.errors import FloodError,FloodWaitError
+        from telethon.tl.functions.contacts import GetContactsRequest
         async with self.lock.lane(LIVE) as lane:
+            contacts=scope=='contact_book'
+            if contacts:
+                left=await asyncio.to_thread(self.state.contact_wait)
+                if left>0:raise ProviderRateLimited(math.ceil(max(left,await self.account_remaining())))
             async def refusal():
                 remaining=max(self.scoped_remaining(scope),await self.account_remaining())
-                if remaining>0:raise ProviderRateLimited(remaining+0.999)
+                if remaining>0:raise ProviderRateLimited(math.ceil(remaining))
             await self._admission(phase,refusal=refusal,lane=lane)
             try:return await operation()
             except FloodWaitError as exc:
                 limited=ProviderRateLimited(exc.seconds)
-                if limited.seconds>SCOPED_FLOOD_MAX_SECONDS:await self._record(limited.seconds,phase)
+                if contacts and type(exc.request) is GetContactsRequest and exc.seconds>0:
+                    # Both contact reads use this exact RPC. Keep the pause on takeover too.
+                    self.scoped[scope]=self.clock()+limited.seconds
+                    if not await self._write(limited.seconds,contacts=True):
+                        await self._record(limited.seconds,phase)
+                elif contacts or limited.seconds>SCOPED_FLOOD_MAX_SECONDS:
+                    await self._record(limited.seconds,phase)
                 else:self.scoped[scope]=max(self.scoped.get(scope,0),self.clock()+limited.seconds)
                 raise limited from None
             except (FloodError,ProviderRateLimited) as exc:

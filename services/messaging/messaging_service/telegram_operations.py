@@ -440,24 +440,30 @@ async def read_topics(op):
             'coverage': 'first_provider_page'}
 
 
+async def contact_users(op):
+    from .commands import CommandRejected
+    from .telegram_governor import ProviderRateLimited
+    try:
+        response = await op.rpc(lambda: op.client(functions.contacts.GetContactsRequest(0)), scope='contact_book')
+    except ProviderRateLimited as exc:
+        raise CommandRejected('rate_limited', retry_after=exc.seconds) from None
+    ids = {u.user_id for u in getattr(response, 'contacts', [])}
+    return (u for u in getattr(response, 'users', []) if isinstance(u, types.User) and u.id in ids)
+
+
 async def read_profile(op):
-    operation, parameters, client, verified_self, rpc, invoke, allowed_provider_id = (
-        op.operation, op.parameters, op.client, op.verified_self, op.rpc, op.invoke, op.allowed_provider_id)
-    if operation == 'get_contact':
-        user_id = number_id(parameters.get('user_id'))
-        if not allowed_provider_id(user_id):
-            return {'outcome': 'confirmed', 'contact': None, 'found': False}
-        response = await invoke(functions.contacts.GetContactsRequest(0))
-        contact_ids = {u.user_id for u in getattr(response, 'contacts', [])}
-        user = next((u for u in getattr(response, 'users', [])
-                     if isinstance(u, types.User) and u.id == user_id and u.id in contact_ids), None)
+    if op.operation == 'get_contact':
+        user_id = number_id(op.parameters.get('user_id'))
+        users = await contact_users(op) if op.allowed_provider_id(user_id) else ()
+        user = next((u for u in users if u.id == user_id), None)
         return {'outcome': 'confirmed', 'contact': profile(user), 'found': user is not None}
+    verified_self = op.verified_self
     if not isinstance(verified_self, types.User) or verified_self.is_self is not True:
         reject('provider_identity_unverified')
     user_id = verified_self.id
     target = types.InputUserSelf()
-    user = await rpc(lambda: client.get_entity(target))
-    response = await invoke(functions.users.GetFullUserRequest(target))
+    user = await op.rpc(lambda: op.client.get_entity(target))
+    response = await op.invoke(functions.users.GetFullUserRequest(target))
     result = profile(user)
     if result is None or result['id'] != str(user_id):
         reject('provider_reference_mismatch')
@@ -466,14 +472,10 @@ async def read_profile(op):
 
 
 async def read_contacts(op):
-    operation, parameters, invoke, allowed_provider_id, collection_policy = (
-        op.operation, op.parameters, op.invoke, op.allowed_provider_id, op.collection_policy)
+    parameters, allowed_provider_id = op.parameters, op.allowed_provider_id
     limit, offset = min(parameters.get('limit', 50), MAX_PROFILE_PAGE), parameters.get('offset', 0)
-    if operation == 'list_contacts':
-        response = await invoke(functions.contacts.GetContactsRequest(0))
-        contact_ids = {u.user_id for u in getattr(response, 'contacts', [])}
-        candidates = [profile(u) for u in getattr(response, 'users', [])
-                      if isinstance(u, types.User) and u.id in contact_ids and allowed_provider_id(u.id)]
+    if op.operation == 'list_contacts':
+        candidates = [profile(u) for u in await contact_users(op) if allowed_provider_id(u.id)]
         if 'query' in parameters:
             # ANYM-673: display name and username only, never the phone; the filter runs after the one provider call.
             matches = contact_matcher(parameters['query'])
@@ -481,15 +483,15 @@ async def read_contacts(op):
         return {'outcome': 'confirmed', 'contacts': candidates[offset:offset + limit],
                 'reported_count': len(candidates), 'page_limit': limit,
                 'next_offset': offset + limit if offset + limit < len(candidates) else None}
-    response = await invoke(functions.contacts.GetBlockedRequest(offset, limit))
+    response = await op.invoke(functions.contacts.GetBlockedRequest(offset, limit))
     entries = [{'peer_id': peer_id(item.peer_id),
                 'provider_at': item.date.isoformat() if isinstance(item.date, datetime) else None}
                for item in getattr(response, 'blocked', [])[:limit]
                if isinstance(item, types.PeerBlocked) and allowed_provider_id(peer_id(item.peer_id))]
     raw_count = min(len(getattr(response, 'blocked', [])), limit)
     return {'outcome': 'confirmed', 'blocked': entries,
-            'reported_count': None if collection_policy()['exclude_chats'] or
-                not collection_policy()['discover_chats'] else safe_int(getattr(response, 'count', None)),
+            'reported_count': None if op.collection_policy()['exclude_chats'] or
+                not op.collection_policy()['discover_chats'] else safe_int(getattr(response, 'count', None)),
             'page_limit': limit, 'coverage': 'filtered_provider_page',
             'next_offset': offset + raw_count if raw_count == limit else None}
 

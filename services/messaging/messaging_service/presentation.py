@@ -589,6 +589,12 @@ def render(method, result, detail, include_coverage=False):
             row['files']={k:v for k,v in source.get('files',{}).items()
                 if k in ('download','download_errors','download_error_states','extraction','enrichment')
                 and (k!='download_error_states' or v)}
+            # Raw queued/error totals include dormant originals. Show even a zero eligible subset.
+            media=source.get('operations',{}).get('media',{})
+            if media.get('eligible_queued_jobs') is not None and row['files'].get('download',{}).get('queued'):
+                row['operations']['media']['eligible_queued_jobs']=media['eligible_queued_jobs']
+                if row['files'].get('download_errors',{}).get('rate_limited'):
+                    row['operations']['media']['eligible_with_rate_limit_code']=media['eligible_with_rate_limit_code']
             # ANYM-812: the policy verdict, due counts and one on-request total.
             if source.get('coverage'):
                 from .coverage import compact as coverage_compact

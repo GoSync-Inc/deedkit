@@ -1,6 +1,6 @@
 """Durable provider captures and reconciliation checkpoints, independent of clients."""
 from contextlib import suppress
-from datetime import datetime
+from datetime import datetime, timedelta
 import os as os
 import re
 from psycopg.errors import CheckViolation
@@ -556,6 +556,19 @@ class CollectorState:
             row=c.execute('''SELECT greatest(0,extract(epoch FROM cooldown_until-clock_timestamp())) AS seconds
                 FROM collector_health WHERE account=%s''',(self.account,)).fetchone()
             return float(row['seconds']) if row else 0
+
+    def contact_wait(self,seconds=0):
+        """One durable contacts.getContacts deadline per account, shared by both read operations."""
+        with self.archive.store.pool.connection() as c:
+            row=self._operations(c)
+            value,now=row['operations'],row['observed']
+            retry=value.get('contact_book',{}).get('retry_at')
+            until=datetime.fromisoformat(retry) if retry else now
+            if seconds:
+                until=max(until,now+timedelta(seconds=seconds))
+                value['contact_book']={'retry_at':until.isoformat()}
+                self._save_operations(c,value)
+            return max(0,(until-now).total_seconds())
 
     def defer(self,seconds):
         if type(seconds) is not int or not 1<=seconds<2**31:raise ValueError('invalid_retry_delay')
