@@ -274,6 +274,61 @@ def test_a_flood_wait_on_the_resolve_pauses_only_its_scope_never_sends():
     assert governor.scoped_remaining('resolve_username') > 0 and governor.scoped_remaining('provider_send') == 0
 
 
+# spec: ANYM-643
+def test_long_resolve_wait_does_not_block_other_methods_or_expire_early():
+    from test_telegram_governor import Clock, State
+    from messaging_service.commands import CommandRejected
+
+    async def scenario():
+        clock = Clock()
+        state = State(clock)
+        gate = RequestGovernor(state, interval=0, clock=clock, sleep=clock.sleep)
+        client = Client(error=errors.FloodWaitError(None, capture=9928))
+        with pytest.raises(CommandRejected) as first:
+            await execute(client, job(), governor=gate)
+        assert first.value.retry_after == 9928 and state.until == 0
+
+        async def ordinary():
+            return clock()
+        assert await gate.call(ordinary, 'provider_send') == 0
+        assert await gate.scoped_call(ordinary, 'provider_command', 'contacts') == 0
+        clock.now = 9927
+        with pytest.raises(CommandRejected) as held:
+            await execute(client, job(), governor=gate)
+        assert held.value.retry_after == 1 and not held.value.provider_lookup and len(client.calls) == 1
+        clock.now = 9928
+        client.error = None
+        client.response = resolved(types.User(id=int(USER), access_hash=1))
+        assert (await execute(client, job(), governor=gate))['data']['found']
+        assert len(client.calls) == 2
+    asyncio.run(scenario())
+
+
+# spec: ANYM-1004
+def test_contact_card_wait_is_independent_from_username_resolution():
+    from test_contact_card_send import Provider
+    from test_telegram_governor import Clock, State
+    from messaging_service.commands import CommandRejected
+
+    async def scenario():
+        clock = Clock()
+        state = State(clock)
+        gate = RequestGovernor(state, interval=0, clock=clock, sleep=clock.sleep)
+        card = job(username=None, contact_source={'chat': '-42', 'message': '81', 'user': USER})
+        client = Client(error=errors.FloodWaitError(None, capture=9928))
+        client.session = Provider().session
+        with pytest.raises(CommandRejected) as first:
+            await execute(client, card, governor=gate)
+        assert first.value.retry_after == 9928 and state.until == 0
+        lookup = Client(resolved(types.User(id=int(USER), access_hash=1)))
+        assert (await execute(lookup, job(), governor=gate))['data']['found']
+        with pytest.raises(CommandRejected) as held:
+            await execute(client, card, governor=gate)
+        assert not held.value.provider_lookup and len(client.calls) == 1
+        assert isinstance(client.calls[0], functions.users.GetUsersRequest)
+    asyncio.run(scenario())
+
+
 def refused(call, code):
     with pytest.raises(APIError, match=code) as caught: call()
     return caught.value

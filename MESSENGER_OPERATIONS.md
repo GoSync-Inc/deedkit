@@ -435,8 +435,10 @@ an invalid one or a deleted account gets `username_not_found`; a resolved user I
 write no chat. Each account allows at most 20 resolves per rolling hour, counted like
 the phone lookups above (previews and send rechecks alike); over it, `rate_limited`
 with `result.data.resets_in_seconds` and no request. The resolve has its own governor
-scope, so a Telegram flood wait of up to an hour pauses only username lookups, never
-sends (`rate_limited` with `retry_after`). The username, user ID and name go to
+scope. A Telegram FLOOD_WAIT on username resolution or shared contact verification
+pauses only that method for the full reported duration (`rate_limited` with
+`retry_after`). This leaves sends by known chat ID available unless a separate
+account restriction applies. The username, user ID and name go to
 and come from Telegram, are kept in the operation row, Telethon's session file and
 the chat title, and are not logged. `preview_message`, `send_message` and
 `messages_send` with a username run these steps for the caller

@@ -73,7 +73,7 @@ async def open_by_username(client, job, parameters, rpc, collection_policy, allo
         asked.append(True)
         return await client(functions.contacts.ResolveUsernameRequest(username))
     try:
-        resolved = await rpc(resolve, scope='resolve_username')
+        resolved = await rpc(resolve, scope='resolve_contact_card' if card else 'resolve_username')
     except ProviderRateLimited as exc:
         refusal = CommandRejected('rate_limited', retry_after=exc.seconds)
         # A pause the governor already held refuses before Telegram is asked: no lookup is spent.
