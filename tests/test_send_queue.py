@@ -108,7 +108,7 @@ def test_telegram_refusing_with_a_wait_keeps_the_send_and_the_retry_is_a_new_jou
     assert store.get_send_status(key, sent['send_id'])['provider_message_id'] == '75'
 
 
-# spec: ANYM-159, ANYM-175
+# spec: ANYM-159
 def test_whatsapp_accepts_a_large_batch_and_spaces_first_messages_while_replies_pass(sender, monkeypatch):
     store, archive, _, _, _ = sender
     key, group = wa_group(store, archive)
