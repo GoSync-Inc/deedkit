@@ -4458,7 +4458,7 @@ from release_migrations import (  # noqa: E402, F401  every name, re-exported: t
     migration_classes, database_classes, pause_text, pause_reasons, AUTO_DATABASE, PACKAGE, ROLE_FILE, MIGRATION_NAME,
     BACKUP_SOURCE, STORE_SOURCE, BACKUP_SCHEMAS, UNPREPARED, HOST_PATH, MIGRATION_WAITS, MIGRATE_TIMEOUT,
     REHEARSAL_LIMIT_MS, EXPAND_CODES, MIGRATE_FLAGS, UNATTENDED, CATALOG, MIGRATION_DATA, LEDGER, OTHER_SESSIONS,
-    MigrationWait, MigrationRefused, rehearsal_limit, unattended_settings, CALENDAR, CALENDAR_PACKAGE, CALENDAR_FILE,
+    MigrationWait, MigrationRefused, rehearsal_limit, rehearsing, unattended_settings, CALENDAR, CALENDAR_PACKAGE, CALENDAR_FILE,
     CALENDAR_ROLES, CALENDAR_CLASSIFIER, CALENDAR_STORE, CALENDAR_MIGRATION, CALENDAR_TARGET, CALENDAR_RUNTIME,
     CALENDAR_UNPREPARED, CALENDAR_CODES, CALENDAR_PLAN, CALENDAR_LEDGER, CALENDAR_DATA, BUSY, calendar_settings,
     calendar_plan, migration_plans, unattended_plan, expand_plan, live_lines, live_ledger, at_target, migrated_by_hand,
@@ -4477,8 +4477,8 @@ from release_migrations import (  # noqa: E402, F401  every name, re-exported: t
 
 
 def migrate(settings, http, plans, mirror, base, serving, candidate, release):
-    """M2 after preparation, M3 and M4 for each database of the range (K3): the producer check, every copy and its
-    rehearsal before any production write, the final gates, then one production `migrate-expand` per database,
+    """M2 after preparation, M3 and M4 for each database of the range (K3): the producer check, with
+    `migration.rehearse` every copy and its rehearsal, the final gates, then one production `migrate-expand` per database,
     calendar first and then its db-roles and db-roles --check. Returns when every database is at its target with its
     rehearsal's effect; raises MigrationWait or CallActive/CallsUnknown (nothing changed), or MigrationRefused. A
     database migrated by hand gets only the producer check: no copy, rehearsal or migrate-expand."""
@@ -4495,7 +4495,8 @@ def migrate(settings, http, plans, mirror, base, serving, candidate, release):
     def refused(name, reason, phase):
         progress.update(name, status="refused", phase=phase)
         return progress.refused(name, "refused", reason, phase=phase, reason=reason)
-    copies, rehearsals = migrate_rehearse(settings, plans, candidate, images, limit, progress, refused)
+    copies, rehearsals = (migrate_rehearse(settings, plans, candidate, images, limit, progress, refused)
+                          if rehearsing(settings) else ({}, {}))
     evidence = migrate_gate(settings, http, plans, mirror, base, serving, candidate, release, messaging, images, copies,
                             rehearsals, refused)
     migrate_expand(settings, plans, candidate, images, copies, rehearsals, evidence, progress)
@@ -5420,8 +5421,8 @@ def deploy_steps(settings, http, s, *, auto, dry_run, attested, halt, record, co
     if halted is not None:
         return halted
     if dry_run:
-        migration = [f"migrate {plan['database']} schema {plan['base']} to {plan['target']} after a verified copy and "
-                     "its rehearsal" + (", then db-roles and db-roles --check" if plan["database"] == CALENDAR else "")
+        migration = [f"migrate {plan['database']} schema {plan['base']} to {plan['target']}"
+                     + (" after a verified copy and its rehearsal" if rehearsing(settings) else "") + (", then db-roles and db-roles --check" if plan["database"] == CALENDAR else "")
                      for plan in plans or ()]
         # ANYM-743: every added migration with its class and tier, also when the range runs unattended.
         return {"status": "plan", "sha": candidate, "base": base,

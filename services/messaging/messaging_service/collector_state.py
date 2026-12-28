@@ -1,6 +1,6 @@
 """Durable provider captures and reconciliation checkpoints, independent of clients."""
 from contextlib import suppress
-from datetime import datetime, timedelta
+from datetime import datetime
 import os as os
 import re
 from psycopg.errors import CheckViolation
@@ -557,19 +557,6 @@ class CollectorState:
                 FROM collector_health WHERE account=%s''',(self.account,)).fetchone()
             return float(row['seconds']) if row else 0
 
-    def contact_wait(self,seconds=0):
-        """One durable contacts.getContacts deadline per account, shared by both read operations."""
-        with self.archive.store.pool.connection() as c:
-            row=self._operations(c)
-            value,now=row['operations'],row['observed']
-            retry=value.get('contact_book',{}).get('retry_at')
-            until=datetime.fromisoformat(retry) if retry else now
-            if seconds:
-                until=max(until,now+timedelta(seconds=seconds))
-                value['contact_book']={'retry_at':until.isoformat()}
-                self._save_operations(c,value)
-            return max(0,(until-now).total_seconds())
-
     def defer(self,seconds):
         if type(seconds) is not int or not 1<=seconds<2**31:raise ValueError('invalid_retry_delay')
         with self.archive.store.pool.connection() as c:
@@ -693,6 +680,9 @@ class CollectorState:
         from .receipts import publish
         if type(limit) is not int or not 1<=limit<=100:raise ValueError('invalid_receipt_limit')
         with self.archive.store.pool.connection() as c:
+            # Every drain pass asks: with nothing to publish it takes no lock and writes nothing (as ANYM-788).
+            if not c.execute('SELECT 1 FROM receipt_event_jobs WHERE account=%s AND NOT complete LIMIT 1',
+                (self.account,)).fetchone():return 0
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('archive:'+self.account,))
             self.archive.fence(c,self.account,self.lease)
             policy=c.execute('SELECT * FROM account_policies WHERE account=%s AND enabled',(self.account,)).fetchone()

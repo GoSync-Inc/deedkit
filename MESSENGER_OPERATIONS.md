@@ -820,13 +820,8 @@ states and refusals are in SENDING.md "Listing and cancelling scheduled sends". 
 
 `list_contacts` on a Telegram account takes an optional `query` besides `limit` and `offset`
 (`contacts-read`, full-account key; WhatsApp does not accept it). One call reads the account's
-contact book once from Telegram with `GetContactsRequest`. The service then filters the result.
-A Telegram `FLOOD_WAIT_X` identified on this method pauses both `list_contacts` and `get_contact`
-on that account for the full wait, even over an hour or across reader changes. Check the failed
-receipt for `rate_limited` and `result.data.retry_after` in seconds. No automatic retry occurs.
-The current deadline appears in `get_sync_status` under `operations.contact_book.retry_at`.
-This wait alone leaves sends, history and downloads available. An existing account pause still
-applies. Ambiguous limits and failure to store a method deadline fall back to the account pause.
+contact book once from Telegram (one `GetContactsRequest`; FloodWait handling is unchanged: the
+governor pauses the whole account; read-only, never retried when uncertain); the query then filters it in the service:
 
 - 1-64 characters after trimming, not blank (`@` alone is blank), no control characters (tab and newline included); a bad value is refused before any
   provider call with a `field_errors` entry for `query`.

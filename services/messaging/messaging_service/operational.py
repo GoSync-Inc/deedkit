@@ -99,9 +99,6 @@ def operations(row, history, files, now=None, *, eligibility=None):
     phases=dict(row.get('operations') or {})
     # The owner's verified ID is returned only by capabilities (ANYM-470).
     phases.pop('identity',None)
-    contact=phases.pop('contact_book',None)
-    if contact and datetime.fromisoformat(contact['retry_at'])>now:
-        phases['contact_book']={**contact,'state':'retry_wait','reason_code':'rate_limited'}
     lease=row.get('collector_lease_until')
     running=lease is not None and lease>now
     # Losing the reader lease invalidates its observation, but says nothing
