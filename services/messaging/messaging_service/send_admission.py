@@ -7,6 +7,7 @@ from time import monotonic
 
 STARTUP_WAIT_S = 2.0
 POLL_S = 0.25
+WHATSAPP_SENDS_PER_MINUTE = 60
 OUTBOX_TTL_S = 600  # outgoing_messages.expires_at in 022_outgoing.sql
 
 

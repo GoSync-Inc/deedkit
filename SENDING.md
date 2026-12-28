@@ -815,8 +815,10 @@ The same browser and session serve both lanes. Browser/provider outages can stil
 affect both, and this is not a guarantee of provider delivery latency. Cancellation
 or protocol corruption stops that owned client; uncertain sends remain `unknown`.
 Account cooldowns and fresh authorization checks still apply to sending.
-An account can accept at most 60 new actions per minute; idempotent receipt reads
-do not count as new actions. Ambiguous attempts are **not retried** by the outbox.
+Telegram has no local per-minute count for new text sends. The sender still
+paces dispatch and observes provider waits. The limit of 60 new sends per
+account per minute applies to WhatsApp only, as indicated by
+`limits.send_per_account_per_minute_applies_to`. Receipt reads do not count. Ambiguous attempts are **not retried** by the outbox.
 Telegram's client may retry one RPC using its existing random ID; that is different
 from submitting a new application action. WhatsApp does not get an application retry.
 

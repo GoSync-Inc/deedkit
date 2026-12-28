@@ -699,7 +699,7 @@ def enqueue(c,p,account,chat_id,text,request_id,reply_to='',format='plain',
 
 
 def admit(c,account,chat):
-    """The account policy, collector, connection and 60-a-minute gates every chat_id send passes before its insert."""
+    """Check account policy, sender readiness and any platform-specific admission limit before insertion."""
     policy=c.execute('SELECT * FROM account_policies WHERE account=%s',(account,)).fetchone()
     if policy_blocks(policy):raise APIError('sending_disabled',409)
     from .collector_state import CollectorState
@@ -708,9 +708,11 @@ def admit(c,account,chat):
     # May defer only before a new row. A known request_id already returned its receipt.
     send_admission.require_ready(c,account)
     c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('outgoing-account:'+account,))
-    count=c.execute("SELECT count(*) AS n FROM outgoing_messages WHERE account=%s AND created_at>clock_timestamp()-interval '1 minute'",
-        (account,)).fetchone()['n']
-    if count>=60:raise APIError('rate_limited',429)
+    if chat['platform']=='whatsapp':
+        count=c.execute("SELECT count(*) AS n FROM outgoing_messages WHERE account=%s AND created_at>clock_timestamp()-interval '1 minute'",
+            (account,)).fetchone()['n']
+        if count>=send_admission.WHATSAPP_SENDS_PER_MINUTE:raise APIError('rate_limited',429)
+
 
 
 def menu_matches(existing,account,chat_id,text,preview_digest,menu_choice):

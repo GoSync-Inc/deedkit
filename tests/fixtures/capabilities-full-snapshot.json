@@ -176,6 +176,9 @@
   "query_chars": 200,
   "review_sources": 20,
   "send_per_account_per_minute": 60,
+  "send_per_account_per_minute_applies_to": [
+   "whatsapp"
+  ],
   "send_queue_ttl_seconds": 600,
   "send_text_utf16_units": 4000,
   "upload_chunk_http_json_body_bytes": 360448

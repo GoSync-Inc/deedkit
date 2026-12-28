@@ -286,3 +286,36 @@ def test_short_pause_allows_queue_and_long_pause_preserves_existing_receipt(send
         assert send(client, reader)['error'] == 'forbidden'
         assert send(client, key, request_id='different-1', text='Different')['state'] == 'not_queued'
     assert queued_count(store) == 1
+
+
+# spec: ANYM-175
+def test_only_whatsapp_has_a_local_minute_limit_and_both_keep_receipts(sender):
+    from test_sending import wa_group
+    store, archive, key, _, state = sender
+    wa_key, chat = wa_group(store, archive)
+    with TestClient(create_app(store, ['testserver'])) as client:
+        for token, account, target in ((key, state.account, ARGS['chat_id']), (wa_key, 'wa-group', chat)):
+            def enqueue(n):
+                return send(client, token, account=account, chat_id=target,
+                            request_id=f'fixture-{account}-{n}', text=f'Synthetic text {n}')
+
+            first = enqueue(0)
+            assert first['status'] == 'queued'
+            for n in range(1, 60):
+                assert enqueue(n)['status'] == 'queued'
+            if token == key:
+                assert enqueue(60)['status'] == 'queued'
+                state.defer(9928)
+                assert enqueue(61)['reason'] == 'account_cooldown'
+            else:
+                assert enqueue(60)['error'] == 'rate_limited'
+            assert enqueue(0)['send_id'] == first['send_id']
+    assert queued_count(store) == 121
+
+
+# spec: ANYM-270
+def test_send_minute_limit_advertises_only_the_platform_it_applies_to(sender):
+    store, _, key, _, _ = sender
+    limits = store.capabilities(key, sections=['limits'])['limits']
+    assert limits['send_per_account_per_minute'] == 60
+    assert limits['send_per_account_per_minute_applies_to'] == ['whatsapp']
