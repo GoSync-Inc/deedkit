@@ -6292,6 +6292,35 @@ def test_deploy_cleans_retired_containers_then_images_before_any_release_step_an
     assert p.read(host.state / "deploy.json")["cleanup"] == outcome["cleanup"]
 
 
+# spec: ANYM-689, ANYM-896
+@pytest.mark.parametrize("low", [True, False])
+def test_a_host_that_plan_a_left_under_the_floor_frees_old_images_before_plan_b(tmp_path, monkeypatch, low):
+    host = Deployer(tmp_path, monkeypatch)
+    free = {"bytes": p.MIN_FREE_BYTES + 1}
+    monkeypatch.setattr(p, "CONTAINERD_ROOT", tmp_path)
+    usage = p.shutil.disk_usage(tmp_path)
+    monkeypatch.setattr(p.shutil, "disk_usage", lambda path: usage._replace(free=free["bytes"]))
+    apply, passes = p.apply, []
+    def pulls(*args, **kwargs):
+        free["bytes"] -= 2 * low
+        return apply(*args, **kwargs)
+    monkeypatch.setattr(p, "apply", pulls)
+    def images(settings, *, held=(), **extra):
+        passes.append((sorted(extra), held))
+        if extra == {"deadline": extra.get("deadline")}:
+            free["bytes"] += 1024
+        return {"removed": [], "failed": [], "kept": 1}
+    monkeypatch.setattr(p, "retain_images", images)
+    def promote(sha):
+        if free["bytes"] < p.MIN_FREE_BYTES:
+            raise p.Refused("at least 15 GiB free is required on /var/lib/containerd before obtaining production images")
+    host.fail_seamless_promote = promote
+    outcome = host.deploy()
+    assert outcome["status"] == "deployed", outcome.get("reason")
+    assert [extra for extra, _ in passes] == [["deadline", "reasons"], *([["deadline"]] if low else []), []]
+    assert {held for _, held in passes} == {(host.http_state, host.s.GLOBAL_LOCK)}
+
+
 # spec: ANYM-689
 def test_a_dry_run_and_a_current_host_do_not_run_the_preflight(tmp_path, monkeypatch):
     host = Deployer(tmp_path, monkeypatch, history=())

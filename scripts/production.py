@@ -970,6 +970,13 @@ def check_host_space(directory):
                       "this disk holds receipts and data volumes, `production.py images --remove` does not free it")
 
 
+def below_image_floor():
+    try:
+        return shutil.disk_usage(CONTAINERD_ROOT).free < MIN_FREE_BYTES
+    except OSError:
+        return False
+
+
 def containerd_image_store():
     """Whether Docker keeps images in containerd. Unknown is False: both disks then keep the full floor."""
     try:
@@ -5445,6 +5452,10 @@ def deploy_steps(settings, http, s, *, auto, dry_run, attested, halt, record, co
                                retry)
         if halted is not None:
             return attach_cleanup(state, record, halted, preflight)
+        if below_image_floor():
+            # Plan A pulled one release's images and retired another's: free those before plan B's own disk check.
+            preflight["between"] = retain_images(settings, held=(http_state, s.GLOBAL_LOCK),
+                                                 deadline=time.monotonic() + PREFLIGHT_BUDGET)
     halted, served = deploy_plan_b(http, s, http_state, candidate, halt, finish, retry)
     if halted is not None:
         return attach_cleanup(state, record, halted, preflight)
