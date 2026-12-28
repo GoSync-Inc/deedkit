@@ -1,6 +1,5 @@
 """One chat command across reader startup, with a synthetic collector and real PostgreSQL."""
 from concurrent.futures import ThreadPoolExecutor
-import json
 from threading import Event
 
 import pytest
@@ -256,38 +255,6 @@ def test_direct_and_composite_tools_explain_different_recovery_after_a_lost_repl
     assert 'direct' in receipt and 'Never use a composite' in receipt and 'unrelated' in receipt
 
 
-# spec: ANYM-159
-@pytest.mark.parametrize('transport', ['rest', 'mcp'])
-def test_known_telegram_pause_outlasting_the_send_window_refuses_before_queueing(sender, transport):
-    store, _, key, _, state = sender
-    state.defer(9928)
-    with TestClient(create_app(store, ['testserver'])) as client:
-        refusal = send(client, key, transport)
-        if transport == 'mcp':
-            assert refusal['isError']
-            refusal = json.loads(refusal['content'][0]['text'].removeprefix('Error executing tool send_message: '))
-        assert refusal['error'] == 'rate_limited'
-        assert refusal['state'] == 'not_queued' and refusal['reason'] == 'account_cooldown'
-        assert refusal['retryable'] is False and refusal['next_action'] == 'check_sender_readiness'
-        assert 9900 <= refusal['retry_after_s'] <= 9928 and 'send_id' not in refusal
-    assert queued_count(store) == 0 and audits(store) == ['denied']
-
-
-# spec: ANYM-159
-def test_short_pause_allows_queue_and_long_pause_preserves_existing_receipt(sender):
-    store, _, key, reader, state = sender
-    state.defer(300)
-    with TestClient(create_app(store, ['testserver'])) as client:
-        receipt = send(client, key)
-        assert receipt['status'] == 'queued'
-        state.defer(900)
-        assert send(client, key)['send_id'] == receipt['send_id']
-        assert send(client, key, text='Changed')['error'] == 'idempotency_conflict'
-        assert send(client, reader)['error'] == 'forbidden'
-        assert send(client, key, request_id='different-1', text='Different')['state'] == 'not_queued'
-    assert queued_count(store) == 1
-
-
 # spec: ANYM-175
 def test_only_whatsapp_has_a_local_minute_limit_and_both_keep_receipts(sender):
     from test_sending import wa_group
@@ -305,8 +272,6 @@ def test_only_whatsapp_has_a_local_minute_limit_and_both_keep_receipts(sender):
                 assert enqueue(n)['status'] == 'queued'
             if token == key:
                 assert enqueue(60)['status'] == 'queued'
-                state.defer(9928)
-                assert enqueue(61)['reason'] == 'account_cooldown'
             else:
                 assert enqueue(60)['error'] == 'rate_limited'
             assert enqueue(0)['send_id'] == first['send_id']

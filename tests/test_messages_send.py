@@ -695,14 +695,3 @@ def test_a_phone_send_finish_crash_repeats_into_one_send(phone_world, monkeypatc
     with pytest.raises(Exception): asyncio.run(with_workers({'confirm_token': token, 'wait_s': 10}))
     result = asyncio.run(with_workers({'confirm_token': token, 'wait_s': 10}))
     assert result['state'] == 'succeeded' and crashed and len(texts) == 1
-
-
-# spec: ANYM-159, ANYM-546
-def test_unservable_first_text_step_leaves_no_parent_or_outgoing_message(world):
-    world.state.defer(1800)
-    refusal = refused(world.call, to=CHAT, text='Synthetic paused', request_id='paused-admission', wait_s=0)
-    assert refusal.code == 'rate_limited' and refusal.state == 'not_queued'
-    assert 1780 <= refusal.retry_after_s <= 1800
-    assert intents(world) == 0
-    with world.s.pool.connection() as c:
-        assert c.execute('SELECT count(*) AS n FROM outgoing_messages').fetchone()['n'] == 0

@@ -102,15 +102,6 @@ queue a message. Check the account's outbound status in `get_sync_status`.
 There is no background send. A transport timeout gives no such assurance.
 This startup check is separate from the optional receipt wait below.
 
-For a new Telegram text send, a known account pause that lasts at least the
-entire ten-minute outbox window gives `rate_limited` (HTTP 429),
-`reason=account_cooldown`, `state=not_queued` and `retry_after_s`. This applies
-to a direct chat send and to the first text step of `messages_send`. No message
-will go out from that refusal. Check the sender after the wait and obtain the
-owner's approval before a new action. Never resend automatically. A shorter
-pause still allows queueing. A wait that starts or grows after admission can
-still cause expiry. Read existing receipts with the original request ID.
-
 ### Optional bounded status wait
 
 `wait_s` accepts a number from 0 to 25 seconds. Its default, `0`, returns the

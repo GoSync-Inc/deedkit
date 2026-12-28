@@ -291,6 +291,6 @@ def capabilities(self, token, detail='full', sections=None):
                        'review_sources':20, 'context_reviews':5,'send_text_utf16_units':4000,
                        'format_source_utf16_units':16000,'http_json_body_bytes':16384,
                        'upload_chunk_http_json_body_bytes':360448,
-                       'send_queue_ttl_seconds':send_admission.OUTBOX_TTL_S,
+                       'send_queue_ttl_seconds':600,
                        'send_per_account_per_minute':send_admission.WHATSAPP_SENDS_PER_MINUTE,
                        'send_per_account_per_minute_applies_to':['whatsapp']}},detail,sections,permitted)

@@ -204,7 +204,7 @@ def test_cooldown_is_a_sender_state_with_its_remaining_time(out):
     block = out.outbound('out-tg')
     assert block['sender'] == 'cooling_down' and 280 <= block['cooldown_remaining_s'] <= 300
     assert out.outbound('out-wa')['sender'] == 'ready'
-    # A five-minute cooldown leaves time within the ten-minute outbox window.
+    # admission ignores a cooldown (outgoing.py), so the queue still accepts the request
     assert out.send('out-tg')
 
 
