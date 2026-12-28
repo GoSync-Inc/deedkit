@@ -680,3 +680,24 @@ def test_the_job_pass_joins_messages_only_to_the_jobs_still_without_their_origin
         for child in node.get('Plans', []):
             visit(child)
     visit(passes[0])
+
+
+# spec: ANYM-917
+def test_status_checks_large_collection_lists_per_chat_before_grouping_jobs(cov):
+    from messaging_service.sync_status import _files
+    from test_media_claim_performance import explained
+    ar, s, _ = cov
+    publish(ar)
+    pb_seed(s, [('queued', 'none', False, chat, None, 0) for chat in ('100', '200')] * 50, 0)
+    with s.pool.connection() as c:
+        c.execute("""UPDATE account_policies SET discover_chats=false,
+            include_chats=ARRAY(SELECT md5(n::text) FROM generate_series(1,450) n)||ARRAY['100','200'],
+            exclude_chats=ARRAY['200'] WHERE account=%s""", (ACCOUNT,))
+    claims, plans = {}, []
+    with explained(ar, plans), s.pool.connection() as c:
+        _files(c, {'accounts': [ACCOUNT, 'telegram-demo'], 'chat_ids': None}, claims=claims)
+    assert {r['eligibility']: r['count'] for r in claims[ACCOUNT]} == {'eligible': 50, 'collection_excluded': 50}
+    # The group key must not unpack and scan the account's arrays once per job.
+    plan, = [plan for query, plan in plans if 'unstored AS MATERIALIZED' in query]
+    for column in ('include_chats', 'exclude_chats'):
+        assert column not in str(plan['Group Key'])
