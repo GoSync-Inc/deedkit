@@ -179,3 +179,25 @@ def test_policy_changed_while_read_is_refused(policy, monkeypatch, field):
             policy.authenticate("gateway-a")
         assert (refused.value.code, refused.value.status) == ("policy_unavailable", 503)
     assert len(calls) == 2
+
+
+# spec: ANYM-843
+def test_an_unchanged_policy_is_validated_once_and_every_change_takes_effect_at_once(policy, monkeypatch):
+    from agent_gateway import policy as module
+    path, value = policy.path, json.loads(policy.path.read_text())
+    policy.load()
+    validated, real = [], module.Document.model_validate
+    monkeypatch.setattr(module.Document, "model_validate", lambda doc: validated.append(1) or real(doc))
+    assert policy.authenticate("gateway-a")[1]["id"] == "agent-a" and validated == []
+    value["principals"][0]["enabled"] = False
+    value["revision"] += 1
+    path.write_text(json.dumps(value))
+    with pytest.raises(Denied):
+        policy.authenticate("gateway-a")
+    assert validated == [1]
+    # A changed file with the same revision is refused on every read, never answered from the kept document.
+    value["principals"][0]["enabled"] = True
+    path.write_text(json.dumps(value))
+    for _ in range(2):
+        with pytest.raises(Denied, match="policy_unavailable"):
+            policy.load()

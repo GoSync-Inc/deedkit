@@ -114,11 +114,14 @@ def key_from_file(path, expected_sha256):
 class Policy:
     def __init__(self, path):
         self.path = Path(path)
-        self.revision, self.digest = 0, ""
+        self.revision, self.digest, self.document = 0, "", None
 
     def load(self):
         try:
             raw = read_private(self.path)
+            digest = hashlib.sha256(raw).hexdigest()
+            if self.document is not None and digest == self.digest:
+                return self.document  # The same bytes were accepted before; callers only read the document.
 
             def unique(pairs):
                 result = {}
@@ -131,7 +134,6 @@ class Policy:
             doc = Document.model_validate(json.loads(raw, object_pairs_hook=unique)).model_dump()
             if doc["version"] != 1:
                 raise ValueError
-            digest = hashlib.sha256(raw).hexdigest()
             if doc["revision"] < self.revision or (
                 doc["revision"] == self.revision and digest != self.digest
             ):
@@ -194,7 +196,7 @@ class Policy:
                     if runner["key_sha256"] in runner_keys:
                         raise ValueError
                     runner_keys.add(runner["key_sha256"])
-            self.revision, self.digest = doc["revision"], digest
+            self.revision, self.digest, self.document = doc["revision"], digest, doc
             return doc
         except (OSError, ValueError, TypeError, ValidationError, KeyError):
             raise Denied("policy_unavailable", 503) from None
