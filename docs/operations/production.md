@@ -3178,7 +3178,8 @@ the gate counts the bytes of images, not of containers (order: container cleanup
 removal, disk check, preparation; the pass after a deployed release stays). Both are
 best effort: 120 seconds and 30 per docker command for the containers, no lock waited
 for, every failure only a line of the summary, an unknown removal outcome never repeated
-in the same run. `deploy.json` carries the summary (`preflight`, and `cleanup`:
+in the same run. When plan A leaves `/var/lib/containerd` under the floor, the image pass runs once more
+before plan B (`preflight.between`): on 2026-12-28 three releases in a row halted there. `deploy.json` carries the summary (`preflight`, and `cleanup`:
 containers removed, generations, images removed, disk free after) whether the deploy
 ends or halts at the floor; a halt shows `kept_reasons` of the images that stay.
 `seamless_release.py clean --config <http config>` lists the same set (report only by
