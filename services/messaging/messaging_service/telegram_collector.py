@@ -38,6 +38,7 @@ from .collector_capture import (CAPTURE_WAITERS as CAPTURE_WAITERS,CAPTURE_WAIT_
 from .telegram_polls import PollCollector,PollProvider
 from .telegram_live_reads import LiveReadsCollector
 from .telegram_birthdays import BirthdayCollector,BirthdayProvider
+from .telegram_contacts import STORED_READS,ContactBookCollector,ContactBookProvider
 from .scheduled_manage import OPERATIONS as SCHEDULED_OPERATIONS,ScheduledCollector
 from .telegram_governor import LIVE_BUDGETS,LIVE_STATE,ProviderRateLimited,RequestGovernor
 from .operational import CONNECTION_ERRORS,collector_stop
@@ -198,7 +199,7 @@ def peer_kind(message):
     raise ValueError('unsupported_telegram_peer')
 
 
-class TelethonProvider(PollProvider,BirthdayProvider,DifferenceObserver):
+class TelethonProvider(PollProvider,BirthdayProvider,ContactBookProvider,DifferenceObserver):
     holder=None
     supports_receipts=True
     supports_owner_reads=True
@@ -609,7 +610,7 @@ CHAT_ATTEMPTS=3; CHAT_RETRY_DELAYS=(1,2,4)
 TOMBSTONE_SWEEP_SECONDS=60
 
 
-class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollCollector,BirthdayCollector,ScheduledCollector):
+class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollCollector,BirthdayCollector,ContactBookCollector,ScheduledCollector):
     state_class=CollectorState
     head_pages=HEAD_PAGES_PER_PASS
     _tops_trusted=True  # this pass may skip head pages by the catalog's tops (not after a failed discovery)
@@ -1075,7 +1076,7 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
             tasks.remove(connecting)
             tasks.extend(asyncio.create_task(coro) for coro in
                 [self.drain_loop(),self.reconcile_loop(),self.media_loop(),self.outgoing_loop(),
-                 self.provider.wait_disconnected(),self.failed.wait(),*([self.poll_voters_loop()] if polls else []),*([self.birthdays_loop()] if hasattr(self.provider,'full_user_birthday') else []),
+                 self.provider.wait_disconnected(),self.failed.wait(),*([self.poll_voters_loop()] if polls else []),*([self.birthdays_loop()] if hasattr(self.provider,'full_user_birthday') else []),*([self.contact_book_loop()] if hasattr(self.provider,'contact_book') else []),
                  *([GroupPoll(self).run()] if isinstance(self.provider,TelethonProvider) else []),
                  *([scheduled_send.loop(self.state,self.provider)] if scheduled else [])])
             done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
@@ -1157,7 +1158,7 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
             from .telegram_send_recovery import reconcile
             await reconcile(self.state,client.send_receipt)
         worker=OutgoingWorker(self.state,self.send_outgoing,getattr(self.provider,'send_gate',None))
-        commands=CommandWorker(self.state,self.execute_operation,getattr(self.provider,'send_gate',None))
+        commands=CommandWorker(self.state,self.execute_operation,getattr(self.provider,'send_gate',None),STORED_READS)
         backoff=DbBackoff(self)
         while True:
             try:
@@ -1180,6 +1181,11 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
             job['_policy']=await asyncio.to_thread((live or self.state).policy)
             if job.get('operation')=='request_chat_history': return await self.chat_history(job)
             if job.get('operation')=='list_birthdays': return await self.list_birthdays(job)  # ANYM-919: archive only
+            if job.get('operation') in ('list_contacts','get_contact'): job['_contacts']=await asyncio.to_thread(self.stored_contacts)
+            if job.get('operation') in ('add_contact','delete_contact'):
+                answer=await self.provider.execute_operation(job)
+                await self.contact_changed(job,answer)
+                return answer
             if job.get('operation') in SCHEDULED_OPERATIONS: return await self.scheduled_operation(job)  # ANYM-929
             if job.get('operation') in NEW_CHAT_OPERATIONS:
                 answer=await self.provider.execute_operation(job)

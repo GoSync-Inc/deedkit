@@ -887,7 +887,7 @@ def test_contact_result_page_honors_exact_fifty_profile_bound():
               [types.User(999, first_name='Unrelated')])
     data = run(client, 'list_contacts', {'limit': 100})['data']
     requests = [call for call in client.calls if isinstance(call, functions.contacts.GetContactsRequest)]
-    assert len(requests) == 1 and requests[0].hash == 0
+    assert requests == []  # the stored list answers
     assert len(data['contacts']) == 50 and data['page_limit'] == 50
     assert [row['id'] for row in data['contacts']] == [str(i) for i in range(200, 250)]
     assert data['reported_count'] == 100 and data['next_offset'] == 50

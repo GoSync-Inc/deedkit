@@ -607,8 +607,9 @@ def status(store,c,p,operation_id):
 
 
 class CommandWorker:
-    def __init__(self,state,execute,gate=None):
-        self.state,self.execute,self.gate=state,execute,gate
+    def __init__(self,state,execute,gate=None,stored=()):
+        # `stored`: operations answered from the database, so they also run while the provider makes the account wait.
+        self.state,self.execute,self.gate,self.stored=state,execute,gate,list(stored)
         self.settling,self.unsettled=set(),None
 
     def _settled(self,task):
@@ -625,7 +626,7 @@ class CommandWorker:
         p['permissions']=effective_permissions(p['permissions'],p['key_permissions'])
         return p
 
-    def claim(self):
+    def claim(self,only=None):
         st=self.state;store=st.archive.store
         with store.pool.connection() as c:
             st.archive.fence(c,st.account,st.lease)
@@ -635,7 +636,8 @@ class CommandWorker:
                 AND status='dispatching' AND (lease_epoch IS DISTINCT FROM %s OR expires_at<=clock_timestamp())
                 FOR UPDATE SKIP LOCKED)""",(st.account,st.lease[1]))
             row=c.execute("""SELECT * FROM messenger_commands WHERE account=%s AND status='queued'
-                ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",(st.account,)).fetchone()
+                AND (%s::text[] IS NULL OR operation=ANY(%s)) ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",
+                (st.account,only,only)).fetchone()
             if not row:return None
             try:
                 now=c.execute('SELECT clock_timestamp() AS now').fetchone()['now']
@@ -837,13 +839,14 @@ class CommandWorker:
 
     async def once(self):
         if self.unsettled is not None:raise self.unsettled
-        if await asyncio.to_thread(self.state.cooldown_remaining)>0:return False
+        if await asyncio.to_thread(self.state.cooldown_remaining)>0:
+            return await self._once(self.stored) if self.stored else False
         if self.gate is not None:
             async with self.gate:return await self._once()
         return await self._once()
 
-    async def _once(self):
-        job=await asyncio.to_thread(self.claim)
+    async def _once(self,only=None):
+        job=await asyncio.to_thread(self.claim,*((only,) if only else ()))
         if not job:return False
         if job.get('cancelled'):return True
         phases=[]
@@ -899,7 +902,7 @@ class CommandWorker:
                 'rate_limited','provider_timeout','invalid_phone','identity_changed','sending_disabled','invite_invalid','invite_expired','chat_full',
                 'join_not_allowed','already_member','invalid_cursor','invalid_anchor','username_not_found',
                 'recipient_not_user','message_changed','password_required','press_uncertain',
-                'button_kind_unsupported','not_admin','missing_admin_right','poll_secret_unavailable','target_protected','unsupported_chat_type',
+                'button_kind_unsupported','contacts_not_synced','not_admin','missing_admin_right','poll_secret_unavailable','target_protected','unsupported_chat_type',
                 'schedule_at_out_of_range',*STORY_REFUSALS) else 'operation_rejected'
             # Nothing was sent, so a lookup that ran out of time is a retryable read.
             result={'data':{'code':code,'retry':True}} if code=='provider_timeout' else {'data':{'code':code,**exc.data}} if code in ('not_admin','missing_admin_right','target_protected',*STORY_REFUSALS) and isinstance(exc.data,dict) else None
