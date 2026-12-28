@@ -78,4 +78,4 @@ def test_an_idle_drain_pass_takes_no_lock_and_writes_nothing(native, monkeypatch
     w, s = native
     fences = []
     monkeypatch.setattr(w.archive, 'fence', lambda *args: fences.append(args))
-    assert CollectorState.publish_receipts(w.state) is None and fences == []
+    assert CollectorState.publish_receipts(w.state) == 0 and fences == []
