@@ -146,11 +146,11 @@ Refresh MCP discovery after upgrading; the messaging manifest contains 41 tools.
 
 | State | Meaning | Next action |
 | --- | --- | --- |
-| `queued` | Durable request, no provider send has begun | Poll status |
+| `queued` | Durable request, nothing sent yet; it leaves by itself (below) | Poll status; never send it again |
 | `dispatching` | The collector started one provider attempt | Poll status |
 | `sent` | Provider returned a matching outgoing message ID | Read `receipt_state` and `messenger_reports`, then the separate `delivery_receipt` evidence |
 | `cancelled` | Access or account policy changed before dispatch | Review permissions and obtain approval for a new action |
-| `expired` | The ten-minute pending window elapsed | Review and obtain approval for a new action |
+| `expired` | The waiting window (24 hours; ten minutes for a guarded send or a menu choice) elapsed | Review and obtain approval for a new action |
 | `failed` | Locally rejected before invoking send | Inspect safe error code |
 | `unknown` | Timeout, interrupted dispatch or unverified receipt | Check history; never automatically send again |
 | `scheduled` | Telegram holds a `schedule_at` send in the owner's Scheduled messages (resting, not terminal; ANYM-464) | Nothing until the time; `get_send_status` or `list_scheduled` to check |
@@ -160,16 +160,32 @@ Refresh MCP discovery after upgrading; the messaging manifest contains 41 tools.
 
 The 30-second provider timeout starts when the request leaves the collector.
 Waiting for the shared Telegram rate gate (history or media hit a flood wait)
-and the last-moment access check are bounded by the ten-minute expiry instead.
+and the last-moment access check are bounded by 60 seconds and the row's expiry instead.
 An unfinished background RPC does not hold the text-send lane. One text send
 and one background request can be in flight on the same existing client; each
 lane remains serial and all request admissions share the one-second pacer and
 known account cooldown. A request already admitted before another reports a
 FloodWait may complete. Provider response time is still outside DeedKit's control.
-A send that fails before reaching the provider, or that Telegram refuses with a
-flood wait, ends as `failed` with `send_not_started` (or `expired` with
-`send_expired`): nothing was sent, so a new action with the owner's approval is
-safe. `unknown` remains only for attempts the provider may have received.
+`unknown` remains only for attempts the provider may have received.
+
+### How long a send waits, and how fast the queue leaves (ANYM-159, `send_queue.py`)
+
+A text, file, forward, poll, contact or location waits up to 24 hours (`limits.send_queue_ttl_seconds`)
+and goes out by itself, under the same `send_id` and `request_id`, once the account can send. The agent
+never repeats it. A send with `expected_last_message_id` or `guard`, a menu choice and every other
+operation keep ten minutes: they describe the chat at that moment.
+
+- During an account pause nothing is dispatched; the queue continues when it ends.
+- A text that never left the collector, or that Telegram refused with a flood wait, returns to the queue
+  with its place kept. Without a pause to explain it, a sixth local failure ends it as `failed` with
+  `send_not_started`: nothing was sent. A file or other held operation returns only during a pause.
+- An attempt the provider may have received is never repeated: it stays `unknown`.
+- A big batch is accepted whole; there is no per-minute refusal of texts. WhatsApp texts leave at most one
+  a second, and first messages to people who have never written in that private chat 30 seconds apart
+  (`limits.whatsapp_first_message_interval_seconds`); replies in open conversations go ahead of them.
+  WhatsApp publishes no number: it restricts accounts for many messages to people who do not answer, and
+  the pause does not remove that risk. Telegram names its own waits, and those are followed exactly.
+- DeedKit never rewrites a queued text: what the owner approved is what goes out.
 
 Agents must keep the returned `send_id` and inspect `get_send_status` until a
 terminal result. `queued` and `dispatching` are not successful delivery. To receive
@@ -493,8 +509,8 @@ A send that ended `unknown` or still waits must be checked before anything is se
 `request_id` with the same text would otherwise post it twice. So `send_message` to an archive `chat_id`
 refuses a new send when an earlier send of the same key's principal has the same account, chat, exact source
 text, `format`, `link_preview`, `allow_lossy` and reply target (a reply to another message is a different
-send), is still `queued` (and not expired), `dispatching` or `unknown`, and was created within the last
-60 minutes (fixed, not configurable). Nothing is queued and the call is refused `duplicate_send_unresolved`
+send), and is still `queued` (and not expired), or is `dispatching` or `unknown` and was created within the
+last 60 minutes (fixed, not configurable). Nothing is queued and the call is refused `duplicate_send_unresolved`
 (HTTP 409) with `earlier_request_id`, `earlier_status` and a `next_call` for `get_send_status` with that
 `request_id`. The body carries no message text and no `send_id`. Check that send first: `get_send_status`,
 and for `unknown` the history read above before any newly approved send.
@@ -745,8 +761,8 @@ account policy, then a live collector lease and a connected provider session,
 `sender_not_ready`). `cooling_down` is a connected sender whose provider cooldown has
 not ended: the send worker pauses, and queued sends that would expire before it ends
 are never sent. The alert `outbound_queue_stalled` appears when the oldest queued send
-has waited more than 120 seconds with the sender ready (a burst of about 30 sends
-legitimately waits tens of seconds); `outbound_sender_not_ready` when sends are queued
+has waited more than 120 seconds with the sender ready and no send left in the last 120
+seconds (`moving` says one did: a paced batch legitimately waits); `outbound_sender_not_ready` when sends are queued
 while the sender is `not_ready`. Never answer a waiting send by sending again: it acts on
 the owner's account. Wait, read `get_send_status`, subscribe to `send.failed`, and after
 an expiry ask for a new approved action.

@@ -308,16 +308,19 @@ def test_waiting_is_bounded_by_job_expiry():
 
 def send_outcomes(provider,**changes):
     finishes=[]
+    def requeue(state,table,item):finishes.append(('queued',None))
     class Worker(OutgoingWorker):
         def claim(self):return job(**changes)
         def preflight(self,item):return item
         def finish(self,item,status,provider_id=None,code=None):finishes.append((status,code))
-    asyncio.run(Worker(NS(),provider)._once())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr('messaging_service.send_queue.requeue',requeue)
+        asyncio.run(Worker(NS(cooldown_remaining=lambda:0),provider)._once())
     return finishes
 
 
 @pytest.mark.parametrize('phase,expected',[
-    ('waiting',('failed','send_not_started')),
+    ('waiting',('queued',None)),  # ANYM-159: it never left, so it goes out later by itself.
     ('refused',('failed','send_not_started')),
     ('started',('unknown','send_result_unknown')),
     (None,('unknown','send_result_unknown')),

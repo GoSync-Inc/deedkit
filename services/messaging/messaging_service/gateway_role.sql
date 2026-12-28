@@ -182,3 +182,5 @@ END $$;
 GRANT INSERT(reply_endpoint_id) ON outgoing_messages TO messaging_gateway;
 -- ANYM-1017: an agent marks one original to keep, or as not needed (file_keeping.py); presence stays the worker's.
 GRANT UPDATE(pinned,last_accessed_at,updated_at) ON attachment_residency TO messaging_gateway;
+-- ANYM-159: a send names how long it waits in the queue (send_queue.py).
+GRANT INSERT(expires_at) ON outgoing_messages,messenger_commands TO messaging_gateway;

@@ -176,9 +176,10 @@
   "query_chars": 200,
   "review_sources": 20,
   "send_per_account_per_minute": 60,
-  "send_queue_ttl_seconds": 600,
+  "send_queue_ttl_seconds": 86400,
   "send_text_utf16_units": 4000,
-  "upload_chunk_http_json_body_bytes": 360448
+  "upload_chunk_http_json_body_bytes": 360448,
+  "whatsapp_first_message_interval_seconds": 30
  },
  "messenger_operations": {
   "account_opt_in_required": true,

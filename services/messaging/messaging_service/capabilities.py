@@ -3,7 +3,7 @@ and the summary index. Store.capabilities delegates here. STARTED_AT and build()
 tests patch; this module reads them through the store module at call time."""
 from datetime import timezone
 
-from . import __version__
+from . import __version__, send_queue
 from .field_errors import refusal
 from .policy import LEGACY_PERMISSIONS, OPERATION_PERMISSIONS
 
@@ -291,4 +291,5 @@ def capabilities(self, token, detail='full', sections=None):
                        'review_sources':20, 'context_reviews':5,'send_text_utf16_units':4000,
                        'format_source_utf16_units':16000,'http_json_body_bytes':16384,
                        'upload_chunk_http_json_body_bytes':360448,
-                       'send_queue_ttl_seconds':600,'send_per_account_per_minute':60}},detail,sections,permitted)
+                       'send_queue_ttl_seconds':send_queue.HOLD_S,'send_per_account_per_minute':60,
+                       'whatsapp_first_message_interval_seconds':send_queue.FIRST_CONTACT_INTERVAL_S}},detail,sections,permitted)
