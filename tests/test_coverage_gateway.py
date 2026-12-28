@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from messaging_service.app import Boundary
+from messaging_service.app import Boundary, PRINCIPAL_PER_MINUTE
 from messaging_service.commands import CommandWorker, safe_result
 from messaging_service.envelope import stable_id
 from messaging_service.messenger_operations import operation_manifest, validate_operation
@@ -318,14 +318,14 @@ def test_authenticated_boundary_rate_limit_is_scoped_and_does_not_dispatch_exces
     async def send(message): sent.append(message)
     boundary = Boundary(handler, Store(), ['testserver'])
     async def requests():
-        for _ in range(181): await boundary(_scope(), receive, send)
+        for _ in range(PRINCIPAL_PER_MINUTE['principal']+1): await boundary(_scope(), receive, send)
         another = _scope()
         another['headers'] = [(b'host', b'testserver'), (b'authorization', b'Bearer different-synthetic-token')]
         await boundary(another, receive, send)
     asyncio.run(requests())
     statuses = [message['status'] for message in sent if message['type'] == 'http.response.start']
-    assert statuses == [200]*180 + [429, 200]
-    assert len(called) == 181
+    assert statuses == [200]*3000 + [429, 200]
+    assert len(called) == 3001
 
 
 def _shared_peer_boundary():
@@ -359,12 +359,12 @@ def test_agents_behind_one_gateway_address_have_separate_budgets():
     request, authenticated, called = _shared_peer_boundary()
     async def run():
         # More than the old shared 600/min peer budget, from one address.
-        statuses = [await request(f'agent-{n}') for n in range(4) for _ in range(180)]
-        assert statuses == [200]*720
+        statuses = [await request(f'agent-{n}') for n in range(4) for _ in range(PRINCIPAL_PER_MINUTE['principal'])]
+        assert statuses == [200]*12000
         assert await request('agent-0') == 429
         assert await request('agent-4') == 200
     asyncio.run(run())
-    assert len(called) == 721
+    assert len(called) == 12001
 
 
 def test_gateway_upload_with_capability_prechecks_fits_principal_budget():
@@ -379,8 +379,8 @@ def test_gateway_upload_with_capability_prechecks_fits_principal_budget():
             statuses.append(await request('uploader', '/v1/capabilities'))
             statuses.append(await request('uploader', path))
         assert statuses == [200]*260
-        # The general budget is untouched: 2 of 180 used.
-        assert [await request('uploader') for _ in range(178)] == [200]*178
+        # The general budget is untouched: 2 of 3000 used.
+        assert [await request('uploader') for _ in range(2998)] == [200]*2998
         assert await request('uploader') == 429
         # Chunk calls share one budget across REST and MCP: two full uploads a minute.
         assert [await request('uploader', '/v1/upload_file_chunk') for _ in range(127)] == [200]*127

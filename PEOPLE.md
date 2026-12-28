@@ -38,10 +38,11 @@ An empty `search_people` result carries `see_also: {tool: "list_contacts", argum
 when no row came from a Telegram account the key may read contacts for. The accounts are the Telegram accounts
 where the key holds `contacts-read` (and is a full-account key) and the owner enabled `list_contacts`; the
 field is absent when there are none. Follow it with the messenger operation `list_contacts` and `parameters.query`
-(1-64 characters): it filters the account's contacts live by display name and username only, no phone number;
+(1-64 characters): it filters the account's stored contacts by display name and username only, no phone number;
 ё and е are one letter and a Latin spelling finds the Cyrillic name (`fedor` finds Федор; Фёдор is `fyodor`).
-`limit`/`offset` page the filtered list. Each call reads the whole book once per account, so for many names page
-the full list once without `query`. Nothing is stored; the contact book is not merged into the archive results.
+`limit`/`offset` page the filtered list. The collector stores the list (`contact_book`, schema 100) and refreshes it
+about every 6 hours; an agent's read never reaches Telegram, and `as_of` tells how fresh the list is. It is not merged
+into the archive results.
 
 ### Birthdays of active contacts (ANYM-919, schema 86)
 

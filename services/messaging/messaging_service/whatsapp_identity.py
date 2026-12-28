@@ -104,13 +104,16 @@ def record(archive,envelope,values,lease):
             if item['identity_id'] in (row['sender'],row['provider_chat']):store(c,envelope['account'],mid,item)
 
 
-def visible_cte(p):
+def visible_cte(p,people=''):
     """Source message authorizes exposure. Conflicts anywhere in account block links.
 
     A deleted/restricted source cannot supply a phone number. A conflicting historic
     observation remains a safety fence; it is never replaced by the last writer.
+    `people`: a CTE of sender profiles, to read only their links. An array, not a join: the planner cannot turn it
+    into a comparison of every link with every profile.
     """
     where,args=scope_filter(p,'m')
+    if people:where+=' AND messenger_whatsapp_personal_id(wi.identity_id)=ANY(ARRAY(SELECT DISTINCT messenger_whatsapp_personal_id(sender) FROM '+people+'))'
     # Reduce the authorized history once, before joining profiles. The same
     # sender can have thousands of observations across hundreds of groups.
     return '''latest_identity AS MATERIALIZED (

@@ -99,10 +99,10 @@ PRESS_BUTTON_LIMITATION = ('Telegram only: one press of one inline callback butt
     'owner\'s new confirmation. DeedKit cannot know what the bot does, undo it or verify its effect. Payments, '
     'URL, Mini App, login, inline-query and 2FA-protected buttons are not pressed. Per account 3 presses at once, then '
     'one per 5 s, 200 per UTC day (in memory); over it rate_limited with retry_after.')
-CONTACTS_QUERY_LIMITATION = ('Telegram: one call per account reads the whole contact book once; query filters it by display '
-    'name and username only, no phone number (ё and е are one letter; a Latin spelling finds the Cyrillic name: fedor finds '
-    'Федор, fyodor finds Фёдор), and limit/offset page the filtered list. For many names page the full list once without '
-    'query instead of one call per name.')
+CONTACTS_QUERY_LIMITATION = ('Telegram: answered from the contact list DeedKit stores and refreshes about every 6 hours (as_of), '
+    'never from Telegram; query filters it by display name and username only, no phone number (ё and е are one letter; a Latin spelling finds the Cyrillic name: fedor finds '
+    'Федор, fyodor finds Фёдор), and limit/offset page the filtered list. For many names page the full list once without query. '
+    'contacts_not_synced: the first read has not finished yet.')
 BIRTHDAYS_LIMITATION = ('Telegram: upcoming birthdays of the owner\'s active Telegram contacts only (a private chat with at '
     'least 3 outgoing and 1 incoming message in the last 90 days; no bots, no self chat), from the archive with no '
     'provider request: name, chat_id, day, month, year (null when not shared), date, days_until and age_turning when '

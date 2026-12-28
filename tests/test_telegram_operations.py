@@ -7,6 +7,7 @@ from types import SimpleNamespace as NS
 import pytest
 from telethon import errors, functions, types
 
+from messaging_service.telegram_contacts import book_rows
 from messaging_service.telegram_operations import execute
 
 
@@ -84,6 +85,10 @@ def job(operation, parameters=None, **kwargs):
 
 
 def run(client, operation, parameters=None, **kwargs):
+    response = client.responses.get(functions.contacts.GetContactsRequest)
+    if operation in ('list_contacts', 'get_contact') and response is not None:
+        # The collector's pass stores Telegram's answer; the operation reads only the stored rows.
+        kwargs.setdefault('_contacts', {'as_of': '2026-12-28T07:00:00+00:00', 'rows': book_rows(response)})
     return asyncio.run(execute(client, job(operation, parameters, **kwargs)))
 
 
@@ -485,16 +490,15 @@ def test_a_burst_of_contact_reads_costs_one_telegram_request_until_a_contact_cha
     for _ in range(13):
         assert run(client, 'list_contacts')['data']['reported_count'] == 1
     assert run(client, 'get_contact', {'user_id': '200'})['data']['found'] is True
-    assert asked() == 1
     run(client, 'delete_contact', {'user_id': '200'})
     run(client, 'list_contacts')
-    assert asked() == 2
+    assert asked() == 0  # answered from the stored list, never from Telegram
 
 
 # spec: ANYM-877
 def test_a_long_wait_on_the_contact_list_does_not_pause_the_account():
-    from messaging_service.commands import CommandRejected
-    from messaging_service.telegram_governor import RequestGovernor
+    from messaging_service.telegram_contacts import ContactBookProvider
+    from messaging_service.telegram_governor import ProviderRateLimited, RequestGovernor
     from test_telegram_governor import Clock, State
     clock = Clock()
     state = State(clock)
@@ -505,12 +509,14 @@ def test_a_long_wait_on_the_contact_list_does_not_pause_the_account():
             self.calls.append(request)
             raise errors.FloodWaitError(None, capture=9928)
     client = Limited()
+    provider = ContactBookProvider()
+    provider.client, provider.governor = client, governor
 
     async def scenario():
         for _ in range(2):
-            with pytest.raises(CommandRejected, match='rate_limited') as refused:
-                await execute(client, job('list_contacts'), governor=governor)
-            assert refused.value.retry_after > 9900
+            with pytest.raises(ProviderRateLimited) as refused:
+                await provider.contact_book()
+            assert refused.value.seconds > 9900
         assert await governor.account_remaining() == 0  # sends go on
     asyncio.run(scenario())
     assert len(client.calls) == 1  # the second read never reached Telegram
@@ -574,7 +580,7 @@ def test_list_contacts_query_pages_the_filtered_list_with_one_provider_call():
     assert first['reported_count'] == 5 and first['next_offset'] == 2 and first['page_limit'] == 2
     last = run(client, 'list_contacts', {'query': 'иван', 'limit': 2, 'offset': 4})['data']
     assert [u['id'] for u in last['contacts']] == ['304'] and last['next_offset'] is None
-    assert sum(isinstance(c, functions.contacts.GetContactsRequest) for c in client.calls) == 1  # the second page reads the kept answer
+    assert sum(isinstance(c, functions.contacts.GetContactsRequest) for c in client.calls) == 0
 
 
 # spec: ANYM-673

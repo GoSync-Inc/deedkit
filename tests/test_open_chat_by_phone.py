@@ -553,6 +553,14 @@ def test_whatsapp_command_minute_budget_preserves_existing_receipts(native):
     def enqueue(index):
         return store.execute_messenger_operation(key, **args(), request_id=f'wa-command-{index:04d}')
 
+    store.set_messenger_operations(ACCOUNT, ['open_chat_by_phone', 'list_contacts'])
+    book = store.issue_key('wa-book-reader', [ACCOUNT], permissions=['read', 'contacts-read'])
+
+    def stored(index):
+        return store.execute_messenger_operation(book, account=ACCOUNT, operation='list_contacts',
+                                                 parameters={}, request_id=f'wa-stored-{index:04d}')
+
+    assert stored(0)['status'] == 'queued'
     first = enqueue(0)
     for index in range(1, 60):
         assert enqueue(index)['status'] == 'queued'
@@ -560,3 +568,4 @@ def test_whatsapp_command_minute_budget_preserves_existing_receipts(native):
         enqueue(60)
     assert failure.value.status == 429
     assert enqueue(0)['operation_id'] == first['operation_id']
+    assert stored(1)['status'] == 'queued'

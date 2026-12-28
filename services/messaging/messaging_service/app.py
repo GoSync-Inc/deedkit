@@ -203,8 +203,9 @@ KNOWN_KEY_SECONDS = 600
 KNOWN_KEY_LIMIT = 4096
 # Per authenticated principal. The gateway runs a capabilities pre-check before
 # every call and a 32 MiB upload is 128 chunks; separate budgets keep neither
-# from halving or exhausting the general one.
-PRINCIPAL_PER_MINUTE = {'principal': 180, 'capabilities': 600, 'upload': 256}
+# from halving or exhausting the general one. The first two only stop a runaway loop: an agent may read our own
+# database as much as it works (owner 2026-12-28); the messenger's pace is kept where a request leaves for it.
+PRINCIPAL_PER_MINUTE = {'principal': 3000, 'capabilities': 3000, 'upload': 256}
 
 
 def budget(path, envelope=None):

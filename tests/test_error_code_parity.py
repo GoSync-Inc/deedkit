@@ -28,9 +28,10 @@ EXPECTED_JS_CONNECTION_MISSING = {
 EXPECTED_GO_CONNECTION_MISSING = EXPECTED_JS_CONNECTION_MISSING | {'provider_page_stalled'}
 # Python reply codes the Go safe-error lists (both initializers in runtime.go) do not carry: the Python-only
 # collector conditions above, and codes Go never answers with. Without an entry Go would turn the code into
-# provider_operation_failed (send_receipt_missing and provider_operation_failed are Python-side outcomes).
+# provider_operation_failed (send_receipt_missing and provider_operation_failed are Python-side outcomes);
+# contacts_not_synced is the Telegram collector's stored contact list (ANYM-673).
 EXPECTED_GO_SAFE_MISSING = {
-    'collector_lease_lost', 'forbidden', 'provider_connect_timeout', 'provider_operation_failed',
+    'collector_lease_lost', 'contacts_not_synced', 'forbidden', 'provider_connect_timeout', 'provider_operation_failed',
     'provider_page_stalled', 'provider_protocol_error', 'send_receipt_missing', 'spool_corrupt',
     'telegram_identity_mismatch', 'telegram_pairing_required'}
 # The other direction: codes Go answers with that no Python list maps; Python reports them as provider_operation_failed.

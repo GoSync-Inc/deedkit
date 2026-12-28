@@ -478,6 +478,30 @@ def test_a_bound_collector_can_neither_delete_nor_take_over_another_accounts_pol
         remove(s, bound)
 
 
+# spec: ANYM-673
+def test_a_bound_collector_reaches_only_its_own_accounts_contact_list(archive):  # noqa: F811
+    ar, s, _, _ = archive
+    other_account(ar, s)
+    insert = "INSERT INTO contact_book(account,provider_user,first_name) VALUES(%s,'777','Synthetic')"
+    with s.pool.connection() as c:
+        c.execute(insert, ('archive-other',))
+    bound = install(s, 'collector_role.sql', 'messaging_collector', account='archive-test')
+    try:
+        with as_role(s, bound) as c:
+            c.execute(insert, ('archive-test',))
+            assert [r['account'] for r in c.execute('SELECT account FROM contact_book').fetchall()] == ['archive-test']
+            assert c.execute("DELETE FROM contact_book WHERE provider_user='777'").rowcount == 1
+        with pytest.raises((psycopg.errors.CheckViolation, FORBIDDEN)):
+            with as_role(s, bound) as c:
+                c.execute(insert.replace('777', '778'), ('archive-other',))
+        with s.pool.connection() as c:
+            assert c.execute('SELECT account FROM contact_book').fetchall() == [{'account': 'archive-other'}]
+    finally:
+        with s.pool.connection() as c:
+            c.execute("DELETE FROM contact_book WHERE account='archive-other'")
+        remove(s, bound)
+
+
 # spec: ANYM-919
 def test_a_bound_collector_reads_writes_and_deletes_only_its_own_accounts_birthday_rows(archive):  # noqa: F811
     from datetime import date
@@ -723,7 +747,7 @@ def test_upgrade_and_rollback_keep_feed_order_and_cursors(schema36_store, monkey
     store.migrate()
     store.migrate()
     with store.pool.connection() as c:
-        assert c.execute("SELECT value FROM probe_metadata WHERE name='schema_version'").fetchone()['value'] == '99'
+        assert c.execute("SELECT value FROM probe_metadata WHERE name='schema_version'").fetchone()['value'] == '100'
         assert c.execute('SELECT * FROM archive_migrations WHERE version<=36 ORDER BY version').fetchall() == migrations
     assert feed_state(store) == before
     try:

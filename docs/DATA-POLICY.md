@@ -97,6 +97,11 @@ volume) (owner 11-03, see Data egress).
   (owner 2026-11-09, DECISIONS.md: "birthdays YES but only contacts the owner actively talks to, reminders, NOT all
   into calendar"). Egress: agent reads through `list_birthdays` and a chat-and-date-only `contact.birthday` hint.
   WhatsApp is not covered: it has no provider birthday field.
+- Telegram contact list (ANYM-673): the account's own contacts as Telegram last answered them (user ID, first and last
+  name, username, phone, bot flag) are stored in `contact_book` (owner 2026-12-28: «вообще агенту не давать напрямую в
+  телегу обращаться, пусть в базе данных это будет у нас»). The collector replaces the account's rows about every 6
+  hours, so a contact removed in Telegram, or whose chat the collection policy excludes, is deleted then. Egress: agent
+  reads through `list_contacts` and `get_contact` (`contacts-read`), as before. Backups hold the table.
 - Statement statistics (ANYM-842, docs/operations/production.md "Database settings"): `pg_stat_statements` keeps
   SQL text normalized as PostgreSQL does it (constants usually replaced by `$n`, but not always: a text can keep its
   constants, for example after its entry was deallocated and re-entered; comments and identifiers stay), with call

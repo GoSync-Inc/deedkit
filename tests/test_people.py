@@ -620,3 +620,37 @@ def test_legacy_people_entry_point_uses_the_same_scoped_search(seeded):
             result = people.search_people(s, c, principal, query)
         assert result['items'] == expected['items']
         assert result['next_cursor'] == expected['next_cursor']
+
+
+# spec: ANYM-283
+def test_a_search_by_name_reads_the_links_of_the_found_people_only(seeded):
+    from messaging_service.people_candidates import search_people
+    s,*_=seeded;count=400
+    Archive(s).register('wa-many','whatsapp','Synthetic many',discover=True)
+    key=s.issue_key('wa-many-reader',['wa-many'])
+    with s.authorized(key) as (c,p):
+        c.execute('''INSERT INTO chats(id,account,title,provider_chat,chat_type)
+            SELECT 'many-'||n,'wa-many','Synthetic',(100000+n)||'@lid','private' FROM generate_series(1,%s) n''',(count,))
+        c.execute('''INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+            SELECT 'many-m-'||n,'wa-many','many-'||n,'many-'||n,(100000+n)||'@lid','x',now() FROM generate_series(1,%s) n''',(count,))
+        c.execute('''INSERT INTO sender_profiles(id,account,chat,sender,display_name,source_message,source_sent_at)
+            SELECT 'many-p-'||n,'wa-many','many-'||n,(100000+n)||'@lid','Synthetic '||n,'many-m-'||n,now()
+            FROM generate_series(1,%s) n''',(count,))
+        c.execute('''INSERT INTO whatsapp_identity_observations(account,source_message,identity_id,pn,lid,provenance,
+            first_observed_at,observed_at) SELECT 'wa-many','many-m-'||n,(100000+n)||'@lid',(200000+n)||'@c.us',
+            (100000+n)||'@lid','whatsmeow_message_alt_v1',now(),now() FROM generate_series(1,%s) n''',(count,))
+        for table in ('chats','messages','sender_profiles','whatsapp_identity_observations'):c.execute('ANALYZE '+table)
+        for query,expected in (('',100),('Synthetic 7',11)):
+            found=search_people(s,c,p,query,limit=100)['items']
+            assert len(found)==expected
+            assert all(int(r['identity']['pn'][:6])-int(r['sender_id'][:6])==100000 for r in found)
+
+        class Planned(Exception):pass
+        class Explained:
+            def execute(self,sql,args):
+                raise Planned(c.execute('EXPLAIN (ANALYZE, FORMAT JSON) '+sql,args).fetchone()['QUERY PLAN'][0]['Plan'])
+        def links(node):
+            own=node['Actual Rows']*node['Actual Loops'] if node.get('Alias')=='wi' else 0
+            return own+sum(map(links,node.get('Plans',())))
+        with pytest.raises(Planned) as planned:search_people(s,Explained(),p,'Synthetic 7',limit=100)
+        assert links(planned.value.args[0])==11  # it was all 400
