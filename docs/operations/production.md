@@ -659,8 +659,7 @@ Owner 10-28: «давай, конечно, в один релиз»; «проц�
    waits are the tool's own: an active call, and a backup that holds the runner lock. This holds for
    messaging, calendar, recordings and the calls state (`voice.sqlite3`, BACKUP.md "Calls state"): each has a
    daily verified backup as its restore point. A store with no daily backup running keeps a restore point
-   anyway: a PostgreSQL database, unattended, its pre-migration copy (Database copies), by hand
-   `copy-database` first. A critical release needs the backup gate above (a fresh backup and its
+   anyway: `copy-database` first for a PostgreSQL database. A critical release needs the backup gate above (a fresh backup and its
    restore proof, never a reused daily backup) and an undo; no plan review (owner 11-11,
    AGENTS.md section 5). The release kit or PR names each file's tier.
 
@@ -741,9 +740,8 @@ expression calls: a DEFAULT, CHECK or `CREATE TABLE AS` may call a function that
 sees what such a call does on the copy (a moved write counter, row count or column number); a call that first
 runs after the release is seen by neither. A `-- Risk tier:` header is a note
 for the reader and cannot lower the computed tier; to take a critical statement out of a release,
-split it into its own file. Until
-ANYM-675 ships, the deployer still copies before every unattended range, because its rehearsal runs on
-the copy; that copy is automatic and holds no one.
+split it into its own file. An unattended range makes no copy and no rehearsal (ANYM-675, owner 12-28:
+«надо упростить эту процедуру»); `"rehearse": true` in the plan A `migration` section brings both back.
 
 An index on a large existing table goes out before the deploy, built CONCURRENTLY (the pattern of 045
 step 0 under "Roll back the current release"). The rehearsal builds a migration's index on the copy's
@@ -781,7 +779,7 @@ Admission, PR #803), and `copy_root` moves the copies off `/` ("Database copies"
 ### Database copies
 
 ANYM-588. A release needs a copy only for a database with no daily backup running (owner 11-04, "Migration
-releases" item 3); an unattended range still gets its automatic one ("Migration risk tiers"). `production.py copy-database --config <plan A config> --database <name> --sha <sha>` makes an
+releases" item 3); an unattended range gets one only with `migration.rehearse`. `production.py copy-database --config <plan A config> --database <name> --sha <sha>` makes an
 exactly checked copy of one live database on this host without stopping its writers, proves it restores
 and leaves nothing running. Automatic migrations (ANYM-449) call the same function; a hand release kit can
 call the command. It runs under the plan A lock, like `prepare`.
@@ -872,6 +870,13 @@ ANYM-449, owner 2026-10-28: «Да, добавление миграции авт
 range itself only when every step below passes; anything else pauses with today's text and you migrate by
 hand (above). Nothing is retried, a migration is never reversed and nothing is restored automatically (a
 restore is the gated restore procedure, from the copy or the backup).
+
+Since 2026-12-28 (ANYM-675, owner: «Блин, надоел этот бэкап постоянно проверять ... надо упростить эту процедуру»)
+phases 3 and 4 below, the copy and the rehearsal, run only with `"rehearse": true` in the `migration` section. What
+bounds a run without them: only files the classifier calls non-critical qualify (nothing that deletes or rewrites
+rows); `migrate-expand` runs in one transaction that ends itself after 2 s waiting for a lock or 4 s of work, and then
+nothing changed (`not-applied`); the daily backup is the restore point. The outcome is read from the live ledger; for
+a role-only range from the grants that changed or the container's answer. A critical file still pauses for its backup.
 
 Configuration, in the plan A file's `migration` section (`deploy/production.example.json`), besides
 `databases.messaging` (Database copies): `unattended` = `{network, dsn_file, runner_config}` (the
