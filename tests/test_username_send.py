@@ -103,7 +103,7 @@ def test_username_excludes_chat_id_and_phone_and_is_telegram_only():
         'open_chat_by_username'] is False
     entry = next(r for r in operation_manifest('telegram') if r['operation'] == 'open_chat_by_username')
     assert entry['supported'] is True
-    assert '40 provider lookups per account per rolling hour' in entry['limitation']
+    assert 'Telegram sets the wait' in entry['limitation'] and 'per rolling hour' not in entry['limitation']
 
 
 # spec: ANYM-643
@@ -198,32 +198,32 @@ def test_an_excluded_user_is_refused_after_resolution_with_no_chat(telegram):
 def test_twenty_lookups_an_hour_then_rate_limited_without_a_request(telegram):
     s, archive, state, key = telegram
     jobs = []
-    # Keep the existing test ID. Each of twenty previews also needs a send-time identity check.
+    # Keep the existing test ID. Cross both former lookup thresholds and the old command cap.
     def resolve(job):
         if not job['lookup_allowed']:
             raise CommandRejected('rate_limited')
         name = job['parameters']['username']
         return answer(user=str(int(USER) + int(name[-2:])), username=name)
 
-    for index in range(20):
+    for index in range(31):
         name = f'synthetic_{index:02d}'
         digest = preview(s, key, state, jobs, username=name, result=resolve)['preview_digest']
         args = dict(username=name, request_id=f'username-send-{index:04d}', result=resolve)
         sent = send(s, key, state, jobs, digest, **args)
         assert sent['user_id'] == str(int(USER) + index)
         assert send(s, key, state, jobs, digest, **args)['send_id'] == sent['send_id']
-    assert len(jobs) == 40 and count(s, 'outgoing_messages') == 20
+    assert len(jobs) == 62 and count(s, 'outgoing_messages') == 31
     s.username_preview_lookup(key, **draft(username='synthetic_last'))
     seen = []
     def provider(job):
         seen.append(job['lookup_allowed'])
-        raise CommandRejected('rate_limited')
+        raise CommandRejected('rate_limited', retry_after=137)
     dispatch(state, jobs, provider)
-    assert seen == [False]
+    assert seen == [True]
     with s.pool.connection() as c:
         row = c.execute("SELECT status,error_code,result FROM messenger_commands WHERE payload->'parameters'->>'username'"
                         "='synthetic_last'").fetchone()
-    assert row['error_code'] == 'rate_limited' and row['result']['data']['provider_lookup'] is False
+    assert row['error_code'] == 'rate_limited' and row['result']['data']['retry_after'] == 137
 
 
 class Client:
@@ -467,18 +467,10 @@ def test_the_quota_is_durable_across_workers_and_spends_nothing_when_refused(tel
         collector(state, client)  # A new worker each time, as after a restart.
     s.username_preview_lookup(key, **draft(username='synthetic_last'))
     collector(state, client)
-    assert len(client.calls) == 40
-    last = rows(s, "SELECT error_code,result FROM messenger_commands WHERE payload->'parameters'->>'username'=%s",
-                ('synthetic_last',))[0]
-    assert last['error_code'] == 'rate_limited' and last['result']['data']['provider_lookup'] is False
-    assert 0 < last['result']['data']['resets_in_seconds'] <= 3600
-    # A finished lookup leaves the window an hour after it finished.
-    with s.pool.connection() as c:
-        c.execute("""UPDATE messenger_commands SET finished_at=clock_timestamp()-interval '61 minutes'
-            WHERE id=(SELECT id FROM messenger_commands WHERE status='succeeded' ORDER BY created_at LIMIT 1)""")
-    s.username_preview_lookup(key, **draft(username='synthetic_next'))
-    collector(state, client)
     assert len(client.calls) == 41
+    last = rows(s, "SELECT status FROM messenger_commands WHERE payload->'parameters'->>'username'=%s",
+                ('synthetic_last',))[0]
+    assert last['status'] == 'succeeded'
 
 
 # spec: ANYM-643
@@ -706,19 +698,20 @@ def test_the_last_slot_unfinished_rows_and_real_flood_waits_all_count(telegram):
         collector(state, client)
     flood = RequestGovernor(state, interval=0)
     s.username_preview_lookup(key, **draft(username='synthetic_flood'))
-    collector(state, Telegram(errors.FloodWaitError(None, capture=60)), flood)  # Asked Telegram: counts.
-    for name in ('synthetic_slot_a', 'synthetic_slot_b'):  # Two queued for the last slot, dispatched serially.
+    collector(state, Telegram(errors.FloodWaitError(None, capture=60)), flood)  # Pause comes from Telegram.
+    for name in ('synthetic_slot_a', 'synthetic_slot_b'):  # Both encounter the same provider wait.
         s.username_preview_lookup(key, **draft(username=name))
-    collector(state, client)
-    collector(state, client)
-    assert len(client.calls) == 39
+    collector(state, client, flood)
+    collector(state, client, flood)
+    assert len(client.calls) == 38
     by_name = {r['name']: r for r in rows(s, "SELECT payload->'parameters'->>'username' AS name,status,error_code "
                                              'FROM messenger_commands')}
-    assert by_name['synthetic_slot_a']['status'] == 'succeeded' and by_name['synthetic_slot_b']['error_code'] == 'rate_limited'
-    # A row still dispatching counts now, also when it started more than an hour ago.
+    assert by_name['synthetic_slot_a']['error_code'] == 'rate_limited' and by_name['synthetic_slot_b']['error_code'] == 'rate_limited'
+    # After expiry an old dispatch does not invent a new pause.
+    flood.scoped['resolve_username'] = flood.clock() - 1
     with s.pool.connection() as c:
         c.execute("""UPDATE messenger_commands SET status='dispatching',finished_at=NULL,
             started_at=clock_timestamp()-interval '2 hours' WHERE payload->'parameters'->>'username'='synthetic_00'""")
     s.username_preview_lookup(key, **draft(username='synthetic_late'))
-    collector(state, client)
+    collector(state, client, flood)
     assert len(client.calls) == 39
