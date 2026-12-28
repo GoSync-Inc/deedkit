@@ -1,11 +1,13 @@
-"""A short grace period for a chat send arriving while its collector connects."""
+"""Admission before a new chat send, including startup and persisted account waits."""
 import asyncio
 from contextvars import ContextVar
+from math import ceil
 from time import monotonic
 
 
 STARTUP_WAIT_S = 2.0
 POLL_S = 0.25
+OUTBOX_TTL_S = 600  # outgoing_messages.expires_at in 022_outgoing.sql
 
 
 class CollectorStarting(Exception):
@@ -24,8 +26,9 @@ _grace = ContextVar('chat_startup_grace', default=None)
 
 
 def connection(c, account):
-    return c.execute('''SELECT l.expires_at>clock_timestamp() AS active,h.operations
-        FROM collector_leases l JOIN collector_health h USING(account) WHERE l.account=%s''',
+    return c.execute('''SELECT l.expires_at>clock_timestamp() AS active,h.operations,a.platform,
+        extract(epoch FROM h.cooldown_until-clock_timestamp()) AS cooldown_s
+        FROM collector_leases l JOIN collector_health h USING(account) JOIN accounts a ON a.id=l.account WHERE l.account=%s''',
         (account,)).fetchone()
 
 
@@ -42,6 +45,17 @@ def require_ready(c, account):
     grace = _grace.get()
     if not connection_blocks(row):
         if not grace or not grace.deferred or monotonic() < grace.deadline:
+            # This is a new outbox row. Receipt lookups have already returned.
+            wait = row['cooldown_s']
+            if row['platform'] == 'telegram' and wait is not None and wait >= OUTBOX_TTL_S:
+                error = APIError('rate_limited', 429)
+                error.state = 'not_queued'
+                error.reason = 'account_cooldown'
+                error.retry_after_s = ceil(wait)
+                error.next_action = 'check_sender_readiness'
+                error.hint = ('The Telegram account pause outlasts the ten-minute send window. '
+                              'No message was queued. Check sender readiness after the wait. Do not resend automatically.')
+                raise error
             return
     elif grace and not grace.deferred and starting(row):
         grace.deferred = True
