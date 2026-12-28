@@ -259,9 +259,8 @@ chat in the same preview and send flow, with `phone` instead of `chat_id`:
 Phone recipients need everything `open_chat_by_phone` needs: the `send`
 permission (a phone preview also `read`, as every preview), a full-account key, the account opt-in and, through the gateway,
 the `open_chat_by_phone` action grant. A not-on-WhatsApp number gets
-`not_on_whatsapp`. The preview lookups share the account's budget of 10 WhatsApp
-lookups per rolling hour (local answers are free); `rate_limited` carries
-`resets_in_seconds`. The separate `open_chat_by_phone` operation (`create=true`
+`not_on_whatsapp`. DeedKit has no hourly phone lookup quota. A provider refusal
+still stops the operation. Use the returned delay when one is available. The separate `open_chat_by_phone` operation (`create=true`
 for a `chat_id`, then `send_message`) still works. A phone-shaped `chat_id` that
 is not found returns the exact `next_call` for each step, or the reason there is
 none. `capabilities.sending.recipients` lists `chat_id` and `phone`; see

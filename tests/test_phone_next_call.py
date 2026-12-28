@@ -224,10 +224,12 @@ def test_no_next_call_when_it_would_be_refused(native, refusal, expected):
     errors = both(s, key, reference) if refusal != 'read_only_key' else \
         [not_found(lambda: s.resolve_reference(key, ACCOUNT, reference))]
     for error in errors:
-        assert error['error'] == 'not_found' and 'next_call' not in error
-        assert {k: error.get(k) for k in expected} == expected and error['hint'] == 'open_chat_by_phone'
-        if refusal == 'lookups_spent':
-            assert 3500 <= error['resets_in_seconds'] <= 3600
+        assert error['error'] == 'not_found' and error['hint'] == 'open_chat_by_phone'
+        if refusal == 'lookups_spent':  # historical parameter ID, retired local refusal
+            assert error['next_call'] == PREVIEW and 'resets_in_seconds' not in error
+            assert error.get('next_action') != expected['next_action']
+        else:
+            assert 'next_call' not in error and {k: error.get(k) for k in expected} == expected
     assert commands(s) == count
 
 

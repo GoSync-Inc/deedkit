@@ -258,9 +258,13 @@ def test_lookups_share_one_quota_with_the_separate_operation(native):
                                       parameters={'phone': '+1202555%04d' % (200+n), 'create': False},
                                       request_id='phone-quota-%04d' % n)
         dispatch(state, jobs, answer(lid='9876543210%05d@lid' % n))
-    refused(lambda: preview(s, key, state, jobs, CommandRejected('rate_limited')), 'rate_limited')
-    # The preview's lookup is refused by the separate operation's spent budget.
-    assert len(jobs) == 11 and jobs[-1]['lookup_allowed'] is False
+    digest = preview(s, key, state, jobs)['preview_digest']
+    assert len(jobs) == 11 and jobs[-1]['lookup_allowed'] is True
+    sent = send(s, key, state, jobs, digest)
+    assert sent['status'] == 'queued' and sent['chat_id'] == CHAT
+    assert lookups(s) == 11 and count(s, 'outgoing_messages') == 1
+    assert send(s, key, state, jobs, digest)['send_id'] == sent['send_id']
+    assert lookups(s) == 11 and count(s, 'outgoing_messages') == 1
 
 
 # spec: ANYM-532
@@ -614,3 +618,14 @@ def test_the_number_is_not_logged_and_the_rest_path_works_end_to_end(native, mon
     with s.pool.connection() as c:
         rows = c.execute('SELECT to_jsonb(a) AS row FROM audit_log a').fetchall()
     assert rows and not any(PHONE in json.dumps(r['row']) for r in rows)
+
+
+# spec: ANYM-532
+def test_phone_preview_preserves_a_reported_wait_and_never_invents_one(native):
+    s, archive, state, key = native
+    jobs = []
+    for delay in (73, None):
+        error = refused(lambda: preview(s, key, state, jobs, CommandRejected('rate_limited', retry_after=delay)),
+                        'rate_limited')
+        assert error.get('retry_after_s') == delay and 'resets_in_seconds' not in error
+    assert len(jobs) == 2 and count(s, 'outgoing_messages') == 0

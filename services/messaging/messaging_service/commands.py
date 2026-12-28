@@ -23,7 +23,7 @@ from .policy import audit, effective_permissions, lock_principal, targets
 from .store import APIError, serial
 from .outgoing import finish_durably
 from .open_chat_policy import (  # noqa: F401  (the moved names stay importable from here)
-    _link_check, _join_guard, _phone_policy, _username_policy, _lookup_budget, _other_account_chat,
+    _link_check, _join_guard, _phone_policy, _username_policy, _other_account_chat,
     other_account_chats, _open_chat_refusal, phone_next_step, _open_chat_next, _check_saved)
 
 MAX_FILE_BYTES = 32 * 1024**2
@@ -37,7 +37,6 @@ LIVE_SEARCH_TIMEOUT = 15
 LIVE_FOREGROUND_RESERVE = 1.0
 # Preflight, governor waits and the request end this long after the claim; the rest is the receipt's.
 LIVE_EXECUTION_TIMEOUT = 8
-PHONE_LOOKUPS_PER_HOUR = 10
 # ANYM-932: a story refused before anything was posted; their data (retry_after_s, provider_code) is the receipt's.
 STORY_REFUSALS = ('stories_limit_reached','story_flood_wait','premium_required','media_rejected','caption_too_long')
 # ANYM-532, ANYM-643: server-set fields of a phone or username preview lookup or a send's chat step, never
@@ -675,9 +674,9 @@ class CommandWorker:
                 payload['_policy']=dict(policy)
                 if payload['operation']=='open_chat_by_phone':
                     payload['known_chats']=[]
-                    payload['lookup_allowed'],job['_lookup_resets_in']=_lookup_budget(c,st.account,job['id'])
-                if payload['operation']=='open_chat_by_username':
-                    # The adapter requires explicit preflight approval. Telegram sets any wait.
+                if payload['operation'] in ('open_chat_by_phone','open_chat_by_username'):
+                    # Authorize one resolution after the saved access and policy checks.
+                    # A send with a verified WhatsApp preview stays local in the adapter.
                     payload['lookup_allowed']=True
                 if payload['operation'] in ('send_file','post_story'):
                     # Only collectors get a filesystem path; previews/status never do.
@@ -908,8 +907,6 @@ class CommandWorker:
             if code=='rate_limited' and exc.retry_after:
                 result={'data':{'code':code,'retry_after':exc.retry_after}}
                 if getattr(exc,'provider_lookup',None) is False:result['data']['provider_lookup']=False
-            if code=='rate_limited' and job['operation']=='open_chat_by_phone':
-                result={'data':{'code':code,'resets_in_seconds':job.get('_lookup_resets_in') or 1,'provider_lookup':False}}
             await settle(job,'expired' if code=='operation_expired' else 'failed',result,code)
         except Exception:
             # A provider that reports no phase stays conservative: any mutation may have run.

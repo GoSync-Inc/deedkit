@@ -64,6 +64,8 @@ def _failure(receipt):
     failure = APIError(code, 429 if code == 'rate_limited' else 409)
     data = (receipt.get('result') or {}).get('data') or {}
     if isinstance(data.get('resets_in_seconds'), int): failure.resets_in_seconds = data['resets_in_seconds']
+    if code == 'rate_limited' and isinstance(data.get('retry_after'), int):
+        failure.retry_after_s = data['retry_after']
     if code == 'identity_changed': failure.next_action = 'preview_message_again'
     return failure
 

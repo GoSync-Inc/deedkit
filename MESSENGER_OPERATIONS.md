@@ -356,12 +356,11 @@ a policy that excludes the number or its LID, or `discover_chats` off, gets
 `chat_not_collected` (an unknown LID cannot match `include_chats`). The collector
 first asks the native session store for the number's LID and checks that one chat
 in the archive; if it is archived, the answer is local (`provider_lookup: false`).
-Each account allows at most 10 provider lookups per rolling hour, counted from
-durable operation rows until an hour after each finished; failed and
-negative lookups count, replays of the same request ID, local answers and
-refusals do not. When the budget is spent, a local answer still succeeds and a
-lookup is refused before any query: the operation fails with `rate_limited` and
-`result.data.resets_in_seconds`. The session-store reads and the lookup share a
+DeedKit has no hourly phone lookup quota. An authorized lookup checks one
+number. A provider refusal still stops the operation. Use a reported wait if
+available. A send using a phone preview verifies the stored mapping locally
+and cannot issue another provider lookup.
+The session-store reads and the lookup share a
 10-second deadline; `provider_timeout` is a failed read with
 `result.data.retry: true`, never an unknown send. The number is sent to WhatsApp
 and kept in the operation row and in the session store's PN/LID mapping; it is not logged.
