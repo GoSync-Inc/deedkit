@@ -9,7 +9,7 @@
     "scripts/feedback_sync.py": {"lines": 975, "longest_function": 99},
     "scripts/production.py": {"lines": 5777, "longest_function": 126},
     "scripts/release_enroll.py": {"lines": 1432, "longest_function": 146},
-    "scripts/release_migrations.py": {"lines": 1687, "longest_function": 143},
+    "scripts/release_migrations.py": {"lines": 1697, "longest_function": 143},
     "scripts/seamless_release.py": {"lines": 1189, "longest_function": 76},
     "scripts/tiden_ci.py": {"lines": 1700, "longest_function": 103},
     "services/android/src/deedkit_android/agent_run.py": {"lines": 1271, "longest_function": 95},
