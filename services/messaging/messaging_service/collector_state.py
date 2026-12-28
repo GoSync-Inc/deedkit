@@ -680,6 +680,9 @@ class CollectorState:
         from .receipts import publish
         if type(limit) is not int or not 1<=limit<=100:raise ValueError('invalid_receipt_limit')
         with self.archive.store.pool.connection() as c:
+            # Every drain pass asks: with nothing to publish it takes no lock and writes nothing (as ANYM-788).
+            if not c.execute('SELECT 1 FROM receipt_event_jobs WHERE account=%s AND NOT complete LIMIT 1',
+                (self.account,)).fetchone():return 0
             c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('archive:'+self.account,))
             self.archive.fence(c,self.account,self.lease)
             policy=c.execute('SELECT * FROM account_policies WHERE account=%s AND enabled',(self.account,)).fetchone()

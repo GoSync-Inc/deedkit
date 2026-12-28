@@ -26,6 +26,7 @@ from .error_codes import CODES
 from .operational import CONNECTION_ERRORS,MEDIA_ERRORS,collector_stop
 from .media_policy import MEDIA_POLICY_FIELDS,configure_media_policy
 # ANYM-809/963: the native journal's repair status file (re-exported for callers and tests).
+from .whatsapp_unchanged import UnchangedChats,UnchangedState
 from .native_repair import NATIVE_REPAIR_STATES as NATIVE_REPAIR_STATES,validate_native_repair_status
 
 # How the adapter's error replies map to exceptions (error_codes.json, parity with the Go and JS adapters).
@@ -214,7 +215,7 @@ def valid_gap_status(status):
     return status
 
 
-class WhatsAppState(CollectorState):
+class WhatsAppState(UnchangedState,CollectorState):
     def provider_observation(self,name):
         if name not in ('webjs','whatsmeow'):raise ValueError('invalid_whatsapp_provider')
         with self.archive.store.pool.connection() as c:
@@ -668,7 +669,7 @@ def require_paired_session(cfg):
         raise RuntimeError('whatsapp_pairing_required')
 
 
-class WhatsAppCollector(TelegramCollector):
+class WhatsAppCollector(UnchangedChats,TelegramCollector):
     async def send_outgoing(self,job):
         # Node durable message_create + explicit capture owns this observation.
         return await self.provider.send_text(job)
@@ -723,13 +724,15 @@ class WhatsAppCollector(TelegramCollector):
             with suppress(ValueError,TypeError,KeyError):points.append(position(e))
         # Deterministically unstorable entries (a spool ValueError, TypeError or KeyError): keep traversing so
         # one message cannot stall this chat's history or the account's capture.
-        await commit_items(self,page['messages'],check=check,build=build,build_errors=(),
+        self.page_stored=await commit_items(self,page['messages'],check=check,build=build,build_errors=(),
             put_errors=(ValueError,TypeError,KeyError),record=lambda e:points.append(position(e)),
             record_unstorable=unstorable)
         return sorted(points)
     async def sync_chat(self,chat,kind,title):
+        unchanged,newest=await self.read_unchanged(chat,title)
+        if unchanged:return False
         progress=await asyncio.to_thread(self.state.begin_attempt,chat,kind)
-        catchup_moved=gap_set=False
+        catchup_moved=gap_set=stored=False
         head=progress.get('head')
         if not head:
             page=await self.provider.page(chat,limit=self.batch_size)
@@ -738,8 +741,8 @@ class WhatsAppCollector(TelegramCollector):
             progress['history_exhausted']=page['exhausted'] and not page['pending']
         else:
             before=progress.get('catchup_before')
-            page=await self.provider.page(chat,limit=self.batch_size,before=before)
-            points=await self.commit_page_wa(page,chat,title,'reconcile')
+            page=newest if newest and not before else await self.provider.page(chat,limit=self.batch_size,before=before)
+            points=await self.commit_page_wa(page,chat,title,'reconcile');stored=self.page_stored
             target=progress.get('catchup_head') or (max(head,points[-1]) if points else head)
             reached=bool(points and points[0]<=head)
             if reached or (page['exhausted'] and not page['pending']):
@@ -758,10 +761,12 @@ class WhatsAppCollector(TelegramCollector):
                 progress['history_exhausted']=old['exhausted'] and not old['pending']
         # A failure during any page above leaves the last committed checkpoint.
         await asyncio.to_thread(self.state.checkpoint_wa,chat,progress,catchup_moved,gap_set)
+        if stored and not before:self.remember(chat,title,page,progress)
         return bool(progress.get('gap'))
     async def sync_once(self):
         await asyncio.to_thread(self.state.phase,'history','scanning','history_scan')
         self.policy=await asyncio.to_thread(self.state.policy)
+        self.rest_under(self.policy)
         await self.provider.set_policy(self.policy)
         from datetime import datetime,timezone
         # A group title in the list is no newer than its read time (ANYM-869, CollectorState.inventory).
@@ -778,6 +783,7 @@ class WhatsAppCollector(TelegramCollector):
             except (ProviderOperationError,ProviderUnavailable):
                 unavailable=True
                 await asyncio.to_thread(self.state.failed,chat,'provider_unavailable')
+        await self.flush_unchanged()
         missing=set(self.policy['include_chats'])-set(self.policy['exclude_chats'])-seen
         # A catch-up gap is missing history, not a live-capture failure: it stays
         # visible as history.gap_chats and the detail code, while live receiving
