@@ -79,7 +79,7 @@ class MigrationHost(Deployer):
                 "databases": {"messaging": {"container": "anymsg-db-1", "owner": OWNER, "database": "messaging_probe"}},
                 "unattended": {"network": "anymsg_default", "dsn_file": str(tmp_path / "owner.dsn"),
                                "runner_config": str(tmp_path / "runner.json")},
-                "receiver_schema_max": 51}
+                "receiver_schema_max": 51, "rehearse": True}
         self.version, self.applied = 50, {str(n): sha(f"-- synthetic {n}\n".encode()) for n in range(2, 51)}
         self.events, self.calls, self.die, self.answer, self.copy_failure = [], [], None, "applied", None
         self.settled, self.identity, self.reached = True, ["7000000000000000001", "messaging_probe", "16384"], None
@@ -1815,3 +1815,37 @@ def test_the_moved_migration_code_calls_the_production_names_a_test_patches(monk
         p.live_lines(source, "fail", "SELECT 1")
     assert [call[0][4] for call in calls] == ["PGAPPNAME=deedkit-migration-read", "PGAPPNAME=deedkit-migration-fail"]
     assert p.live_lines.__globals__["__file__"] == str(Path(__file__).resolve().parents[1] / "scripts" / "release_migrations.py")
+
+
+# spec: ANYM-675
+@pytest.mark.parametrize("files,roles,answer,status,reason", [
+    ({"051_synthetic_note.sql": NOTE}, None, "applied", "deployed", None),
+    ({}, ROLE_ONLY, "applied", "deployed", None),
+    ({"051_synthetic_note.sql": NOTE}, None, "refused", "halted", f"migration of {NEWEST} did not apply: lock_timeout")])
+def test_a_release_migrates_without_a_copy_or_a_rehearsal_unless_asked(tmp_path, monkeypatch, files, roles, answer, status,
+                                                                        reason):
+    host = MigrationHost(tmp_path, monkeypatch, files, roles=roles)
+    del host.settings["migration"]["rehearse"]
+    host.answer = answer
+    outcome = host.deploy()
+    assert outcome["status"] == status and outcome.get("reason") == reason
+    assert "copy" not in host.events and "rehearse" not in host.events
+    receipt = host.migration()
+    assert receipt["status"] == ("migrated" if status == "deployed" else "not-applied") and "copy" not in receipt
+    assert "difference" not in json.loads((host.state / NEWEST / "migration-catalog.json").read_text())
+
+
+# spec: ANYM-675
+@pytest.mark.parametrize("point", ["before", "after"])
+@pytest.mark.parametrize("files,roles", [({"051_synthetic_note.sql": NOTE}, None), ({}, ROLE_ONLY)])
+def test_a_run_without_a_copy_that_was_killed_is_settled_by_the_next_run(tmp_path, monkeypatch, files, roles, point):
+    host = MigrationHost(tmp_path, monkeypatch, files, roles=roles)
+    del host.settings["migration"]["rehearse"]
+    host.die = point
+    with pytest.raises(Died):
+        host.deploy()
+    host.die = None
+    outcome = host.deploy()
+    assert outcome["status"] == ("deployed" if point == "after" else "halted")
+    assert host.migration()["status"] == ("migrated" if point == "after" else "not-applied")
+    assert host.events.count("migrate") == 1 and "copy" not in host.events

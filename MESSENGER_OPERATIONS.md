@@ -434,8 +434,10 @@ an invalid one or a deleted account gets `username_not_found`; a resolved user I
 write no chat. Username and contact-card lookups have no hourly DeedKit quota.
 A fresh preview and the send recheck each make one request. A local answer or
 sending by archived `chat_id` uses none. The resolve has its own governor
-scope, so a Telegram flood wait of up to an hour pauses only username lookups, never
-sends (`rate_limited` with `retry_after`). The username, user ID and name go to
+scope. A Telegram FLOOD_WAIT on username resolution or shared contact verification
+pauses only that method for the full reported duration (`rate_limited` with
+`retry_after`). This leaves sends by known chat ID available unless a separate
+account restriction applies. The username, user ID and name go to
 and come from Telegram, are kept in the operation row, Telethon's session file and
 the chat title, and are not logged. `preview_message`, `send_message` and
 `messages_send` with a username run these steps for the caller
@@ -818,9 +820,11 @@ states and refusals are in SENDING.md "Listing and cancelling scheduled sends". 
 ## Finding a Telegram contact by name (ANYM-673)
 
 `list_contacts` on a Telegram account takes an optional `query` besides `limit` and `offset`
-(`contacts-read`, full-account key; WhatsApp does not accept it). One call reads the account's
-contact book once from Telegram (one `GetContactsRequest`; FloodWait handling is unchanged: the
-governor pauses the whole account; read-only, never retried when uncertain); the query then filters it in the service:
+(`contacts-read`, full-account key; WhatsApp does not accept it). The account's contact book is read
+from Telegram (one `GetContactsRequest`) and kept in memory for 10 minutes, so paging or several queries in a row
+cost one request; adding or deleting a contact here drops the kept list, a change made on the phone can show up to
+10 minutes later. Telegram's wait on this read stops only `list_contacts` and `get_contact` (`rate_limited` with
+`retry_after`), never sends; read-only, never retried when uncertain. The query then filters the list in the service:
 
 - 1-64 characters after trimming, not blank (`@` alone is blank), no control characters (tab and newline included); a bad value is refused before any
   provider call with a `field_errors` entry for `query`.

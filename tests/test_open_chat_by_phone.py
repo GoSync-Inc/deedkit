@@ -544,3 +544,19 @@ def test_no_phone_number_in_audit_or_errors(native, caplog, monkeypatch):
     with s.pool.connection() as c:
         rows = c.execute('SELECT to_jsonb(a) AS row FROM audit_log a').fetchall()
     assert rows and not any(PHONE in json.dumps(r['row']) for r in rows)
+
+
+# spec: ANYM-166
+def test_whatsapp_command_minute_budget_preserves_existing_receipts(native):
+    store, _, _, key = native
+
+    def enqueue(index):
+        return store.execute_messenger_operation(key, **args(), request_id=f'wa-command-{index:04d}')
+
+    first = enqueue(0)
+    for index in range(1, 60):
+        assert enqueue(index)['status'] == 'queued'
+    with pytest.raises(APIError, match='^rate_limited$') as failure:
+        enqueue(60)
+    assert failure.value.status == 429
+    assert enqueue(0)['operation_id'] == first['operation_id']

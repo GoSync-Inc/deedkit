@@ -438,3 +438,16 @@ def test_chat_link_catalog():
         with pytest.raises(ValueError, match='unsupported_operation'):
             validate_operation('whatsapp', name, {'link': 'AbCd1234EfGh'}, provider='webjs')
     assert 'check_chat_link' in telegram['join_chat']['limitation']
+
+
+# spec: ANYM-270
+def test_the_operation_catalog_is_built_once_and_every_caller_gets_its_own_rows(monkeypatch):
+    from messaging_service import messenger_operations as ops
+    expected = ops.operation_manifest('telegram')
+    built = []
+    monkeypatch.setattr(ops, 'operation_spec', lambda *args: built.append(args))
+    rows = ops.operation_manifest('telegram')
+    assert rows == expected and built == []  # the gateway reads this before every call
+    rows[0]['supported'] = 'changed'; rows.pop()
+    assert ops.operation_manifest('telegram') == expected
+    assert ops.operation_manifest('whatsapp', provider='whatsmeow') != ops.operation_manifest('whatsapp', provider='webjs')

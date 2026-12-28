@@ -12,6 +12,8 @@ logger=logging.getLogger(__name__)
 # ANYM-475: a FloodWait of at most this many seconds on an agent-requested read
 # pauses only that read's method scope; a longer one pauses the whole account.
 SCOPED_FLOOD_MAX_SECONDS=3600
+# Keep explicit contact and recipient lookup waits on the method that returned them.
+METHOD_ONLY_SCOPES=('contacts','resolve_username','resolve_contact_card')
 # An unknown 420 answer without its own wait pauses the account this long.
 UNKNOWN_FLOOD_SECONDS=60
 # Per-scope admission: burst, refill seconds per request and requests per UTC day.
@@ -300,7 +302,7 @@ class RequestGovernor:
 
         It refuses (ProviderRateLimited) instead of waiting for an account or scope
         pause. Its own FloodWait up to SCOPED_FLOOD_MAX_SECONDS pauses only the scope;
-        a longer one or any other 420 answer pauses the account as call() does."""
+        a longer one (METHOD_ONLY_SCOPES excepted) or any other 420 answer pauses the account as call() does."""
         from telethon.errors import FloodError,FloodWaitError
         async with self.lock.lane(LIVE) as lane:
             async def refusal():
@@ -310,7 +312,7 @@ class RequestGovernor:
             try:return await operation()
             except FloodWaitError as exc:
                 limited=ProviderRateLimited(exc.seconds)
-                if limited.seconds>SCOPED_FLOOD_MAX_SECONDS:await self._record(limited.seconds,phase)
+                if limited.seconds>SCOPED_FLOOD_MAX_SECONDS and scope not in METHOD_ONLY_SCOPES:await self._record(limited.seconds,phase)
                 else:self.scoped[scope]=max(self.scoped.get(scope,0),self.clock()+limited.seconds)
                 raise limited from None
             except (FloodError,ProviderRateLimited) as exc:

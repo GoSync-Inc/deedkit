@@ -5,6 +5,7 @@ existing session owner with an independent key grant and account opt-in.
 """
 from copy import deepcopy
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import math
 import re
@@ -431,6 +432,13 @@ def _schema(platform, fields):
 
 
 def operation_manifest(platform, *, provider=None):
+    """The catalog's rows for one provider. Each call gets its own rows; the values inside them are shared, read only."""
+    return [dict(row) for row in _manifest(platform, provider)]
+
+
+@lru_cache(maxsize=8)
+def _manifest(platform, provider):
+    # Built once: the gateway asks for every account's manifest before each call, and copying the catalog was most of it.
     if platform not in ('telegram', 'whatsapp'):
         raise ValueError('unsupported_platform')
     rows = []

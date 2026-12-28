@@ -489,9 +489,9 @@ def test_command_budget_bounds_new_work_but_preserves_exact_receipt(operator):
     first = store.execute_messenger_operation(token, **args, request_id='bounded-command-0000')
     for number in range(1, 60):
         store.execute_messenger_operation(token, **args, request_id=f'bounded-command-{number:04d}')
-    with pytest.raises(APIError, match='^rate_limited$') as failure:
-        store.execute_messenger_operation(token, **args, request_id='bounded-command-0060')
-    assert failure.value.status == 429
+    last = store.execute_messenger_operation(token, **args, request_id='bounded-command-0060')
+    assert last['status'] == 'queued' and last['operation_id'] != first['operation_id']
+    assert store.execute_messenger_operation(token, **args, request_id='bounded-command-0060')['operation_id'] == last['operation_id']
     assert store.execute_messenger_operation(token, **args, request_id='bounded-command-0000')['operation_id'] == first['operation_id']
     # As for sends, separate SQL clock reads need not be microsecond-identical.
     lifetime = (datetime.fromisoformat(first['expires_at']) - datetime.fromisoformat(first['created_at'])).total_seconds()

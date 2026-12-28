@@ -1229,7 +1229,8 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
                 except TimeoutError:continue
                 return
             governor=getattr(self.provider,'governor',None)
-            if governor:await governor.wait()
+            # A holder keeps Telegram's own waits for connecting; the account pause gates requests, not listening.
+            if governor and not getattr(self.provider,'holder',None):await governor.wait()
             try:
                 await asyncio.to_thread(self.state.phase,'connection','connecting','collector_starting')
                 await asyncio.wait_for(self.provider.connect(),self.connect_timeout)

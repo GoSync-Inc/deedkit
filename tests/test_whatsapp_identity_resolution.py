@@ -354,3 +354,37 @@ def test_incoming_overview_counts_a_linked_pn_and_lid_conversation_once(pair_arc
     assert row['live'] == 2 and 'alias_chats' not in row and 'owner_replied_after_newest' not in row
     page = s.get_updates(key, 'overview', view='by_chat', from_time=since, chats=[chat_id(new), chat_id(old)])
     assert [(r['chat'], r['live']) for r in page['chats']] == [(chat_id(old), 3)]
+
+
+# spec: ANYM-278
+def test_pairing_chats_does_not_compare_every_pair(pair_archive):
+    from messaging_service.whatsapp_identity import chat_links
+    s, key, add, *_ = pair_archive
+    count = 400
+    with s.authorized(key) as (c, p):
+        for suffix, base in (('@lid', 100000), ('@c.us', 200000)):
+            c.execute('''INSERT INTO chats(id,account,title,provider_chat,chat_type)
+                SELECT 'many-'||(%s::int+n),'wa-pair','Synthetic',(%s::int+n)||%s,'private'
+                FROM generate_series(1,%s) n''', (base, base, suffix, count))
+        c.execute('''INSERT INTO messages(id,account,chat,provider_id,sender,body,sent_at)
+            SELECT 'many-m-'||n,'wa-pair','many-'||(100000+n),'many-'||n,(100000+n)||'@lid','Synthetic',now()
+            FROM generate_series(1,%s) n''', (count,))
+        c.execute('''INSERT INTO whatsapp_identity_observations(account,source_message,identity_id,pn,lid,provenance,
+            first_observed_at,observed_at) SELECT 'wa-pair','many-m-'||n,(100000+n)||'@lid',(200000+n)||'@c.us',
+            (100000+n)||'@lid','whatsmeow_message_alt_v1',now(),now() FROM generate_series(1,%s) n''', (count,))
+        for table in ('chats', 'messages', 'whatsapp_identity_observations'):
+            c.execute('ANALYZE '+table)
+        links = chat_links(c, p, paired_only=True)
+        assert {(r['lid_chat'], r['pn_chat']) for r in links} == {
+            (f'many-{100000+n}', f'many-{200000+n}') for n in range(1, count+1)}
+
+        class Explained:
+            def execute(self, sql, args):
+                self.plan = c.execute('EXPLAIN (ANALYZE, FORMAT JSON) '+sql, args).fetchone()['QUERY PLAN'][0]['Plan']
+                return c.execute('SELECT 1 WHERE false')
+        explained = Explained()
+        chat_links(explained, p, paired_only=True)
+
+        def compared(node):
+            return node.get('Rows Removed by Join Filter', 0)*node['Actual Loops']+sum(map(compared, node.get('Plans', ())))
+        assert compared(explained.plan) < 10*count  # it was count*count per side
