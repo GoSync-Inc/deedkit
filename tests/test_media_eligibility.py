@@ -426,3 +426,22 @@ def test_explicit_request_below_an_unconfirmed_history_bound_is_not_claimed(arch
     status,_=media(s)
     assert status['history_bound_unknown_jobs']==1 and status['eligible_queued_jobs']==0
     assert ar.claim_media('fixture',account=ACCOUNT,since=since,media_prefetch_days=7) is None
+
+
+# spec: ANYM-284
+def test_compact_status_distinguishes_historical_throttles_from_eligible_downloads(archive):
+    from messaging_service.presentation import render
+    ar,s,key,_=archive
+    publish(ar)
+    queued(ar,s,code='rate_limited')
+    queued(ar,s,mid='302',days=1)
+    def read():
+        compact=render('get_sync_status',s.get_sync_status(key,refresh=True),'compact')
+        return next(row for row in compact['sources'] if row['account']==ACCOUNT)
+    row=read()
+    assert row['files']['download']['queued']==2
+    assert row['files']['download_errors']['rate_limited']==1
+    assert row['operations']['media']['eligible_queued_jobs']==1
+    assert row['operations']['media']['eligible_with_rate_limit_code']==0
+    queued(ar,s,mid='303',requested=True,code='rate_limited')
+    assert read()['operations']['media']['eligible_with_rate_limit_code']==1

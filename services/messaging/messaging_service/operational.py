@@ -170,6 +170,7 @@ def operations(row, history, files, now=None, *, eligibility=None):
         'storage_paused_basis':'unknown' if eligibility is None else 'eligible_jobs',
         'prefetch_window_days':eligibility['prefetch_days'] if eligibility is not None else None,
         'eligible_queued_jobs':eligible_queued,
+        'eligible_with_rate_limit_code':eligible.get('rate_limited',0) if eligibility is not None else None,
         **{reason+'_jobs':ineligible.get(reason) for reason in INELIGIBLE},
         'storage_unavailable_jobs':storage_unavailable,
         'terminal_failed_jobs':counts['failed'],'needs_attention':bool(counts['failed']),

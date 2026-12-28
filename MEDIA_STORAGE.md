@@ -487,7 +487,11 @@ each queued original without a registered original exactly once:
 
 - **eligible**: an unexpired explicit request, or a message inside the window
   (`null` window: any message); without a request, not before the run's history bound.
-  `eligible_queued_jobs` counts them. `storage_paused_jobs`,
+  Compact reports include `operations.media.eligible_queued_jobs` when files are queued.
+  If `files.download_errors.rate_limited` is nonzero, `eligible_with_rate_limit_code`
+  counts eligible queued files with that recorded code, including zero. Neither count
+  proves a current provider pause. Check `outbound.sender` for send readiness.
+  `storage_paused_jobs`,
   `storage_unavailable_jobs`, `retry_queued_jobs` and the queued `diagnostics`
   count eligible jobs only, by their recorded code. Media `state` is
   `paused_storage` or `queued` only because of eligible jobs.
