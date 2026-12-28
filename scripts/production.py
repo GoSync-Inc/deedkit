@@ -4207,6 +4207,7 @@ tool_module("release_sessions")
 from release_sessions import (  # noqa: E402, F401  callers and tests use production.<name>
     telegram_data_option, check_cutover_inputs, holder_fresh, holder_child, check_child_session, check_telegram_child, prior_child, restore_replaced_child,
     holder_restore, holder_attached, retained_holders, holder_collectors, holder_log, holder_since,
+    rollback_settle,
 )
 
 
@@ -5576,7 +5577,8 @@ def argument_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["verify", "prepare", "prepare-router", "apply", "rollback", "status",
                                            "images", "check-image", "deploy", "self-test", "tool-rollback",
-                                           "copy-database", "enroll", "create-holder", "admission-clear"])
+                                           "copy-database", "enroll", "create-holder", "admission-clear",
+                                           "rollback-settle"])
     parser.add_argument("--sha")
     parser.add_argument("--target", choices=sorted(BUILDS))
     parser.add_argument("--config", help="default " + CONFIG + "; status: the autodeploy unit's (active_config)")
@@ -5614,7 +5616,7 @@ def locked_action(args):
             locks.enter_context(lock(canonical))
             if state.resolve() != canonical.resolve():
                 locks.enter_context(lock(state))
-        elif args.action in ("rollback", "admission-clear"):
+        elif args.action in ("rollback", "rollback-settle", "admission-clear"):
             # Plan B's state is read, and the rollback runs, under the locks seamless_release.py holds (its
             # global lock also without plan B, where the host has one); only an absent default HTTP
             # configuration can mean no plan B (ANYM-642).
@@ -5672,6 +5674,7 @@ def locked_action(args):
                     result = {**result, "image_removal": retain_images(settings)}
             else:
                 result = (rollback(settings, args.sha, http, pre_claim=args.pre_claim_rollback) if args.action == "rollback" else
+                          rollback_settle(settings, args.sha) if args.action == "rollback-settle" else
                           create_holder(settings, args.service, args.sha) if args.action == "create-holder" else
                           {"prepare": prepare, "prepare-router": prepare_router}[args.action](settings, args.sha))
     return result
@@ -5753,7 +5756,7 @@ def main(argv=None):
     try:
         if args.verifier and args.action != "self-test":
             raise Refused("--verifier is only for self-test; every other command uses the installed verifier")
-        args.config = args.config or (active_config() if args.action in ("status", "enroll", "admission-clear") else CONFIG)
+        args.config = args.config or (active_config() if args.action in ("status", "enroll", "admission-clear", "rollback-settle") else CONFIG)
         print_result(args, execute_action(args), parser)
     except BackupRunning as exc:  # apply: nothing was written
         print(json.dumps(exc.line()))

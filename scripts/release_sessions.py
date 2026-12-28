@@ -352,3 +352,47 @@ def holder_attached(command, project, holders, since, *, fresh=(), observations=
         if ready:
             return None
         p.time.sleep(p.HOLDER_ATTACH_POLL)
+
+
+def rollback_settle(settings, sha):
+    """Close a rollback that restored the previous images but ran out of its attach wait: the same checks again,
+    read-only, then the missing rollback.json. No container is touched and no earlier receipt is rewritten."""
+    p.admission.ensure_open(settings)
+    state = Path(settings["state_directory"])
+    release = state / sha
+    if not (release / "rollback-attempted.json").exists() or (release / "rollback.json").exists():
+        raise p.Refused("this release has no unfinished rollback")
+    if p.unfinished(state) != [sha]:
+        raise p.Refused("another apply or rollback is unfinished: " + ", ".join(p.unfinished(state)))
+    result, prepared = p.read(release / "result.json"), p.read(release / "prepared.json")
+    if result.get("status") != "unhealthy" or result.get("sha") != sha:
+        raise p.Refused("only the rollback of a release that failed its health wait is settled")
+    if (prepared["config_digest"] != p.settings_digest(settings)
+            or prepared.get("current_digest") != p.digest(p.read(state / "current.json"))):
+        raise p.Refused("the configuration or the current release changed since this release was prepared")
+    projects = {project["name"]: project for project in settings["projects"]}
+    since, images, kept_images = p.read(release / "rollback-attempted.json")["started_at"], {}, {}
+    for item in result["rollback"]["projects"]:
+        project, name, kept = projects[item["name"]], item["name"], item.get("kept") or {}
+        path = release / (name + ".before.json")
+        if item["services"] != sorted(project["services"]) or p.digest(p.read(path)) != item["before_file_digest"]:
+            raise p.Refused("the before-release snapshot or the selected services changed")
+        before = p.read(path)["services"]
+        command = ["docker", "compose", "--profile", "*", "--project-name", name, "-f", str(path)]
+        for service in item["services"]:
+            ids = p.run(command + ["ps", "-q", service]).split()
+            actual = json.loads(p.run(["docker", "inspect", ids[0]]))[0] if len(ids) == 1 else {}
+            # A kept container stays the same one; every other one was replaced by the rollback.
+            same = actual.get("Id") == item["running"][service]["container"]
+            if actual.get("Image") != before[service]["image"] or not p.steady(actual) or same != (service in kept):
+                raise p.Refused(f"{name}/{service} does not run steadily on its image from before the release")
+        images[name] = {service: before[service]["image"] for service in item["services"] if service not in kept}
+        if kept:
+            kept_images[name] = {service: item["running"][service]["image"] for service in kept}
+        if failure := p.holder_attached(command, project, p.retained_holders(project, list(images[name])), since):
+            raise p.Refused(failure)
+    outcome = {"sha": sha, "status": "rolled-back", "rolled_back_at": p.now(), "previous_images": images,
+               "settled": "every check of the rollback passed after its attach wait ran out",
+               **({"kept_images": kept_images} if kept_images else {})}
+    p.write(release / "rollback.json", outcome)
+    return outcome

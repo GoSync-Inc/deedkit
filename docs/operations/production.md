@@ -2004,7 +2004,14 @@ stops the selected services, starts them from the before-snapshot with
 previous image, writes `rollback.json` and rewrites `current.json` with status
 `rolled-back` and the previous image IDs. A second rollback of the same release,
 a rollback of an older release and a failed rollback's retry are refused;
-inspect the state by hand then. A release applied before rollback data existed
+inspect the state by hand then. A rollback that restored the previous images but ran
+out of its wait for a collector to attach leaves `rollback-attempted.json`
+without `rollback.json`, and every release refuses until it is settled: once the
+collector is attached, `production.py rollback-settle --sha <sha>` repeats the
+rollback's checks read-only (configuration, before-files, each container replaced
+and steady on its previous image, kept ones unchanged, collectors attached since
+the rollback began, calls admitted) and writes only the missing `rollback.json`.
+Never write that receipt by hand. A release applied before rollback data existed
 has no tool rollback and keeps the manual procedure above, and so does a release
 whose selected container is no longer running (exited or stopped): rollback then
 refuses with "each selected service must already have exactly one running
