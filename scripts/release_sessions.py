@@ -383,7 +383,7 @@ def rollback_settle(settings, sha):
             ids = p.run(command + ["ps", "-q", service]).split()
             actual = json.loads(p.run(["docker", "inspect", ids[0]]))[0] if len(ids) == 1 else {}
             # A kept container stays the same one; every other one was replaced by the rollback.
-            same = actual.get("Id") == item["running"][service]["container"]
+            same = str(actual.get("Id")).startswith(item["running"][service]["container"])  # recorded as a short ID
             if actual.get("Image") != before[service]["image"] or not p.steady(actual) or same != (service in kept):
                 raise p.Refused(f"{name}/{service} does not run steadily on its image from before the release")
         images[name] = {service: before[service]["image"] for service in item["services"] if service not in kept}

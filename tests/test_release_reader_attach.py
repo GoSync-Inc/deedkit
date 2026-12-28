@@ -132,7 +132,13 @@ def unfinished_rollback(tmp_path, monkeypatch):
         released(host, SHAS[2], wita(10, 13))
     with pytest.raises(p.Refused, match="no collector attached"):
         p.rollback(host.settings, SHAS[2])
-    return host, host.state / SHAS[2]
+    release = host.state / SHAS[2]
+    for item in p.read(release / "result.json")["rollback"]["projects"]:  # as on a real host: receipts hold short IDs, inspect full ones
+        for service, identity in item["running"].items():
+            if service in (item.get("kept") or {}):
+                assert identity["container"] == host.containers[service]["Id"]
+                host.containers[service]["Id"] += "f" * 52
+    return host, release
 
 
 # spec: ANYM-896, ANYM-940
