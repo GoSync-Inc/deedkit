@@ -2320,6 +2320,7 @@ def apply(settings, sha, *, backup_waited=0, pre_claim=None):
     # ANYM-896: which changed session services go now and which stay until the window, decided after the call waits
     # and admitted again right before each project's stop (holder_admit).
     decisions = holder_decide(settings, state, receipt)
+    check_telegram_wait(settings, receipt, documents)
     # ANYM-914: no other opener holds a session this release starts, and the lock directory exists before any stop.
     started = started_units(settings, receipt, documents)
     check_session_openers(settings, documents, started)
@@ -4205,6 +4206,7 @@ def tool_module(name):
 admission = tool_module("release_admission")
 tool_module("release_sessions")
 from release_sessions import (  # noqa: E402, F401  callers and tests use production.<name>
+    TelegramWait, check_telegram_wait,
     telegram_data_option, check_cutover_inputs, holder_fresh, holder_child, check_child_session, check_telegram_child, prior_child, restore_replaced_child,
     holder_restore, holder_attached, retained_holders, holder_collectors, holder_log, holder_since,
 )
@@ -5279,6 +5281,8 @@ def deploy_plan_a(settings, http, plans, mirror, base, serving, candidate, relea
             assert plans
             message += " (" + " and ".join(f"{plan['database']} is already at schema {plan['target']}"
                                            for plan in plans) + ")"
+        if isinstance(exc, TelegramWait) and not (release / "attempted.json").exists():
+            return finish("waiting", reason=message + "; no service stopped, recheck on the next run")
         if isinstance(exc, (CallActive, CallsUnknown)) and not (release / "attempted.json").exists():
             # Nothing was stopped: the prepared release waits for a later run; the fourth wait in a row pauses.
             if waits + 1 >= CALL_WAITS:

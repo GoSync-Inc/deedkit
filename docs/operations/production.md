@@ -1279,6 +1279,21 @@ or replay an action. Keep the seven-day generation and duplicate checks open aft
 
 ### Session holders (ANYM-896)
 
+Before plan A stops any project on a host with `migration.databases.messaging`,
+`apply` reads the PostgreSQL account cooldown for each Telegram reader it would
+replace. The replacement waits before attaching to the holder, even when the
+holder is already running. During a long cooldown the replacement and the old
+reader on rollback could both miss the 120-second attachment deadline.
+
+With an active account cooldown, `deploy` reports `waiting` before writing
+`attempted.json`. The existing reader can keep receiving. A later timer pass
+checks the database clock again. A migration completed before this check stays
+applied. An unreadable result refuses the release. A method-specific wait,
+a kept reader or a WhatsApp-only change does not hold the release. The check
+covers regular plan A replacements on configured hosts. It cannot predict
+a new wait after the check, repair an interrupted rollback or change a
+provider deadline.
+
 A session holder (`whatsapp-holder` or `telegram-holder`) holds a
 provider connection, so recreating it is a provider reconnect. It is marked in the configuration's `services` as an
 object, `"whatsapp1-holder": {"target": "whatsapp-holder", "session": true, "collector": "whatsapp1"}`; `config()`

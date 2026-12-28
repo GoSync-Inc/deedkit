@@ -11,6 +11,46 @@ if p is None:
     raise ImportError("release_sessions.py is loaded by production.py (tool_module)")
 
 
+class TelegramWait(p.Refused):
+    """The replacement and its rollback would both wait before attaching to the holder."""
+
+
+def check_telegram_wait(settings, receipt, documents):
+    """Keep a receiving reader in place during a persisted Telegram account pause.
+
+    Use the installed Messaging database probe when configured. A scope-specific
+    wait never blocks attachment. The database clock decides when a pause ends.
+    """
+    if "messaging" not in (settings.get("migration") or {}).get("databases", {}):
+        return
+    for project, item in zip(settings["projects"], receipt["projects"], strict=True):
+        for holder, pair in (project.get("sessions") or {}).items():
+            if project["services"][holder] != "telegram-holder" or pair["collector"] in (item.get("kept") or {}):
+                continue
+            command = documents[project["name"]]["services"][holder].get("command")
+            if not isinstance(command, list) or command.count("--account") != 1:
+                raise p.Refused("cannot identify the Telegram account for the cooldown check")
+            index = command.index("--account") + 1
+            if index >= len(command) or not isinstance(command[index], str) or not command[index]:
+                raise p.Refused("missing Telegram account for the cooldown check")
+            source, _ = p.copy_source(settings, "messaging")
+            # No account text in the SQL grammar, argv, output or release receipt.
+            account = command[index].encode().hex()
+            try:
+                rows = p.live_lines(source, "telegram-wait", f"""BEGIN READ ONLY;
+                    SET LOCAL statement_timeout = '2s';
+                    SELECT CASE WHEN h.cooldown_until > clock_timestamp() THEN 1 ELSE 0 END
+                    FROM accounts a LEFT JOIN collector_health h ON h.account = a.id
+                    WHERE a.platform = 'telegram' AND a.id = convert_from(decode('{account}', 'hex'), 'UTF8');
+                    COMMIT;""")
+            except p.MigrationRefused:
+                raise p.Refused("could not check the Telegram account cooldown") from None
+            if rows == ["1"]:
+                raise TelegramWait("Telegram account cooldown prevents reader attachment")
+            if rows != ["0"]:
+                raise p.Refused("unverified Telegram account cooldown")
+
+
 def check_cutover_inputs(settings, receipt, documents, state, release):
     for project, item in zip(settings["projects"], receipt["projects"], strict=True):
         p.check_inputs(project, item, documents[project["name"]])
