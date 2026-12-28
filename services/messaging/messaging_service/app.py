@@ -551,7 +551,8 @@ def register_send_tools(mcp, call, async_call, read):
         and operator opt-in. plain remains the default and native WhatsApp delimiters
         can still be interpreted by WhatsApp.
         chat_id/reply_to are archive IDs; account must be explicit. request_id is a
-        unique 8–128 character key for this approved action. queued is not sent.
+        unique 8–128 character key for this approved action. queued is not sent yet: it
+        leaves by itself within a day (WhatsApp first messages 30 s apart), so never send it again.
         Check queued sends or lost replies via get_send_status with your original request_id, never the HTTP trace ID.
         If the reply is lost, do not resend or create a new key. not_found leaves the outcome unknown.
         sent means provider accepted, not recipient read/delivered; a sent result adds
@@ -577,7 +578,7 @@ def register_send_tools(mcp, call, async_call, read):
         sees only the archive at that moment and cannot close the race
         before the provider send. An unknown ID or a phone/username
         recipient is invalid_parameters expected_message_unknown; chat_guard_unavailable (503) queued nothing.
-        Same content to the same chat while your earlier send is queued, dispatching or unknown (60 min):
+        Same content to the same chat while your earlier send is queued, or dispatching or unknown (60 min):
         duplicate_send_unresolved (409); see allow_duplicate.
         """
         guarded={k:v for k,v in (('expected_last_message_id',expected_last_message_id),('guard',guard),

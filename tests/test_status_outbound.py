@@ -34,7 +34,7 @@ class Outbound:
             c.execute(statement, args)
 
     def wait(self, account, seconds):
-        """Make every queued send of the account `seconds` older, keeping its ten-minute window."""
+        """Make every queued send of the account `seconds` older, keeping its waiting window."""
         self.sql("UPDATE outgoing_messages SET created_at=created_at-%s*interval '1 second',"
             "expires_at=expires_at-%s*interval '1 second' WHERE account=%s AND status='queued'", seconds, seconds, account)
 
@@ -90,7 +90,7 @@ def test_outbound_block_counts_the_queue_and_its_age(out):
     telegram, whatsapp = out.outbound('out-tg'), out.outbound('out-wa')
     assert telegram['sender'] == 'ready' and telegram['queued'] == 2
     assert 30 <= telegram['oldest_queued_age_s'] < 40
-    assert 560 <= telegram['expires_in_s'] <= 570 and telegram['expired_unsettled'] == 0
+    assert 86360 <= telegram['expires_in_s'] <= 86370 and telegram['expired_unsettled'] == 0
     assert whatsapp['sender'] == 'ready' and whatsapp['queued'] == 1
     assert 45 <= whatsapp['oldest_queued_age_s'] < 55
     assert 'next_action' in telegram and 'same thing again' in telegram['next_action']
@@ -236,7 +236,7 @@ def test_outbound_block_has_no_message_content(out):
 # spec: ANYM-671
 def test_next_action_when_the_cooldown_outlasts_the_queue(out):
     out.send('out-tg')
-    out.states['out-tg'][0].defer(900)
+    out.states['out-tg'][0].defer(90000)
     block = out.outbound('out-tg')
     assert block['sender'] == 'cooling_down' and block['cooldown_remaining_s'] > block['expires_in_s']
     assert 'Nothing was sent' in block['next_action'] and 'expire before the cooldown ends' in block['next_action']

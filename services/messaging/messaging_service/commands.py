@@ -22,6 +22,7 @@ from .error_codes import CODES
 from .policy import audit, effective_permissions, lock_principal, targets
 from .store import APIError, serial
 from .outgoing import finish_durably
+from . import send_queue
 from .open_chat_policy import (  # noqa: F401  (the moved names stay importable from here)
     _link_check, _join_guard, _phone_policy, _username_policy, _other_account_chat,
     other_account_chats, _open_chat_refusal, phone_next_step, _open_chat_next, _check_saved)
@@ -578,11 +579,12 @@ def enqueue(store,c,p,account,operation,chat_id='',message_id='',expected_revisi
             (account,list(STORED_READS))).fetchone()['n']
         if count>=60:raise APIError('rate_limited',429)
     row=c.execute('''INSERT INTO messenger_commands(principal,key_id,scope_version,key_permission_version,
-        request_id,request_hash,account,chat,message,expected_revision,operation,permission,mutation,payload,preview_digest)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+        request_id,request_hash,account,chat,message,expected_revision,operation,permission,mutation,payload,preview_digest,expires_at)
+        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+%s*interval '1 second') RETURNING *''',
         (p['id'],p['key_id'],p['scope_version'],p['key_permission_version'],request_id,request_hash,
          account,chat_id or None,message_id or None,expected_revision,operation,spec['permission'],
-         spec['mutation'],Jsonb(payload),preview_digest or None)).fetchone()
+         spec['mutation'],Jsonb(payload),preview_digest or None,
+         send_queue.HOLD_S if operation in send_queue.HELD_OPERATIONS else 600)).fetchone()
     targets(p,[row['id'],*p.get('_audit_targets',[])])
     return _public(row,c,p)
 
@@ -650,10 +652,11 @@ class CommandWorker:
                     ('expired' if reason=='operation_expired' else 'cancelled',reason,row['id']))
                 audit(c,{'id':row['principal'],'key_id':row['key_id']},'messenger_dispatch','denied',reason)
                 return {'cancelled':True}
-            c.execute("UPDATE messenger_commands SET status='dispatching',started_at=clock_timestamp(),lease_epoch=%s WHERE id=%s",
-                      (st.lease[1],row['id']))
+            started=c.execute("UPDATE messenger_commands SET status='dispatching',started_at=clock_timestamp(),lease_epoch=%s WHERE id=%s RETURNING started_at",
+                      (st.lease[1],row['id'])).fetchone()['started_at']
             audit(c,{'id':row['principal'],'key_id':row['key_id'],'_audit_targets':[row['id']]},'messenger_dispatch','ok')
-            return {**row,**payload,'expires_at':row['expires_at'].timestamp(),'lease_epoch':st.lease[1]}
+            return {**row,**payload,'expires_at':row['expires_at'].timestamp(),'lease_epoch':st.lease[1],
+                    '_attempt':send_queue.attempt_id(row['id'],started) if row['started_at'] else None}
 
     def preflight(self,job,*,verify_file=True):
         """Repeat authorization immediately before provider mutation or RPC."""
@@ -917,6 +920,10 @@ class CommandWorker:
         except Exception:
             # A provider that reports no phase stays conservative: any mutation may have run.
             if job['mutation'] and phases and phases[-1]!='started':
+                if (job['operation'] in send_queue.HELD_OPERATIONS and time.time()<job['expires_at']
+                        and await asyncio.to_thread(self.state.cooldown_remaining)>0):
+                    await finish_durably(send_queue.requeue,self.state,'messenger_commands',job)
+                    return False
                 await settle(job,'failed',None,'operation_not_started')
             else:
                 await settle(job,'unknown' if job['mutation'] else 'failed',None,'operation_result_unknown')

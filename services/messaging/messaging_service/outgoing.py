@@ -1,7 +1,8 @@
 """Opt-in text outbox. Only the existing fenced collector can dispatch it.
 
 No server approval gate: the acting agent must obtain exact owner approval.
-Ambiguous sends are terminal unknown, never automatically retried.
+Ambiguous sends are terminal unknown, never automatically retried. A send that
+certainly never left waits in the queue (send_queue.py).
 """
 import asyncio
 import hashlib
@@ -15,7 +16,7 @@ from .identifiers import ACCOUNT_RE, SEND_ID_RE, WA_CHAT_RE
 from .envelope import canonical, stable_id
 from .policy import audit, effective_permissions, lock_principal, targets
 from .store import APIError, serial
-from . import await_reply as awaiting, group_mentions, scheduled_send
+from . import await_reply as awaiting, group_mentions, scheduled_send, send_queue
 from .silent_send import check as silent_check, render_policy, unsupported as silent_unsupported
 from .subscriptions import journal_send_failures
 
@@ -25,7 +26,7 @@ class SendRejected(RuntimeError):
 
 
 class DispatchNotStarted(Exception):
-    """The provider never received the request, so the outcome is certain: not sent."""
+    """The provider never received the request, or refused it unread: the outcome is certain, not sent."""
 
 
 PROVIDER_PHASES=frozenset({'waiting','started','refused'})
@@ -42,8 +43,8 @@ async def dispatch(job,call,timeout,*,passthrough=()):
     A provider opts in to exact outcomes by calling job['_provider_phase'] with
     'waiting' before local checks or a shared rate gate, 'started' right before
     the request leaves the process, and 'refused' when the provider rejected it
-    without acting (a Telegram flood wait). Local waiting is bounded by the job
-    expiry instead of the provider timeout, and a failure outside 'started'
+    without acting (a Telegram flood wait). Local waiting is bounded by GATE_WAIT_S and
+    the job expiry instead of the provider timeout, and a failure outside 'started'
     raises DispatchNotStarted. Providers that never report keep one timeout.
     """
     loop=asyncio.get_running_loop()
@@ -53,14 +54,14 @@ async def dispatch(job,call,timeout,*,passthrough=()):
         if value not in PROVIDER_PHASES:raise ValueError('invalid_provider_phase')
         phase=value
         if value=='started':scope.reschedule(loop.time()+timeout)
-        elif value=='waiting':scope.reschedule(loop.time()+max(0.,job['expires_at']-time.time())+1)
+        elif value=='waiting':scope.reschedule(loop.time()+min(send_queue.GATE_WAIT_S,max(0.,job['expires_at']-time.time())+1))
     try:
         async with asyncio.timeout(timeout) as scope:
             job['_provider_phase']=report
             return await call(job)
     except passthrough:raise
     except Exception as exc:
-        if phase in ('waiting','refused'):raise DispatchNotStarted() from exc
+        if phase in ('waiting','refused'):raise DispatchNotStarted(phase) from exc
         raise
 
 
@@ -506,7 +507,9 @@ def connection_blocks(connected):
 
 STALL_AFTER_S=120
 OUTBOUND_SQL='''SELECT a.id AS account,p.account IS NOT NULL AS has_policy,p.enabled,p.send_enabled,
-    q.queued,q.oldest_age,q.expires_in,q.last_expires_in,q.expired_unsettled
+    q.queued,q.oldest_age,q.expires_in,q.last_expires_in,q.expired_unsettled,
+    q.queued>0 AND EXISTS(SELECT 1 FROM outgoing_messages WHERE account=a.id AND status<>'queued'
+        AND started_at>statement_timestamp()-interval '120 seconds') AS moving
     FROM accounts a LEFT JOIN account_policies p ON p.account=a.id
     CROSS JOIN LATERAL (
         SELECT count(*) FILTER (WHERE unexpired) AS queued,
@@ -531,7 +534,8 @@ def outbound_block(source,row):
     queued=int(row['queued']);expired=int(row['expired_unsettled'])
     age=None if not queued else max(0.0,round(float(row['oldest_age']),1))
     left=None if not queued else max(0.0,round(float(row['expires_in']),1))
-    block={'sender':'ready','queued':queued,'oldest_queued_age_s':age,'expires_in_s':left,'expired_unsettled':expired}
+    block={'sender':'ready','queued':queued,'oldest_queued_age_s':age,'expires_in_s':left,'expired_unsettled':expired,
+        **({'moving':True} if row['moving'] else {})}
     if policy_blocks(policy):
         block.update(sender='not_ready',reason_code='sending_disabled',reason='Sending is disabled for this account by its policy.')
     elif connection_blocks(connected):
@@ -560,11 +564,11 @@ def outbound_block(source,row):
             'the oldest queued send will expire before the cooldown ends and later ones may still go out; check each with '
             'get_send_status, and for each that expires ask for a new action with the owner\'s approval.'))
     elif queued:
-        parts.append('Queued sends are waiting; if one expires (send.failed or status expired), a new action with the '
-            'owner\'s approval is needed.')
+        parts.append('Queued sends go out by themselves, WhatsApp first messages to new people '
+            +str(send_queue.FIRST_CONTACT_INTERVAL_S)+' s apart; only one that expires needs a new action with the owner\'s approval.')
     if queued:parts.append('Do not send the same thing again while sends wait.')
     if parts:block['next_action']=' '.join(parts)
-    if sender=='ready' and queued and age>STALL_AFTER_S:
+    if sender=='ready' and queued and age>STALL_AFTER_S and not row['moving']:
         block['reason']='Oldest queued send has waited '+str(int(age))+' s with the sender connected and no cooldown.'
     return block
 
@@ -573,7 +577,7 @@ def outbound_alerts(block):
     """Alert codes for one outbound block (ANYM-671); none during a cooldown, which is a sender state."""
     if not block.get('queued'):return []
     if block['sender']=='not_ready':return ['outbound_sender_not_ready']
-    if block['sender']=='ready' and block['oldest_queued_age_s']>STALL_AFTER_S:return ['outbound_queue_stalled']
+    if block['sender']=='ready' and block['oldest_queued_age_s']>STALL_AFTER_S and not block.get('moving'):return ['outbound_queue_stalled']
     return []
 
 
@@ -690,16 +694,16 @@ def enqueue(c,p,account,chat_id,text,request_id,reply_to='',format='plain',
     admit(c,account,chat)
     row=c.execute('''INSERT INTO outgoing_messages(principal,key_id,scope_version,key_permission_version,request_id,request_hash,
         account,chat,provider_chat,body,reply_provider_id,source_text,source_format,render_artifact,render_policy,
-        preview_digest,await_reply,await_state,reply_endpoint_id) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING *''',
+        preview_digest,await_reply,await_state,reply_endpoint_id,expires_at) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,clock_timestamp()+%s*interval '1 second') RETURNING *''',
         (p['id'],p['key_id'],p['scope_version'],p['key_permission_version'],request_id,request_hash,account,chat_id,chat['provider_chat'],
          artifact['provider_text'],reply_id,text,format,Jsonb(artifact),Jsonb(draft['render_policy']),preview_digest or None,
-         *awaiting.storage_fields(await_reply))).fetchone()
+         *awaiting.storage_fields(await_reply),send_queue.GUARDED_HOLD_S if guarded else send_queue.HOLD_S)).fetchone()
     targets(p,[chat_id,row['id']])
     return result(row,c,p)
 
 
 def admit(c,account,chat):
-    """The account policy, collector, connection and 60-a-minute gates every chat_id send passes before its insert."""
+    """The account policy, collector and connection gates every chat_id send passes before its insert."""
     policy=c.execute('SELECT * FROM account_policies WHERE account=%s',(account,)).fetchone()
     if policy_blocks(policy):raise APIError('sending_disabled',409)
     from .collector_state import CollectorState
@@ -707,10 +711,6 @@ def admit(c,account,chat):
     from . import send_admission
     # May defer only before a new row. A known request_id already returned its receipt.
     send_admission.require_ready(c,account)
-    c.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',('outgoing-account:'+account,))
-    count=c.execute("SELECT count(*) AS n FROM outgoing_messages WHERE account=%s AND created_at>clock_timestamp()-interval '1 minute'",
-        (account,)).fetchone()['n']
-    if count>=60:raise APIError('rate_limited',429)
 
 
 def menu_matches(existing,account,chat_id,text,preview_digest,menu_choice):
@@ -790,15 +790,16 @@ def enqueue_menu_choice(c,p,account,chat_id,text,request_id,preview_digest,expec
     return result(row,c,p)
 
 
-# ANYM-748: an earlier send of the same content counts while it is unresolved and this recent. The window uses the
+# ANYM-748: an earlier send of the same content counts while it waits, or is unresolved and this recent. The window uses the
 # stable statement_timestamp(), so it bounds the outgoing_principal_time(principal,created_at) index scan.
 DUPLICATE_WINDOW_MINUTES=60
 DUPLICATE_TIMEOUT_MS=1000
 DUPLICATE_SQL=f"""SELECT request_id,status FROM outgoing_messages
     WHERE principal=%s AND account=%s AND chat=%s AND source_text=%s AND source_format=%s AND render_policy=%s
       AND reply_provider_id IS NOT DISTINCT FROM %s AND request_id<>%s AND left(request_id,{len(CHILD_KEY_PREFIX)})<>%s
-      AND (status IN ('dispatching','unknown') OR status='queued' AND expires_at>clock_timestamp())
-      AND created_at>statement_timestamp()-interval '{DUPLICATE_WINDOW_MINUTES} minutes'
+      AND created_at>statement_timestamp()-interval '{send_queue.HOLD_S} seconds'
+      AND (status='queued' AND expires_at>clock_timestamp() OR status IN ('dispatching','unknown')
+        AND created_at>statement_timestamp()-interval '{DUPLICATE_WINDOW_MINUTES} minutes')
     ORDER BY created_at DESC LIMIT 1"""
 
 
@@ -808,8 +809,9 @@ MENU_DUPLICATE_SQL=f"""SELECT request_id,status FROM outgoing_messages
     WHERE principal=%s AND account=%s AND chat=%s AND reply_provider_id=%s AND menu_choice IS NOT NULL
       AND render_artifact->'menu_choice'->>'option_id'=%s
       AND request_id<>%s AND left(request_id,{len(CHILD_KEY_PREFIX)})<>%s
-      AND (status IN ('dispatching','unknown') OR status='queued' AND expires_at>clock_timestamp())
-      AND created_at>statement_timestamp()-interval '{DUPLICATE_WINDOW_MINUTES} minutes'
+      AND created_at>statement_timestamp()-interval '{send_queue.HOLD_S} seconds'
+      AND (status='queued' AND expires_at>clock_timestamp() OR status IN ('dispatching','unknown')
+        AND created_at>statement_timestamp()-interval '{DUPLICATE_WINDOW_MINUTES} minutes')
     ORDER BY created_at DESC LIMIT 1"""
 
 
@@ -886,6 +888,8 @@ SEND_REFUSALS=('send_expired','sending_disabled','send_target_invalid','send_acc
 class OutgoingWorker:
     def __init__(self,state,send,gate=None):
         self.state,self.send,self.gate=state,send,gate
+        self.next_at=self.next_first_contact=0.  # monotonic; WhatsApp pacing
+        self.local_failures={}  # send ID -> attempts that failed before the request left
 
     def expire_queued(self,*,deadline=None):
         """ANYM-655: bounded housekeeping, independent of the provider and cooldown.
@@ -922,9 +926,10 @@ class OutgoingWorker:
                 RETURNING id,account,chat,principal,key_id,status,error_code""",
                 (st.account,st.lease[1])).fetchall()
             journal_send_failures(c,interrupted)
-            row=c.execute("""SELECT * FROM outgoing_messages WHERE account=%s AND status='queued'
-                ORDER BY created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""",(st.account,)).fetchone()
+            now=time.monotonic()
+            row=send_queue.next_send(c,st.account,now>=self.next_first_contact) if now>=self.next_at else None
             if not row:return None
+            first_contact=row.pop('first_contact')
             lock_principal(c,row['principal'],shared=True)
             access=c.execute('''SELECT p.*,k.revoked,k.expires_at AS key_expires,
                 k.permissions AS key_permissions,k.permission_version AS key_permission_version,clock_timestamp() AS observed
@@ -951,8 +956,11 @@ class OutgoingWorker:
                 journal_send_failures(c,terminal)
                 audit(c,{'id':row['principal'],'key_id':row['key_id']},'send_dispatch','denied',reason)
                 return {'cancelled':True}
-            c.execute("UPDATE outgoing_messages SET status='dispatching',started_at=clock_timestamp(),lease_epoch=%s WHERE id=%s",
-                (st.lease[1],row['id']))
+            started=c.execute("UPDATE outgoing_messages SET status='dispatching',started_at=clock_timestamp(),lease_epoch=%s WHERE id=%s RETURNING started_at",
+                (st.lease[1],row['id'])).fetchone()['started_at']
+            if row['started_at']:row['_attempt']=send_queue.attempt_id(row['id'],started)
+            if WA_CHAT_RE.fullmatch(row['provider_chat']):self.next_at=now+send_queue.WHATSAPP_INTERVAL_S
+            if first_contact:self.next_first_contact=now+send_queue.FIRST_CONTACT_INTERVAL_S
             audit(c,{'id':row['principal'],'key_id':row['key_id'],'_audit_targets':[row['id'],row['chat']]},'send_dispatch','ok')
             if row['preview_digest']:
                 # Only first DMs from cards need an exact typed session peer at the final provider call.
@@ -1038,10 +1046,12 @@ class OutgoingWorker:
             code=str(exc) if str(exc) in SEND_REFUSALS else 'send_rejected'
             terminal='expired' if code=='send_expired' else 'cancelled' if code=='send_access_changed' else 'failed'
             await finish_durably(self.finish,job,terminal,None,code)
-        except DispatchNotStarted:
-            # Rate gate, local checks or a provider refusal: nothing left the
-            # process, so the agent may safely send again with a new action ID.
+        except DispatchNotStarted as exc:
+            # Rate gate, local checks or a provider refusal: nothing was sent, so the row waits and goes out later.
             expired=time.time()>=job['expires_at']
+            if not expired and await send_queue.may_wait(self,job,str(exc)):
+                await finish_durably(send_queue.requeue,self.state,'outgoing_messages',job)
+                return False
             await finish_durably(self.finish,job,'expired' if expired else 'failed',None,
                 'send_expired' if expired else 'send_not_started')
         except Exception as exc:

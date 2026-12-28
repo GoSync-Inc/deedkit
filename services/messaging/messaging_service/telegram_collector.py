@@ -356,7 +356,7 @@ class TelethonProvider(PollProvider,BirthdayProvider,ContactBookProvider,Differe
 
     def job_scope(self,kind,job):
         factory=getattr(type(self.client),'job',None)
-        return factory(self.client,kind,job['id']) if factory else nullcontext()
+        return factory(self.client,kind,job.get('_attempt') or job['id']) if factory else nullcontext()
 
     async def send_text(self,job):
         from .outgoing import SendRejected,dispatch_payload

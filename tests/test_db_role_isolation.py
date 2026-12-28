@@ -1164,6 +1164,8 @@ def test_activity_grants_add_only_the_new_table_to_each_role(seeded, template, b
                  ('outgoing_messages', 'await_subscription_id', 'UPDATE'),
                  ('outgoing_messages', 'await_reason', 'UPDATE'),
                  ('outgoing_messages', 'reply_endpoint_id', 'INSERT'),
+                 # ANYM-159: a send names how long it waits in the queue.
+                 ('outgoing_messages', 'expires_at', 'INSERT'), ('messenger_commands', 'expires_at', 'INSERT'),
                  # ANYM-1017: keeping a file, appended last so a deploy applies it by itself.
                  *(('attachment_residency', column, 'UPDATE') for column in ('pinned', 'last_accessed_at', 'updated_at')),
                  } if base == 'messaging_gateway' else set()

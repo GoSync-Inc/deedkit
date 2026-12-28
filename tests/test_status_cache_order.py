@@ -182,7 +182,7 @@ def test_refresh_replaces_outdated_queue_advice_across_windows(out, change):
 
     send_id, = out.send('out-tg')
     if change == 'cooldown':
-        out.states['out-tg'][0].defer(900)
+        out.states['out-tg'][0].defer(90000)  # longer than the 24 h a send waits (ANYM-159)
     original, hit = read()
     assert not hit
     out.wait('out-tg', 10)

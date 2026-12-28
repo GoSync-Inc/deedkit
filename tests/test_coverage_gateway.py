@@ -34,9 +34,10 @@ def test_send_budget_replay_rotation_and_persisted_authority(sender):
     for number in range(1, 60):
         store.send_message(token, 'send-fixture', first['chat_id'], 'Synthetic draft',
                            f'bounded-send-{number:04d}')
-    with pytest.raises(APIError, match='^rate_limited$') as failure:
-        store.send_message(token, 'send-fixture', first['chat_id'], 'Synthetic draft', 'bounded-send-0060')
-    assert failure.value.status == 429
+    last = store.send_message(token, 'send-fixture', first['chat_id'], 'Synthetic draft', 'bounded-send-0060')
+    assert last['status'] == 'queued' and last['send_id'] != first['send_id']
+    assert store.send_message(token, 'send-fixture', first['chat_id'], 'Synthetic draft',
+                              'bounded-send-0060')['send_id'] == last['send_id']
     rotated = store.issue_key('send-agent', ['send-fixture'])
     archive.set_sending('send-fixture', False)
     state.phase('connection', 'retry_wait', 'provider_disconnected')
@@ -46,7 +47,7 @@ def test_send_budget_replay_rotation_and_persisted_authority(sender):
     # SQL evaluates the two clock_timestamp() defaults independently; allow
     # 10 ms for those reads while verifying the ten-minute enqueue lifetime.
     lifetime = (datetime.fromisoformat(first['expires_at']) - datetime.fromisoformat(first['created_at'])).total_seconds()
-    assert lifetime == pytest.approx(600, rel=0, abs=0.01)
+    assert lifetime == pytest.approx(86400, rel=0, abs=0.01)  # ANYM-159: a queued send waits a day
     with store.pool.connection() as connection:
         row = connection.execute('SELECT * FROM outgoing_messages WHERE id=%s', (first['send_id'],)).fetchone()
     assert row['principal'] == 'send-agent'

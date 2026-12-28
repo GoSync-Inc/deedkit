@@ -1,10 +1,12 @@
 """Read confirmed sends from the session holder once on attachment, never dispatch from here."""
 import asyncio
 
+from .send_queue import attempt_id
+
 
 def interrupted(state, after):
     with state.archive.store.pool.connection() as c:
-        return c.execute("""SELECT id,provider_chat FROM outgoing_messages
+        return c.execute("""SELECT id,provider_chat,started_at FROM outgoing_messages
             WHERE account=%s AND id>%s AND ((status='dispatching' AND lease_epoch IS DISTINCT FROM %s)
             OR (status='unknown' AND error_code IN ('sender_interrupted','send_result_unknown')))
             AND render_policy->>'schedule_at' IS NULL ORDER BY id LIMIT 32""",
@@ -28,9 +30,12 @@ async def reconcile(state, lookup):
     while rows := await asyncio.to_thread(interrupted, state, after):
         for row in rows:
             after = row['id']
-            proof = await lookup(after)
+            # A send that went back to the queue (ANYM-159) was journaled again under its last attempt.
+            for key in (after, *([attempt_id(after, row['started_at'])] if row['started_at'] else [])):
+                proof = await lookup(key)
+                if proof: break
             provider_id = proof.get('provider_message_id')
-            if (proof.get('account') == state.account and proof.get('row_id') == after
+            if (proof.get('account') == state.account and proof.get('row_id') == key
                     and proof.get('provider_chat') == row['provider_chat']
                     and type(provider_id) is int and 0 < provider_id < 2**31):
                 count += await asyncio.to_thread(settle, state, row, str(provider_id))
