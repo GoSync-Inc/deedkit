@@ -34,9 +34,10 @@ def test_send_budget_replay_rotation_and_persisted_authority(sender):
     for number in range(1, 60):
         store.send_message(token, 'send-fixture', first['chat_id'], 'Synthetic draft',
                            f'bounded-send-{number:04d}')
-    with pytest.raises(APIError, match='^rate_limited$') as failure:
-        store.send_message(token, 'send-fixture', first['chat_id'], 'Synthetic draft', 'bounded-send-0060')
-    assert failure.value.status == 429
+    last = store.send_message(token, 'send-fixture', first['chat_id'], 'Synthetic draft', 'bounded-send-0060')
+    assert last['status'] == 'queued' and last['send_id'] != first['send_id']
+    assert store.send_message(token, 'send-fixture', first['chat_id'], 'Synthetic draft',
+                              'bounded-send-0060')['send_id'] == last['send_id']
     rotated = store.issue_key('send-agent', ['send-fixture'])
     archive.set_sending('send-fixture', False)
     state.phase('connection', 'retry_wait', 'provider_disconnected')
