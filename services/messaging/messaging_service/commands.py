@@ -38,6 +38,8 @@ LIVE_FOREGROUND_RESERVE = 1.0
 # Preflight, governor waits and the request end this long after the claim; the rest is the receipt's.
 LIVE_EXECUTION_TIMEOUT = 8
 PHONE_LOOKUPS_PER_HOUR = 10
+# Answered from stored data, no provider request (Telegram: contact_book, contact_birthdays; WhatsApp: its local store).
+STORED_READS = ('list_contacts','get_contact','list_birthdays')
 # ANYM-932: a story refused before anything was posted; their data (retry_after_s, provider_code) is the receipt's.
 STORY_REFUSALS = ('stories_limit_reached','story_flood_wait','premium_required','media_rejected','caption_too_long')
 # ANYM-643: Telegram username lookups, preview and send recheck alike.
@@ -574,8 +576,9 @@ def enqueue(store,c,p,account,operation,chat_id='',message_id='',expected_revisi
         from . import button_press
         pressed=payload['parameters']
         button_press.guard(c,account,message_id,pressed['row'],pressed['column'],pressed.get('acknowledge_uncertain'))
-    count=c.execute("SELECT count(*) AS n FROM messenger_commands WHERE account=%s AND created_at>clock_timestamp()-interval '1 minute'",
-                    (account,)).fetchone()['n']
+    # Reads of stored data never reach the messenger: they neither meet nor use up the account's pace.
+    count=0 if operation in STORED_READS else c.execute("""SELECT count(*) AS n FROM messenger_commands WHERE account=%s
+        AND created_at>clock_timestamp()-interval '1 minute' AND NOT operation=ANY(%s)""",(account,list(STORED_READS))).fetchone()['n']
     if count>=60:raise APIError('rate_limited',429)
     row=c.execute('''INSERT INTO messenger_commands(principal,key_id,scope_version,key_permission_version,
         request_id,request_hash,account,chat,message,expected_revision,operation,permission,mutation,payload,preview_digest)

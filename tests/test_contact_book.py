@@ -8,9 +8,8 @@ import pytest
 from messaging_service.archive import Archive
 from messaging_service.blobs import BlobWriter
 from messaging_service.collector_state import CaptureSpool, CollectorState
-from messaging_service.commands import CommandRejected, CommandWorker
+from messaging_service.commands import STORED_READS, CommandRejected, CommandWorker
 from messaging_service.telegram_collector import TelegramCollector
-from messaging_service.telegram_contacts import STORED_READS
 from messaging_service.telegram_governor import ProviderRateLimited
 from messaging_service.telegram_operations import execute
 

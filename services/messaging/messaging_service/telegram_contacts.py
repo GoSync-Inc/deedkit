@@ -15,7 +15,6 @@ from .telegram_governor import ProviderRateLimited
 
 EVERY, RETRY, CHECK = 6 * 3600, 1800, 60
 READ_TIMEOUT = 60
-STORED_READS = ('list_contacts', 'get_contact', 'list_birthdays')  # answered from the database, no provider request
 COLUMNS = ('provider_user', 'first_name', 'last_name', 'username', 'phone', 'is_bot')
 log = logging.getLogger(__name__)
 

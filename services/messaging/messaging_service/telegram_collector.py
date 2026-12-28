@@ -38,7 +38,7 @@ from .collector_capture import (CAPTURE_WAITERS as CAPTURE_WAITERS,CAPTURE_WAIT_
 from .telegram_polls import PollCollector,PollProvider
 from .telegram_live_reads import LiveReadsCollector
 from .telegram_birthdays import BirthdayCollector,BirthdayProvider
-from .telegram_contacts import STORED_READS,ContactBookCollector,ContactBookProvider
+from .telegram_contacts import ContactBookCollector,ContactBookProvider
 from .scheduled_manage import OPERATIONS as SCHEDULED_OPERATIONS,ScheduledCollector
 from .telegram_governor import LIVE_BUDGETS,LIVE_STATE,ProviderRateLimited,RequestGovernor
 from .operational import CONNECTION_ERRORS,collector_stop
@@ -1152,7 +1152,7 @@ class TelegramCollector(LiveReadsCollector,CaptureCollector,MediaCollector,PollC
 
     async def outgoing_dispatch_loop(self):
         from .outgoing import OutgoingWorker
-        from .commands import CommandWorker
+        from .commands import STORED_READS,CommandWorker
         client=getattr(self.provider,'client',None)
         if getattr(type(client),'send_receipt',None) and client.mutation_account==self.state.account:
             from .telegram_send_recovery import reconcile
