@@ -58,6 +58,9 @@ while True:
     sourced = len(page) if sources else 0
     log.write(json.dumps({'read': branch, 'size': size, 'rows': len(page), 'sourced': sourced}) + '\n')
     seconds = int(flag('--timeout', '30s').removesuffix('s'))
+    if branch != 'main' and world['mode'] == 'slow_body' and len(page) * 0.4 > seconds:
+        sys.stderr.write('context deadline exceeded (Client.Timeout while reading body)\n')
+        sys.exit(1)
     if sourced > world['deadline_sourced'] or (world['mode'] == 'slow' and seconds < 45):
         sys.stderr.write('error: Get "https://api.example.invalid/v1/products/p/requirements": '
                          'context deadline exceeded (Client.Timeout exceeded while awaiting headers)\n')
@@ -138,11 +141,11 @@ def test_main_is_read_whole_in_small_requests_when_large_sourced_requests_miss_t
     assert ordered(snap) == expected(data)
     main = [r for r in requests(tmp_path) if r['read'] == 'main']
     assert [r['rows'] for r in main] == [50, 50, 20] and max(r['sourced'] for r in main) <= 50
-    # Branch reads keep the CLI default request size: smaller pages do not shrink a branch request's cost.
-    assert {r['size'] for r in requests(tmp_path) if r['read'] not in ('main', 'branch list')} == {200}
+    assert {r['size'] for r in requests(tmp_path) if r['read'] not in ('main', 'branch list')} == {100}
     reads = [r['read'] for r in requests(tmp_path) if r['read'] != 'main']
     assert reads[0] == 'branch list'
-    assert sorted(reads[1:]) == list(snap['branches']) == ['proposal/added', 'proposal/modified', 'review/inherited']
+    assert sorted(reads[1:]) == sorted(list(snap['branches']) * 2)
+    assert list(snap['branches']) == ['proposal/added', 'proposal/modified', 'review/inherited']
 
 
 # spec: ANYM-569
@@ -196,6 +199,17 @@ def test_a_failed_or_unknown_gone_branch_and_a_main_deadline_refuse_the_whole_sn
     del want['branches']['proposal/added']
     assert ordered(snap) == want
     assert [r['read'] for r in requests(tmp_path)].count('main') == 6  # 120 rows in 3 requests, twice
+
+
+# spec: ANYM-569
+def test_slow_branch_bodies_fit_the_request_deadline_without_losing_the_last_page(tmp_path, monkeypatch):
+    # At 0.4 s per row the default 200-row page misses 60 s. The added card is alone on the last page.
+    data = world(tmp_path, monkeypatch, specs=200, mode='slow_body')
+    snap = triage.collect()
+    assert ordered(snap) == expected(data)
+    pages = [r for r in requests(tmp_path) if r['read'] == 'proposal/added']
+    assert [r['rows'] for r in pages] == [100, 100, 1]
+    assert all(r['sourced'] == 0 for r in pages)
 
 
 # spec: ANYM-569

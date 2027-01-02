@@ -263,15 +263,19 @@ def merge(state, items, head):
 
 # --- snapshot and match ------------------------------------------------------------------------------------------
 
-# Sourced main pages are cheaper at 50. Branch pages cost about the same at any size, so keep their default 200.
+# Bound each response body within the CLI's per-request timeout, including unsourced branch pages.
 SOURCED_REQUEST = ('--all', '--page-size', '50')
+BRANCH_REQUEST = ('--all', '--page-size', '100')
 BRANCH_BATCH = 4
 
 
 def tiden(*argv):
-    paged = SOURCED_REQUEST if argv[:2] == ('spec', 'list') and '--include-sources' in argv else ()
-    branch = len(argv) >= 4 and argv[:3] == ('spec', 'list', '--branch') and argv[3] != 'main'
-    deadline = ('--timeout', '60s') if paged or branch else ()
+    paged = ()
+    if argv[:2] == ('spec', 'list') and '--include-sources' in argv:
+        paged = SOURCED_REQUEST
+    elif len(argv) >= 4 and argv[:3] == ('spec', 'list', '--branch') and argv[3] != 'main':
+        paged = BRANCH_REQUEST
+    deadline = ('--timeout', '60s') if paged else ()
     cmd = ['tiden', *argv, *paged, *deadline, '--format', 'json']
     return parse(run(cmd, TIDEN_TIMEOUT), 'tiden ' + ' '.join(argv[:2]))
 
